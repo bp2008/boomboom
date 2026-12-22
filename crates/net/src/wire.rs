@@ -5,7 +5,7 @@ use crate::{Inputs, version};
 use boomboom_rules::{Config, Dir, Level, MAX_PLAYERS, PlayerInput, most_players};
 
 /// Part of [`version`]. Goes up when messages change.
-pub const PROTOCOL: u64 = 1;
+pub const PROTOCOL: u64 = 3;
 const MAGIC: [u8; 4] = *b"BOOM";
 /// Small enough to get everywhere in one piece.
 pub const LONGEST: usize = 1200;
@@ -16,6 +16,32 @@ const MOST_STEPS: usize = 4000;
 pub const NOBODY: u8 = 0;
 pub const THE_HOST: u8 = 1;
 
+/// What somebody plays with, as far as others care.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Device {
+    #[default]
+    Unknown,
+    Keyboard,
+    Gamepad,
+}
+
+/// Between rounds one person chooses what comes next, and everybody else watches them do it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Pick {
+    /// The slot of that person, or [`Pick::HOST`].
+    pub slot: u8,
+    /// The number of what they are at. Only the game knows what it means.
+    pub choice: u8,
+    /// How far they have got with making it final, from 0 to 255.
+    pub hold: u8,
+}
+
+impl Pick {
+    /// Somebody at the host's computer who does not play.
+    pub const HOST: u8 = 254;
+    const NOBODY: u8 = 255;
+}
+
 /// One of the player slots, which are also the colours.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Seat {
@@ -23,6 +49,7 @@ pub struct Seat {
     pub owner: u8,
     /// Which of the players at that computer.
     pub index: u8,
+    pub device: Device,
     /// Milliseconds to the host and back.
     pub ping: u16,
 }
@@ -44,8 +71,13 @@ pub struct FromGuest {
     pub ping: u16,
     /// How many people play at this computer.
     pub people: u8,
-    /// Wants the round after this one to begin.
+    /// Which of them have a gamepad, a bit each. The others have a keyboard.
+    pub gamepads: u8,
+    /// Wants the round after this one to begin, with this choice.
     pub next_after: u32,
+    pub next_choice: u8,
+    /// Is choosing, or would like to.
+    pub pick: Option<Pick>,
     pub round: u32,
     /// The last step that the guest knows everybody's inputs of.
     pub have: u32,
@@ -65,6 +97,8 @@ pub struct FromHost {
     pub seats: [Seat; MAX_PLAYERS],
     pub wins: [u32; MAX_PLAYERS],
     pub ties: u32,
+    /// Who chooses the next round.
+    pub pick: Option<Pick>,
     pub round: Option<RoundNews>,
 }
 
@@ -113,7 +147,8 @@ pub enum ToGuest {
     /// Because of another version, or because there is no more room.
     Refused { nonce: u64, version: bool },
     Update(Box<FromHost>),
-    Bye { token: u64 },
+    /// The host has gone, or does not want this guest.
+    Bye { token: u64, removed: bool },
 }
 
 /// The message that looks for games.
@@ -133,20 +168,20 @@ pub fn found(bytes: &[u8], asked: u64) -> Option<Found> {
 
 // --- Bytes -----------------------------------------------------------------------------------------
 
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub Vec<u8>);
 
 macro_rules! numbers {
     ($($kind:ident)+) => {
-        impl Writer { $(fn $kind(&mut self, v: $kind) { self.0.extend(v.to_le_bytes()); })+ }
-        impl Reader<'_> { $(fn $kind(&mut self) -> Option<$kind> { Some($kind::from_le_bytes(self.take()?)) })+ }
+        impl Writer { $(pub fn $kind(&mut self, v: $kind) { self.0.extend(v.to_le_bytes()); })+ }
+        impl Reader<'_> { $(pub fn $kind(&mut self) -> Option<$kind> { Some($kind::from_le_bytes(self.take()?)) })+ }
     };
 }
 numbers!(u8 u16 i16 u32 u64);
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub &'a [u8]);
 
 impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (now, rest) = self.0.split_first_chunk::<N>()?;
         self.0 = rest;
         Some(*now)
@@ -187,6 +222,27 @@ fn unpack(bytes: [u8; 4]) -> Option<PlayerInput> {
         use_item: bit(5),
         use_held: bit(6),
     })
+}
+
+impl Writer {
+    fn pick(&mut self, pick: Option<Pick>) {
+        let pick = pick.unwrap_or(Pick { slot: Pick::NOBODY, ..Default::default() });
+        self.0.extend([pick.slot, pick.choice, pick.hold]);
+    }
+}
+
+impl Reader<'_> {
+    fn pick(&mut self) -> Option<Option<Pick>> {
+        let [slot, choice, hold] = self.take()?;
+        match slot {
+            Pick::NOBODY => Some(None),
+            Pick::HOST => Some(Some(Pick { slot, choice, hold })),
+            _ => ((slot as usize) < MAX_PLAYERS).then_some(Some(Pick { slot, choice, hold })),
+        }
+    }
+    fn device(&mut self) -> Option<Device> {
+        [Device::Unknown, Device::Keyboard, Device::Gamepad].get(self.u8()? as usize).copied()
+    }
 }
 
 impl Writer {
@@ -278,7 +334,10 @@ impl ToHost {
                 w.u32(m.time);
                 w.u16(m.ping);
                 w.u8(m.people);
+                w.u8(m.gamepads);
                 w.u32(m.next_after);
+                w.u8(m.next_choice);
+                w.pick(m.pick);
                 w.u32(m.round);
                 w.u32(m.have);
                 w.steps(m.steps.first, &m.steps.list);
@@ -304,7 +363,10 @@ impl ToHost {
                 time: r.u32()?,
                 ping: r.u16()?,
                 people: people(&mut r)?,
+                gamepads: r.u8()?,
                 next_after: r.u32()?,
+                next_choice: r.u8()?,
+                pick: r.pick()?,
                 round: r.u32()?,
                 have: r.u32()?,
                 steps: r.steps()?,
@@ -343,9 +405,10 @@ impl ToGuest {
                 let steps = m.round.as_ref().map(|r| (r.steps.first, &r.steps.list[..]));
                 m.write_with(steps.unwrap_or_default().0, steps.unwrap_or_default().1)
             }
-            ToGuest::Bye { token } => {
+            ToGuest::Bye { token, removed } => {
                 let mut w = Writer::new(20);
                 w.u64(*token);
+                w.u8(*removed as u8);
                 w.0
             }
         }
@@ -358,7 +421,7 @@ impl ToGuest {
             17 => ToGuest::Welcome { nonce: r.u64()?, token: r.u64()? },
             18 => ToGuest::Refused { nonce: r.u64()?, version: r.bool()? },
             19 => ToGuest::Update(Box::new(FromHost::read(&mut r)?)),
-            20 => ToGuest::Bye { token: r.u64()? },
+            20 => ToGuest::Bye { token: r.u64()?, removed: r.bool()? },
             _ => return None,
         };
         r.0.is_empty().then_some(message)
@@ -377,12 +440,14 @@ impl FromHost {
         for seat in &self.seats {
             w.u8(seat.owner);
             w.u8(seat.index);
+            w.u8(seat.device as u8);
             w.u16(seat.ping);
         }
         for wins in self.wins {
             w.u32(wins);
         }
         w.u32(self.ties);
+        w.pick(self.pick);
         w.u8(self.round.is_some() as u8);
         if let Some(r) = &self.round {
             w.u32(r.number);
@@ -418,15 +483,17 @@ impl FromHost {
             seats: Default::default(),
             wins: Default::default(),
             ties: 0,
+            pick: None,
             round: None,
         };
         for seat in &mut m.seats {
-            *seat = Seat { owner: r.u8()?, index: r.u8()?, ping: r.u16()? };
+            *seat = Seat { owner: r.u8()?, index: r.u8()?, device: r.device()?, ping: r.u16()? };
         }
         for wins in &mut m.wins {
             *wins = r.u32()?;
         }
         m.ties = r.u32()?;
+        m.pick = r.pick()?;
         if r.bool()? {
             let number = r.u32()?;
             let config = Config {
@@ -507,7 +574,8 @@ pub mod tests {
     fn examples(rng: &mut Rng) -> (Vec<ToHost>, Vec<ToGuest>) {
         let token = (rng.next_u32() as u64) << 32 | rng.next_u32() as u64;
         let from_guest = FromGuest {
-            token, number: 5, time: 77, ping: 31, people: 2, next_after: 1, round: 2, have: 900, steps: any_steps(rng, 40),
+            token, number: 5, time: 77, ping: 31, people: 2, gamepads: 0b10, next_after: 1, next_choice: 4,
+            pick: Some(Pick { slot: 3, choice: 7, hold: 200 }), round: 2, have: 900, steps: any_steps(rng, 40),
         };
         let round = RoundNews {
             number: 4,
@@ -523,8 +591,8 @@ pub mod tests {
             steps: any_steps(rng, 150),
         };
         let from_host = |round| {
-            let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, ping: 300 });
-            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, round }
+            let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, device: Device::Gamepad, ping: 300 });
+            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, round }
         };
         (
             vec![ToHost::Ask { nonce: token }, ToHost::Hello { nonce: token, version: 5, people: 8 }, ToHost::Update(from_guest), ToHost::Bye { token }],
@@ -534,7 +602,7 @@ pub mod tests {
                 ToGuest::Refused { nonce: 1, version: true },
                 ToGuest::Update(Box::new(from_host(None))),
                 ToGuest::Update(Box::new(from_host(Some(round)))),
-                ToGuest::Bye { token },
+                ToGuest::Bye { token, removed: true },
             ],
         )
     }

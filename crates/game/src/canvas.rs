@@ -59,6 +59,11 @@ pub enum Picture {
     Background,
     Logo,
     Light,
+    /// A pointing hand, to be coloured, and the line around it.
+    Hand,
+    HandEdge,
+    /// Pictures of the levels in 3D, side by side. See levels.rs.
+    Levels,
 }
 
 /// Part of a picture, in pixels from its top left corner.
@@ -262,14 +267,18 @@ impl Font {
 
     /// `top` is the top of the capital letters of the first line.
     pub fn draw(&self, canvas: &mut Canvas, text: &str, left: f32, top: f32, colour: Rgba) {
+        self.draw_scaled(canvas, text, left, top, 1.0, colour);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scaled(&self, canvas: &mut Canvas, text: &str, left: f32, top: f32, scale: f32, colour: Rgba) {
         for (i, line) in text.lines().enumerate() {
-            let ceiling = top.round() + self.base - self.cap - i as f32 * self.line_height;
+            let ceiling = top.round() + (self.base - self.cap - i as f32 * self.line_height) * scale;
             self.lay_out(line, |glyph, pen| {
-                let size = glyph.rect.size();
+                let size = glyph.rect.size() * scale;
                 if size.x > 0.0 {
                     let region = Region { picture: Picture::Font, rect: Some(glyph.rect) };
-                    let x = left.round() + pen + glyph.offset.x;
-                    canvas.draw(region, x, ceiling - glyph.offset.y - size.y, size.x, size.y, colour);
+                    let x = left.round() + (pen + glyph.offset.x) * scale;
+                    canvas.draw(region, x, ceiling - glyph.offset.y * scale - size.y, size.x, size.y, colour);
                 }
             });
         }
@@ -277,17 +286,19 @@ impl Font {
 }
 
 #[derive(Resource)]
-pub struct Pictures([Handle<Image>; 7]);
+pub struct Pictures([Handle<Image>; 10]);
 
 fn load(app: &mut App) {
     app.insert_resource(Atlas::parse(include_str!(data!("BBTex1.pack"))));
     app.insert_resource(Font::parse(include_str!(data!("Andy.fnt"))));
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+    let [edge, inside] = crate::pointers::pictures();
+    let (edge, inside) = (images.add(edge), images.add(inside));
     let mut add = |png: &[u8], magnify: ImageFilterMode| {
         let magnify = if exact() { ImageFilterMode::Nearest } else { magnify };
         let sampler =
             ImageSampler::Descriptor(ImageSamplerDescriptor { mag_filter: magnify, ..ImageSamplerDescriptor::linear() });
-        let kind = ImageType::Extension("png");
+        let kind = ImageType::Extension(if png.starts_with(b"\x89PNG") { "png" } else { "jpg" });
         // "Not sRGB": keep the stored values as they are. See gamma.wesl.
         let formats = CompressedImageFormats::NONE;
         let image = Image::from_buffer(png, kind, formats, false, sampler, RenderAssetUsages::RENDER_WORLD);
@@ -302,6 +313,9 @@ fn load(app: &mut App) {
         add(include_bytes!(data!("BoomBoomBg.png")), ImageFilterMode::Linear),
         add(include_bytes!(data!("BoomBoomLogoTex.png")), ImageFilterMode::Linear),
         add(include_bytes!(data!("Light2.png")), ImageFilterMode::Linear),
+        inside,
+        edge,
+        add(include_bytes!("levels.jpg"), ImageFilterMode::Linear),
     ];
     app.insert_resource(Pictures(handles));
 }

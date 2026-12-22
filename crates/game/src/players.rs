@@ -21,10 +21,6 @@ impl Keys {
             Keys::Ijkl => "Keyboard IJKL",
         }
     }
-    /// One keyboard is for two players at most, and these two are both for the right hand.
-    fn same_half(self, other: Keys) -> bool {
-        (self == Keys::Wasd) == (other == Keys::Wasd)
-    }
 }
 
 /// Something one player holds. Gamepads are numbered from 0 in the order they joined.
@@ -34,176 +30,198 @@ pub enum Source {
     Pad(usize),
 }
 
-/// The setting of one player slot.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Control {
-    /// The next gamepad nobody else has. Without enough of those, a part of the keyboard.
-    #[default]
-    Auto,
-    Nobody,
-    Fixed(Source),
+impl Source {
+    pub fn name(self) -> String {
+        match self {
+            Source::Keys(keys) => keys.name().into(),
+            Source::Pad(n) => format!("Controller {}", n + 1),
+        }
+    }
+    pub fn is_pad(self) -> bool {
+        matches!(self, Source::Pad(_))
+    }
 }
 
-pub type Controls = [Control; MAX_PLAYERS];
-/// What each slot is really played with. Slots with `None` do not take part.
+/// What each slot is played with. Slots with `None` do not take part.
 pub type Sources = [Option<Source>; MAX_PLAYERS];
 
-impl Control {
-    fn clashes(self, other: Control) -> bool {
-        match (self, other) {
-            (Control::Fixed(Source::Keys(a)), Control::Fixed(Source::Keys(b))) => a.same_half(b),
-            (Control::Fixed(a), Control::Fixed(b)) => a == b,
-            _ => false,
-        }
-    }
+/// Something that can work the menus.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hand {
+    Source(Source),
+    /// The mouse, and the keys that belong to no player, such as Enter and the arrows.
+    Desk,
+}
 
-    pub fn save(self) -> String {
+impl Hand {
+    pub fn name(self) -> String {
         match self {
-            Control::Auto => "auto".into(),
-            Control::Nobody => "nobody".into(),
-            Control::Fixed(Source::Keys(Keys::Wasd)) => "wasd".into(),
-            Control::Fixed(Source::Keys(Keys::Numpad)) => "numpad".into(),
-            Control::Fixed(Source::Keys(Keys::Ijkl)) => "ijkl".into(),
-            Control::Fixed(Source::Pad(n)) => format!("gamepad{}", n + 1),
+            Hand::Source(source) => source.name(),
+            Hand::Desk => "Keyboard & Mouse".into(),
         }
     }
 
-    pub fn load(text: &str) -> Option<Self> {
-        Some(match text.trim() {
-            "auto" => Control::Auto,
-            "nobody" => Control::Nobody,
-            "wasd" => Control::Fixed(Source::Keys(Keys::Wasd)),
-            "numpad" => Control::Fixed(Source::Keys(Keys::Numpad)),
-            "ijkl" => Control::Fixed(Source::Keys(Keys::Ijkl)),
-            other => {
-                let n: usize = other.strip_prefix("gamepad")?.parse().ok()?;
-                Control::Fixed(Source::Pad(n.checked_sub(1).filter(|n| *n < MAX_PLAYERS)?))
-            }
-        })
-    }
-}
-
-/// Gives `control` to a slot. Whoever had it before goes back to automatic.
-pub fn assign(controls: &mut Controls, slot: usize, control: Control) {
-    for other in controls.iter_mut() {
-        if other.clashes(control) {
-            *other = Control::Auto;
+    /// If only one player is at the keyboard, the mouse and all other keys are theirs as well.
+    pub fn owner(self, seats: &Sources) -> Hand {
+        let mut parts = seats.iter().flatten().filter(|s| !s.is_pad());
+        match (self, parts.next(), parts.next()) {
+            (Hand::Desk, Some(only), None) => Hand::Source(*only),
+            _ => self,
         }
     }
-    controls[slot] = control;
+
+    pub fn slot(self, seats: &Sources) -> Option<usize> {
+        let Hand::Source(source) = self.owner(seats) else { return None };
+        slot_of(seats, source)
+    }
 }
 
-/// The next choice for a slot, leaving out what other slots have.
-pub fn next(controls: &Controls, slot: usize, pads: &[bool; MAX_PLAYERS], forward: bool) -> Control {
-    let now = controls[slot];
-    let mut choices = vec![Control::Auto, Control::Nobody];
-    choices.extend(Keys::ALL.map(|k| Control::Fixed(Source::Keys(k))));
-    choices.extend((0..MAX_PLAYERS).filter(|n| pads[*n]).map(|n| Control::Fixed(Source::Pad(n))));
-    let taken = |c: &Control| controls.iter().enumerate().any(|(i, other)| i != slot && other.clashes(*c));
-    choices.retain(|c| !taken(c));
-    let place = choices.iter().position(|c| *c == now).unwrap_or(0);
-    choices[(place + if forward { 1 } else { choices.len() - 1 }) % choices.len()]
+pub fn slot_of(seats: &Sources, source: Source) -> Option<usize> {
+    seats.iter().position(|s| *s == Some(source))
 }
 
-/// Those on automatic get a part of the keyboard only while there are fewer than `least` players.
-pub fn resolve(controls: &Controls, pads: &[bool; MAX_PLAYERS], least: usize) -> Sources {
-    let mut sources: Sources = controls.map(|c| match c {
-        Control::Fixed(Source::Pad(n)) if !pads[n] => None,
-        Control::Fixed(source) => Some(source),
-        _ => None,
-    });
-    let free = |sources: &Sources| (0..MAX_PLAYERS).find(|i| controls[*i] == Control::Auto && sources[*i].is_none());
-    for n in (0..MAX_PLAYERS).filter(|n| pads[*n]) {
-        if !sources.contains(&Some(Source::Pad(n)))
-            && let Some(slot) = free(&sources)
+/// Gives the first free slot to something nobody has used before. Those of `guests` only count as free
+/// if there is no other, as they would have to move.
+pub fn sit_down(seats: &mut Sources, guests: &[bool; MAX_PLAYERS], source: Source) {
+    let free = |i: &usize| seats[*i].is_none();
+    if slot_of(seats, source).is_none()
+        && let Some(slot) = (0..MAX_PLAYERS).find(|i| free(i) && !guests[*i]).or_else(|| (0..MAX_PLAYERS).find(free))
+    {
+        seats[slot] = Some(source);
+    }
+}
+
+/// Leaves the slot, if there was one.
+pub fn stand_up(seats: &mut Sources, source: Source) {
+    seats.iter_mut().filter(|s| **s == Some(source)).for_each(|s| *s = None);
+}
+
+/// How long one hand keeps the menus to itself without doing anything, in seconds.
+pub const PATIENCE: f32 = 4.0;
+
+/// Sees to it that only one hand at a time works the menus.
+#[derive(Default, Debug)]
+pub struct Control {
+    /// And when it was last used.
+    holder: Option<(Hand, f32)>,
+    /// Who had it before.
+    last: Option<Hand>,
+}
+
+/// Whether a press counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Yes,
+    /// It took over the menus from somebody else, who may have left them at anything. So it should not
+    /// choose that by accident.
+    Careful,
+    No,
+}
+
+impl Control {
+    pub fn holder(&self) -> Option<Hand> {
+        self.holder.map(|h| h.0)
+    }
+
+    /// A press by this hand.
+    pub fn ask(&mut self, hand: Hand, seats: &Sources, now: f32) -> Verdict {
+        let is_same = |other: Hand| other.owner(seats) == hand.owner(seats);
+        let verdict = match (self.holder, self.last) {
+            (Some((holder, _)), _) if is_same(holder) => Verdict::Yes,
+            (Some(_), _) => return Verdict::No,
+            (None, Some(last)) if !is_same(last) => Verdict::Careful,
+            (None, _) => Verdict::Yes,
+        };
+        self.give(hand, now);
+        verdict
+    }
+
+    pub fn give(&mut self, hand: Hand, now: f32) {
+        (self.holder, self.last) = (Some((hand, now)), Some(hand));
+    }
+
+    /// Something is held down or moved, which is not worth a press.
+    pub fn keep(&mut self, hand: Hand, seats: &Sources, now: f32) {
+        if let Some((holder, used)) = &mut self.holder
+            && holder.owner(seats) == hand.owner(seats)
         {
-            sources[slot] = Some(Source::Pad(n));
+            *used = now;
         }
     }
-    for keys in [Keys::Wasd, Keys::Numpad] {
-        let taken = sources.iter().flatten().any(|s| matches!(s, Source::Keys(k) if k.same_half(keys)));
-        if !taken
-            && sources.iter().flatten().count() < least
-            && let Some(slot) = free(&sources)
-        {
-            sources[slot] = Some(Source::Keys(keys));
+
+    pub fn release(&mut self) {
+        self.holder = None;
+    }
+
+    /// Nobody has it, and nobody had it before.
+    pub fn forget(&mut self) {
+        *self = Control::default();
+    }
+
+    /// Takes it from those who are idle or no longer there.
+    pub fn expire(&mut self, now: f32, is_there: impl Fn(Hand) -> bool) {
+        if self.holder.is_some_and(|(hand, used)| now - used > PATIENCE || !is_there(hand)) {
+            self.holder = None;
         }
     }
-    sources
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Control::*;
 
     const WASD: Source = Source::Keys(Keys::Wasd);
     const NUMPAD: Source = Source::Keys(Keys::Numpad);
-    const IJKL: Source = Source::Keys(Keys::Ijkl);
-
-    fn pads(n: usize) -> [bool; MAX_PLAYERS] {
-        std::array::from_fn(|i| i < n)
-    }
-    fn playing(controls: &Controls, n: usize) -> Vec<(usize, Source)> {
-        resolve(controls, &pads(n), 2).into_iter().enumerate().filter_map(|(i, s)| Some((i, s?))).collect()
-    }
+    const PAD: Source = Source::Pad(0);
 
     #[test]
-    fn automatic_prefers_gamepads() {
-        let auto = Controls::default();
-        assert_eq!(playing(&auto, 0), [(0, WASD), (1, NUMPAD)]);
-        assert_eq!(playing(&auto, 1), [(0, Source::Pad(0)), (1, WASD)]);
-        assert_eq!(playing(&auto, 2), [(0, Source::Pad(0)), (1, Source::Pad(1))]);
-        assert_eq!(playing(&auto, 8).len(), 8);
-    }
-
-    #[test]
-    fn one_person_is_enough_to_play_with_other_computers() {
-        let playing = |n| resolve(&Controls::default(), &pads(n), 1).into_iter().flatten().collect::<Vec<_>>();
-        assert_eq!((playing(0), playing(1)), (vec![WASD], vec![Source::Pad(0)]));
-        assert_eq!(playing(3).len(), 3);
-    }
-
-    #[test]
-    fn slots_can_be_chosen_freely() {
-        let mut c = Controls::default();
-        assign(&mut c, 0, Nobody);
-        assign(&mut c, 2, Fixed(Source::Pad(1)));
-        assign(&mut c, 5, Fixed(IJKL));
-        assert_eq!(playing(&c, 2), [(1, Source::Pad(0)), (2, Source::Pad(1)), (5, IJKL)]);
-        // Without the gamepads there are only two halves of a keyboard.
-        assert_eq!(playing(&c, 0), [(1, WASD), (5, IJKL)]);
-    }
-
-    #[test]
-    fn nothing_is_used_twice() {
-        let mut c = Controls::default();
-        assign(&mut c, 0, Fixed(NUMPAD));
-        assign(&mut c, 1, Fixed(IJKL));
-        assert_eq!((c[0], c[1]), (Auto, Fixed(IJKL)));
-        assign(&mut c, 2, Fixed(Source::Pad(0)));
-        assign(&mut c, 3, Fixed(Source::Pad(0)));
-        assert_eq!((c[2], c[3]), (Auto, Fixed(Source::Pad(0))));
-    }
-
-    #[test]
-    fn choices_go_round_both_ways() {
-        let mut c = Controls::default();
-        assign(&mut c, 1, Fixed(WASD));
-        let mut seen = vec![];
-        for _ in 0..5 {
-            seen.push(c[0]);
-            c[0] = next(&c, 0, &pads(1), true);
+    fn everybody_gets_a_slot_of_their_own() {
+        let mut seats = Sources::default();
+        for source in [PAD, WASD, PAD, NUMPAD] {
+            sit_down(&mut seats, &[false; MAX_PLAYERS], source);
         }
-        assert_eq!(seen, [Auto, Nobody, Fixed(NUMPAD), Fixed(IJKL), Fixed(Source::Pad(0))]);
-        assert_eq!((c[0], next(&c, 0, &pads(1), false)), (Auto, Fixed(Source::Pad(0))));
+        assert_eq!(seats[..4], [Some(PAD), Some(WASD), Some(NUMPAD), None]);
+        stand_up(&mut seats, WASD);
+        sit_down(&mut seats, &[false; MAX_PLAYERS], Source::Pad(1));
+        assert_eq!(seats[..3], [Some(PAD), Some(Source::Pad(1)), Some(NUMPAD)]);
+        (2..12).for_each(|i| sit_down(&mut seats, &[false; MAX_PLAYERS], Source::Pad(i)));
+        assert_eq!(slot_of(&seats, Source::Pad(6)), Some(7));
+        assert_eq!(slot_of(&seats, Source::Pad(7)), None, "there are only eight");
     }
 
     #[test]
-    fn survives_saving() {
-        for control in [Auto, Nobody, Fixed(WASD), Fixed(NUMPAD), Fixed(IJKL), Fixed(Source::Pad(7))] {
-            assert_eq!(Control::load(&control.save()), Some(control));
-        }
-        assert_eq!([Control::load("gamepad0"), Control::load("gamepad9"), Control::load("x")], [None; 3]);
+    fn the_mouse_belongs_to_whoever_is_alone_at_the_keyboard() {
+        let mut seats = Sources::default();
+        assert_eq!(Hand::Desk.slot(&seats), None);
+        sit_down(&mut seats, &[false; MAX_PLAYERS], PAD);
+        sit_down(&mut seats, &[false; MAX_PLAYERS], WASD);
+        assert_eq!(Hand::Desk.slot(&seats), Some(1));
+        sit_down(&mut seats, &[false; MAX_PLAYERS], NUMPAD);
+        assert_eq!(Hand::Desk.slot(&seats), None);
+    }
+
+    #[test]
+    fn one_hand_at_a_time() {
+        let mut seats = Sources::default();
+        [PAD, WASD].into_iter().for_each(|s| sit_down(&mut seats, &[false; MAX_PLAYERS], s));
+        let mut c = Control::default();
+        let (pad, wasd) = (Hand::Source(PAD), Hand::Source(WASD));
+        assert_eq!(c.ask(pad, &seats, 0.0), Verdict::Yes);
+        assert_eq!(c.ask(wasd, &seats, 1.0), Verdict::No);
+        assert_eq!(c.ask(pad, &seats, 3.0), Verdict::Yes);
+        c.expire(3.0 + PATIENCE - 0.1, |_| true);
+        assert_eq!(c.holder(), Some(pad));
+        c.keep(pad, &seats, 5.0);
+        c.keep(wasd, &seats, 8.0);
+        c.expire(5.0 + PATIENCE + 0.1, |_| true);
+        assert_eq!(c.holder(), None);
+        // Coming back to it is no different from never having left.
+        assert_eq!(c.ask(pad, &seats, 10.0), Verdict::Yes);
+        c.release();
+        assert_eq!(c.ask(Hand::Desk, &seats, 10.0), Verdict::Careful);
+        assert_eq!(c.ask(wasd, &seats, 10.0), Verdict::Yes, "that is the same person");
+        // Unplugged.
+        c.expire(10.0, |hand| hand == pad);
+        assert_eq!(c.holder(), None);
     }
 }

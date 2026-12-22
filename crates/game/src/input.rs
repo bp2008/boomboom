@@ -1,10 +1,9 @@
 //! Turns gamepads and the keyboard into presses for the menus and inputs for the rules.
 
 use crate::{
-    menu::{Menu, Screen},
-    players::{Keys, Source, Sources, resolve},
+    menu::Menu,
+    players::{Control, Hand, Keys, Source, Sources, sit_down, slot_of, stand_up},
     round::Round,
-    settings::Settings,
 };
 use bevy::{input::keyboard::Key, prelude::*};
 use boomboom_rules::{Dir, MAX_PLAYERS, PlayerInput};
@@ -79,11 +78,13 @@ const PAD: [GamepadButton; 4] =
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Press {
     Move(Dir),
-    Bomb(Source),
-    Item(Source),
-    /// The menu button, and the player slot it belongs to if there is one.
-    Menu(Option<usize>),
-    /// Enter: the bomb button in menus, and "next round" once a round is over.
+    /// Confirms, in menus.
+    Bomb,
+    /// Lets go of the menus.
+    Item,
+    /// The menu button or Escape.
+    Menu,
+    /// The same as the bomb button in menus.
     Enter,
     Digit(u8),
     /// The dot or colon of an address.
@@ -94,6 +95,19 @@ pub enum Press {
     RightClick,
     /// Upwards?
     Wheel(bool),
+    /// The first press of something new. It gets a player slot for that, and that is all.
+    Join,
+}
+
+/// What one hand does with the menus, besides presses.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Reach {
+    pub hand: Hand,
+    /// Where to, up to a length of 1.
+    pub push: Vec2,
+    /// The bomb button, the item button, or their stand-ins.
+    pub bomb: bool,
+    pub item: bool,
 }
 
 /// What everybody is doing this frame.
@@ -101,29 +115,51 @@ pub enum Press {
 pub struct Input {
     /// By player slot.
     pub players: [PlayerInput; MAX_PLAYERS],
-    pub presses: Vec<Press>,
-    /// Who plays with what. Stays the same during a round.
+    pub presses: Vec<(Hand, Press)>,
+    /// Everybody whose hands are on something.
+    pub reaches: Vec<Reach>,
+    /// Who sits where. Changes at any time.
+    pub seats: Sources,
+    /// Slots of players at other computers.
+    pub guests: [bool; MAX_PLAYERS],
+    /// Who plays the current round. Stays the same until that is over.
     pub sources: Sources,
-    /// Other computers take part as well, so one person here is enough.
-    pub is_online: bool,
     /// Which gamepads are there.
     pub connected: [bool; MAX_PLAYERS],
+    /// Who works the menus.
+    pub control: Control,
     /// In the order of their first press. Before that they do not count, because some keyboards and
     /// mice also call themselves gamepads. A gamepad that comes back takes the first empty place.
     pads: Vec<Entity>,
+    /// The slots of gamepads that are gone for now.
+    homes: [Option<usize>; MAX_PLAYERS],
+    /// Parts of the keyboard that have been used.
+    pub keys: Vec<Keys>,
+    /// Gamepads that have been seen with their stick at rest. Others may have it stuck.
+    rested: Vec<Entity>,
     stick_was: [Option<Dir>; MAX_PLAYERS],
-    /// The direction held in a menu, and when it repeats.
-    repeat: Option<(Dir, f32)>,
+    /// The direction held in a menu, by whom, and when it repeats.
+    repeat: Option<(Hand, Dir, f32)>,
 }
 
 impl Input {
-    /// Changes how many people are expected here.
-    pub fn set_online(&mut self, is_online: bool, settings: &Settings) {
-        self.is_online = is_online;
-        self.find_sources(settings);
+    /// Everything that somebody has used, whether or not it has a slot.
+    pub fn known(&self) -> impl Iterator<Item = Source> {
+        let pads = (0..MAX_PLAYERS).filter(|i| self.connected[*i]).map(Source::Pad);
+        self.keys.iter().map(|k| Source::Keys(*k)).chain(pads)
     }
-    pub fn find_sources(&mut self, settings: &Settings) {
-        self.sources = resolve(&settings.controls, &self.connected, if self.is_online { 1 } else { 2 });
+    pub fn seated(&self) -> usize {
+        self.seats.iter().flatten().count()
+    }
+    /// Somebody has to play in a game with other computers.
+    pub fn seat_somebody(&mut self) {
+        if self.seated() == 0 {
+            self.meet(Keys::Wasd);
+        }
+    }
+    fn meet(&mut self, keys: Keys) {
+        self.keys.push(keys);
+        sit_down(&mut self.seats, &self.guests, Source::Keys(keys));
     }
 }
 
@@ -143,13 +179,89 @@ fn walk_force(v: f32) -> i8 {
     if v.abs() > DEAD_ZONE { (v.clamp(-1.0, 1.0) * 100.0).round() as i8 } else { 0 }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What one device does.
+#[derive(Default)]
+struct Use {
+    input: PlayerInput,
+    /// For menus: the bomb, item and menu buttons were just pressed, and the first two are down.
+    just: [bool; 3],
+    down: [bool; 2],
+    /// Just pushed in this direction, and still held there.
+    moved: Vec<Dir>,
+    held: Option<Dir>,
+    push: Vec2,
+}
+
+fn use_keys(keys: &ButtonInput<KeyCode>, part: Keys) -> Use {
+    let k = layout(part);
+    let mut u = Use::default();
+    for dir in Dir::ALL {
+        let walk = k.walk[dir as usize].iter().copied();
+        if keys.any_pressed(walk.clone()) {
+            u.input.held[dir as usize] = true;
+            u.held = Some(dir);
+            u.push += toward(dir);
+        }
+        if keys.any_just_pressed(walk) {
+            u.input.tapped = Some(dir);
+            u.moved.push(dir);
+        }
+        if keys.pressed(k.face[dir as usize]) {
+            u.input.face = Some(dir);
+        }
+    }
+    u.just = [keys.any_just_pressed(k.bomb.iter().copied()), keys.any_just_pressed(k.item.iter().copied()), keys.just_pressed(k.menu)];
+    u.down = [keys.any_pressed(k.bomb.iter().copied()), keys.any_pressed(k.item.iter().copied())];
+    u
+}
+
+fn use_pad(pad: &Gamepad, stick_was: &mut Option<Dir>) -> Use {
+    let mut u = Use::default();
+    for dir in Dir::ALL {
+        if pad.pressed(PAD[dir as usize]) {
+            u.input.held[dir as usize] = true;
+            u.held = Some(dir);
+            u.push += toward(dir);
+        }
+        if pad.just_pressed(PAD[dir as usize]) {
+            u.input.tapped = Some(dir);
+            u.moved.push(dir);
+        }
+    }
+    let stick = pad.left_stick();
+    (u.input.stick_x, u.input.stick_y) = (walk_force(stick.x), walk_force(stick.y));
+    if stick.length() > DEAD_ZONE {
+        u.push += stick;
+    }
+    let push = pushed(stick, MENU_ZONE);
+    if push != *stick_was {
+        *stick_was = push;
+        u.moved.extend(push);
+    }
+    u.held = push.or(u.held);
+    u.input.face = pushed(pad.right_stick(), FACE_ZONE);
+    let any = |list: &[GamepadButton], what: &dyn Fn(GamepadButton) -> bool| list.iter().any(|b| what(*b));
+    let just = |b| pad.just_pressed(b);
+    let down = |b| pad.pressed(b);
+    u.just = [any(&BOMB_BUTTONS, &just), any(&ITEM_BUTTONS, &just), any(&MENU_BUTTONS, &just)];
+    u.down = [any(&BOMB_BUTTONS, &down), any(&ITEM_BUTTONS, &down)];
+    u
+}
+
+fn toward(dir: Dir) -> Vec2 {
+    match dir {
+        Dir::Up => Vec2::Y,
+        Dir::Down => Vec2::NEG_Y,
+        Dir::Left => Vec2::NEG_X,
+        Dir::Right => Vec2::X,
+    }
+}
+
 pub fn read(
     mut input: ResMut<Input>,
     keys: Res<ButtonInput<KeyCode>>,
     letters: Res<ButtonInput<Key>>,
     pads: Query<(Entity, &Gamepad)>,
-    settings: Res<Settings>,
     round: Res<Round>,
     menu: Res<Menu>,
     time: Res<Time<Real>>,
@@ -157,168 +269,174 @@ pub fn read(
     let input = &mut *input;
     input.players = default();
     input.presses.clear();
+    input.reaches.clear();
 
     let new = join(input, &pads);
-    input.connected = std::array::from_fn(|i| input.pads.get(i).is_some_and(|e| pads.contains(*e)));
-    if round.rules.is_none() {
-        input.find_sources(&settings);
+    for i in 0..MAX_PLAYERS {
+        let is_there = input.pads.get(i).is_some_and(|e| pads.contains(*e));
+        let source = Source::Pad(i);
+        match (input.connected[i], is_there) {
+            (true, false) => {
+                input.homes[i] = slot_of(&input.seats, source);
+                stand_up(&mut input.seats, source);
+            }
+            // Where it was before, if that is still free.
+            (false, true) => match input.homes[i].take().filter(|h| input.seats[*h].is_none()) {
+                Some(home) => input.seats[home] = Some(source),
+                None => sit_down(&mut input.seats, &input.guests, source),
+            },
+            _ => {}
+        }
+        input.connected[i] = is_there;
     }
-    let sources = input.sources;
-    let slot_of = |source: Source| sources.iter().position(|s| *s == Some(source));
     let playing = menu.is_playing();
     let typing = menu.is_typing();
-    let mut held = None;
+    let mut held: Vec<(Hand, Dir)> = vec![];
 
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if keys.just_pressed(KeyCode::Escape) {
-        input.presses.push(Press::Menu(None));
+    desk(input, &keys, &letters, typing, &mut held);
+
+    let mut uses: Vec<(Source, Use, bool)> = vec![];
+    for part in Keys::ALL {
+        if typing && part == Keys::Numpad {
+            continue;
+        }
+        let u = use_keys(&keys, part);
+        let is_new = !input.keys.contains(&part);
+        if is_new {
+            // During a round it is more likely that somebody missed a key.
+            if playing || !(u.just.contains(&true) || !u.moved.is_empty()) {
+                continue;
+            }
+            input.meet(part);
+        }
+        uses.push((Source::Keys(part), u, is_new));
     }
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) && !alt {
-        input.presses.push(Press::Enter);
+    for i in 0..input.pads.len() {
+        let Ok((entity, pad)) = pads.get(input.pads[i]) else { continue };
+        let u = use_pad(pad, &mut input.stick_was[i]);
+        uses.push((Source::Pad(i), u, new.contains(&entity)));
+    }
+    // Between rounds there is nothing to mix up.
+    if round.rules.is_none() || menu.is_choosing() {
+        input.sources = input.seats;
+    }
+
+    for (source, u, is_new) in uses {
+        let hand = Hand::Source(source);
+        if is_new {
+            input.presses.push((hand, Press::Join));
+            continue;
+        }
+        let slot = slot_of(&input.sources, source);
+        // During a round, only what somebody plays with works.
+        if playing && slot.is_none() {
+            continue;
+        }
+        if let Some(slot) = slot {
+            input.players[slot] = PlayerInput { bomb: u.just[0], use_item: u.just[1], use_held: u.down[1], ..u.input };
+        }
+        input.presses.extend(u.moved.iter().map(|d| (hand, Press::Move(*d))));
+        for (just, press) in u.just.into_iter().zip([Press::Bomb, Press::Item, Press::Menu]) {
+            if just {
+                input.presses.push((hand, press));
+            }
+        }
+        held.extend(u.held.map(|d| (hand, d)));
+        let reach = Reach { hand, push: u.push.clamp_length_max(1.0), bomb: u.down[0], item: u.down[1] };
+        if reach.push != Vec2::ZERO || reach.bomb || reach.item {
+            input.reaches.push(reach);
+        }
+    }
+
+    let now = time.elapsed_secs();
+    // Whoever has the menus counts, or if that is nobody, the first who holds a direction.
+    let held = match input.control.holder() {
+        Some(holder) => held.into_iter().find(|h| h.0.owner(&input.seats) == holder.owner(&input.seats)),
+        None => held.first().copied(),
+    };
+    input.repeat = match (held.filter(|_| !playing), input.repeat) {
+        (Some((hand, dir)), Some((_, before, at))) if dir == before => {
+            if now >= at {
+                input.presses.push((hand, Press::Move(dir)));
+                Some((hand, dir, now + REPEAT_EVERY))
+            } else {
+                input.repeat
+            }
+        }
+        (Some((hand, dir)), _) => Some((hand, dir, now + REPEAT_AFTER)),
+        (None, _) => None,
+    };
+
+    for reach in &input.reaches {
+        input.control.keep(reach.hand, &input.seats, now);
+    }
+    let connected = input.connected;
+    input.control.expire(now, |hand| if let Hand::Source(Source::Pad(i)) = hand { connected[i] } else { true });
+}
+
+/// Keys that belong to no player.
+fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>, typing: bool, held: &mut Vec<(Hand, Dir)>) {
+    let mut press = |press| input.presses.push((Hand::Desk, press));
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    const ENTER: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
+    if keys.just_pressed(KeyCode::Escape) {
+        press(Press::Menu);
+    }
+    if keys.any_just_pressed(ENTER) && !alt {
+        press(Press::Enter);
     }
     for (key, dir) in ARROWS.into_iter().zip(Dir::ALL) {
         if keys.just_pressed(key) {
-            input.presses.push(Press::Move(dir));
+            press(Press::Move(dir));
         }
         if keys.pressed(key) {
-            held = Some(dir);
+            held.push((Hand::Desk, dir));
         }
     }
     if typing {
         for (digit, either) in DIGITS.into_iter().enumerate() {
             if keys.any_just_pressed(either) {
-                input.presses.push(Press::Digit(digit as u8));
+                press(Press::Digit(digit as u8));
             }
         }
         for key in letters.get_just_pressed() {
             // Numpads have a comma in some countries.
             match key {
-                Key::Character(c) if c == "." || c == "," => input.presses.push(Press::Mark('.')),
-                Key::Character(c) if c == ":" => input.presses.push(Press::Mark(':')),
+                Key::Character(c) if c == "." || c == "," => press(Press::Mark('.')),
+                Key::Character(c) if c == ":" => press(Press::Mark(':')),
                 _ => {}
             }
         }
         if keys.just_pressed(KeyCode::Backspace) {
-            input.presses.push(Press::Erase);
+            press(Press::Erase);
         }
     }
-
-    for part in Keys::ALL {
-        let source = Source::Keys(part);
-        let slot = slot_of(source);
-        // In menus everything works, during a round only what somebody plays with.
-        if (playing && slot.is_none()) || (typing && part == Keys::Numpad) {
-            continue;
-        }
-        let k = layout(part);
-        let mut p = PlayerInput::default();
-        for dir in Dir::ALL {
-            let walk = k.walk[dir as usize].iter().copied();
-            if keys.any_pressed(walk.clone()) {
-                p.held[dir as usize] = true;
-                held = Some(dir);
-            }
-            if keys.any_just_pressed(walk) {
-                p.tapped = Some(dir);
-                input.presses.push(Press::Move(dir));
-            }
-            if keys.pressed(k.face[dir as usize]) {
-                p.face = Some(dir);
-            }
-        }
-        p.use_held = keys.any_pressed(k.item.iter().copied());
-        if keys.any_just_pressed(k.bomb.iter().copied()) {
-            p.bomb = true;
-            input.presses.push(Press::Bomb(source));
-        }
-        if keys.any_just_pressed(k.item.iter().copied()) {
-            p.use_item = true;
-            input.presses.push(Press::Item(source));
-        }
-        if keys.just_pressed(k.menu) {
-            input.presses.push(Press::Menu(slot));
-        }
-        if let Some(slot) = slot {
-            input.players[slot] = p;
-        }
+    let is_down = keys.any_pressed(ENTER) && !alt;
+    if is_down || keys.any_pressed(ARROWS) {
+        input.reaches.push(Reach { hand: Hand::Desk, push: Vec2::ZERO, bomb: is_down, item: false });
     }
-
-    for i in 0..input.pads.len() {
-        let Ok((entity, pad)) = pads.get(input.pads[i]) else { continue };
-        let source = Source::Pad(i);
-        let slot = slot_of(source);
-        if new.contains(&entity) {
-            // That press was for joining, or for joining as the selected player.
-            if menu.screen == Screen::Players && BOMB_BUTTONS.iter().any(|b| pad.just_pressed(*b)) {
-                input.presses.push(Press::Bomb(source));
-            }
-            continue;
-        }
-        if playing && slot.is_none() {
-            continue;
-        }
-        let mut p = PlayerInput::default();
-        for dir in Dir::ALL {
-            if pad.pressed(PAD[dir as usize]) {
-                p.held[dir as usize] = true;
-                held = Some(dir);
-            }
-            if pad.just_pressed(PAD[dir as usize]) {
-                p.tapped = Some(dir);
-                input.presses.push(Press::Move(dir));
-            }
-        }
-        let stick = pad.left_stick();
-        (p.stick_x, p.stick_y) = (walk_force(stick.x), walk_force(stick.y));
-        let push = pushed(stick, MENU_ZONE);
-        if push != input.stick_was[i] {
-            input.stick_was[i] = push;
-            input.presses.extend(push.map(Press::Move));
-        }
-        held = push.or(held);
-        p.face = pushed(pad.right_stick(), FACE_ZONE);
-        p.use_held = ITEM_BUTTONS.iter().any(|b| pad.pressed(*b));
-        if BOMB_BUTTONS.iter().any(|b| pad.just_pressed(*b)) {
-            p.bomb = true;
-            input.presses.push(Press::Bomb(source));
-        }
-        if ITEM_BUTTONS.iter().any(|b| pad.just_pressed(*b)) {
-            p.use_item = true;
-            input.presses.push(Press::Item(source));
-        }
-        if MENU_BUTTONS.iter().any(|b| pad.just_pressed(*b)) {
-            input.presses.push(Press::Menu(slot));
-        }
-        if let Some(slot) = slot {
-            input.players[slot] = p;
-        }
-    }
-
-    let now = time.elapsed_secs();
-    input.repeat = match (held.filter(|_| !playing), input.repeat) {
-        (Some(dir), Some((before, at))) if dir == before => {
-            if now >= at {
-                input.presses.push(Press::Move(dir));
-                Some((dir, now + REPEAT_EVERY))
-            } else {
-                input.repeat
-            }
-        }
-        (Some(dir), _) => Some((dir, now + REPEAT_AFTER)),
-        (None, _) => None,
-    };
 }
 
-/// Lets in gamepads whose buttons were pressed, and returns them.
+/// Lets in gamepads whose buttons were pressed or whose stick was pushed, and returns them.
 fn join(input: &mut Input, pads: &Query<(Entity, &Gamepad)>) -> Vec<Entity> {
     let buttons = [&BOMB_BUTTONS[..], &ITEM_BUTTONS, &MENU_BUTTONS, &PAD].concat();
     let mut new: Vec<Entity> = Vec::new();
     for (entity, pad) in pads {
-        if !input.pads.contains(&entity) && buttons.iter().any(|b| pad.just_pressed(*b)) {
+        if input.pads.contains(&entity) {
+            continue;
+        }
+        let stick = pad.left_stick();
+        let is_pushed = pushed(stick, MENU_ZONE).is_some() && input.rested.contains(&entity);
+        // Exactly zero is what it says before it has said anything.
+        if stick != Vec2::ZERO && stick.length() < DEAD_ZONE && !input.rested.contains(&entity) {
+            input.rested.push(entity);
+        }
+        if is_pushed || buttons.iter().any(|b| pad.just_pressed(*b)) {
             new.push(entity);
         }
     }
     new.sort();
+    input.rested.retain(|e| !new.contains(e));
     for entity in &new {
         match input.pads.iter().position(|old| !pads.contains(*old)) {
             Some(empty) => input.pads[empty] = *entity,

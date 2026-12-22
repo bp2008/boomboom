@@ -65,6 +65,8 @@ pub struct Kit {
     // The temple.
     pub pool: Handle<Water>,
     pub marble: Metal,
+    /// Without any pattern, to stand out from the floor.
+    pub pale: Metal,
     pub gold: Metal,
     pub chunk: Handle<Mesh>,
     pub kerb: Handle<Mesh>,
@@ -339,6 +341,7 @@ pub fn unpack(
         themes,
         pool,
         marble,
+        pale: mats.add(StandardMaterial { base_color: Color::linear_rgb(0.80, 0.70, 0.54), perceptual_roughness: 0.42, ..default() }),
         gold: mats.add(made.gold.material(&mut images)),
         chunk: meshes.add(make::rounded_box(Vec3::ONE, 0.12)),
         kerb: meshes.add(make::rounded_box(Vec3::new(1.0, 0.5, 0.35), 0.05)),

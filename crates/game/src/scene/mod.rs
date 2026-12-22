@@ -160,7 +160,7 @@ mod tests {
             .init_resource::<Menu>()
             .insert_resource(kit::Making::start())
             .insert_resource(warm::Warm::already(default()))
-            .init_resource::<crate::settings::Session>()
+            .init_resource::<crate::settings::Scores>()
             .insert_resource(Settings::default())
             .init_resource::<warm::Pending>()
             .init_resource::<crate::canvas::Canvas>()

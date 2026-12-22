@@ -491,8 +491,8 @@ fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, quality: Qual
     let root = commands.spawn((Belongs, Transform::default())).id();
     stage.root = Some(root);
     let theme = &kit.themes[stage.level];
-    // The temple has whole slabs all around.
-    let (floor, drop) = theme.scenery.as_ref().map_or((stage.half() + 1.5, 0.32), |s| (stage.half() + s.gap, s.drop));
+    // The temple stands in water.
+    let (floor, drop) = theme.scenery.as_ref().map_or((stage.half() + 0.16, 0.34), |s| (stage.half() + s.gap, s.drop));
     let (on, off) = (theme.floor.clone(), theme.ground.clone());
     commands.queue(move |world: &mut World| {
         // Of the size of the board, so made for each round.
@@ -511,33 +511,47 @@ fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, quality: Qual
     }
 }
 
-/// The edge of the temple, with columns and braziers.
-fn terrace(commands: &mut Commands, stage: &mut Stage, kit: &Kit, root: Entity, terrace: Vec2) {
+/// The edge of the temple: a rim of pale marble with a line of gold in it, and columns and braziers on
+/// pedestals of their own in the water around it. `floor` is where the rim begins.
+fn terrace(commands: &mut Commands, stage: &mut Stage, kit: &Kit, root: Entity, floor: Vec2) {
+    const RIM: f32 = 0.35;
     let (width, height) = (stage.size.0 as f32, stage.size.1 as f32);
     let mut put = |mesh: &Handle<Mesh>, material: &Metal, place: Transform| {
         commands.spawn((solid(mesh, material, place), ChildOf(root)));
     };
-    for x in 0..(terrace.x * 2.0) as i32 {
-        for side in [-1.0, 1.0] {
-            put(&kit.kerb, &kit.marble, Transform::from_xyz(x as f32 - terrace.x + 0.5, -0.14, side * (terrace.y + 0.15)));
+    let rim = floor + RIM / 2.0;
+    for (long, out, turn) in [(rim.x, rim.y, 0.0), (rim.y, rim.x, PI / 2.0)] {
+        // Up to the corners, which are blocks of their own.
+        let long = long - RIM / 2.0 - 0.06;
+        let count = (long * 2.0).round();
+        let stretch = Vec3::new(long * 2.0 / count, 1.0, 1.0);
+        for k in 0..count as i32 {
+            for side in [0.0, PI] {
+                let turn = Quat::from_rotation_y(turn + side);
+                let at = |y: f32| Transform::from_translation(turn * Vec3::new((k as f32 + 0.5) * stretch.x - long, y, out)).with_rotation(turn);
+                put(&kit.kerb, &kit.pale, at(-0.11).with_scale(stretch));
+                put(&kit.chunk, &kit.gold, at(0.135).with_scale(Vec3::new(stretch.x * 1.02, 0.05, 0.085)));
+            }
         }
     }
-    for z in 0..(terrace.y * 2.0) as i32 {
-        for side in [-1.0, 1.0] {
-            let place = Transform::from_xyz(side * (terrace.x + 0.15), -0.14, z as f32 - terrace.y + 0.5);
-            put(&kit.kerb, &kit.marble, place.with_rotation(Quat::from_rotation_y(PI / 2.0)));
-        }
+    for corner in [Vec2::ONE, Vec2::new(1.0, -1.0), Vec2::new(-1.0, 1.0), Vec2::NEG_ONE] {
+        let at = rim * corner;
+        put(&kit.chunk, &kit.pale, Transform::from_xyz(at.x, -0.05, at.y).with_scale(Vec3::new(0.48, 0.58, 0.48)));
+        put(&kit.chunk, &kit.gold, Transform::from_xyz(at.x, 0.26, at.y).with_scale(Vec3::new(0.26, 0.10, 0.26)));
     }
+
     // Columns and braziers take turns along the back.
+    let beyond = floor + RIM;
     let pairs = ((width / 5.9).round() as i32).clamp(1, 12);
-    let gap = (terrace.x * 2.0 - 1.4) / (pairs * 2) as f32;
+    let gap = (beyond.x * 2.0) / (pairs * 2) as f32;
     let mut torches = vec![];
     for k in 0..=pairs * 2 {
-        let at = Vec3::new(k as f32 * gap - terrace.x + 0.7, 0.0, -terrace.y + 0.55);
+        let at = Vec3::new(k as f32 * gap - beyond.x, 0.0, -beyond.y - 0.85);
         if k % 2 == 1 {
             torches.push(at);
             continue;
         }
+        put(&kit.chunk, &kit.pale, Transform::from_translation(at - Vec3::Y * 0.2).with_scale(Vec3::new(1.4, 0.42, 1.4)));
         put(&kit.column[0], &kit.marble, Transform::from_translation(at));
         put(&kit.column[1], &kit.marble, Transform::from_translation(at + Vec3::Y * 0.3));
         put(&kit.column[2], &kit.gold, Transform::from_translation(at + Vec3::Y * 3.55));
@@ -545,9 +559,10 @@ fn terrace(commands: &mut Commands, stage: &mut Stage, kit: &Kit, root: Entity, 
     let rows = ((height / 5.5).round() as i32).clamp(1, 8);
     for k in 0..rows {
         let z = ((k as f32 + 0.5) / rows as f32 - 0.5) * height;
-        torches.extend([-1.0, 1.0].map(|side| Vec3::new(side * (terrace.x - 0.55), 0.0, z)));
+        torches.extend([-1.0, 1.0].map(|side| Vec3::new(side * (beyond.x + 0.62), 0.0, z)));
     }
     for at in &torches {
+        put(&kit.chunk, &kit.pale, Transform::from_translation(*at - Vec3::Y * 0.2).with_scale(Vec3::new(0.72, 0.42, 0.72)));
         put(&kit.bowl, &kit.gold, Transform::from_translation(*at));
     }
     stage.torches = torches.into_iter().map(|at| at + Vec3::Y * 0.9).collect();

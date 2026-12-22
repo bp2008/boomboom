@@ -3,6 +3,7 @@
 //! `boomboom --capture SCENES FOLDER` draws the scenes in tools/java-oracle/scenes.txt to files.
 //! `boomboom --demo SECONDS PLAYERS WIDTH HEIGHT` plays by itself on every level and reports how smoothly it ran.
 //! `boomboom --resize` changes the size of its window and saves a picture of the last one.
+//! `boomboom --swap SECONDS window|fullscreen_window|fullscreen` swaps the look again and again, in menus and rounds.
 //! `boomboom --film SCRIPT FOLDER` acts out a round, always the same way, and saves pictures of it. See [`Film`].
 //! `boomboom --online host|join SECONDS PLAYERS FOLDER` plays with others started like that on this computer,
 //! over a connection as bad as BOOMBOOM_LAG says: milliseconds, further ones at random, percent lost.
@@ -12,16 +13,16 @@
 //! BOOMBOOM_WINDOW="x,y,width,height" says where the window goes. It never takes the focus.
 
 use crate::{
-    input::Input,
-    input::Press,
+    input::{Input, Press, Reach},
     menu::{Lights, Menu, Screen},
     online::Online,
     round::{Dice, Round},
-    players::Source,
+    players::{Hand, Source},
     settings::{Display, Quality, Settings},
     sound::Sounds,
 };
 use bevy::{
+    input::gamepad::{GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent},
     prelude::*,
     render::{
         render_resource::TextureFormat,
@@ -83,10 +84,11 @@ pub fn set_up(app: &mut App) {
         && flag == "--online"
     {
         std::fs::create_dir_all(folder).expect("the folder can be made");
-        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, ..looks() });
+        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, veteran: role == "veteran", ..looks() });
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
         app.insert_resource(Together {
-            is_host: role == "host",
+            // "veteran" is a host whose rounds are short.
+            is_host: role != "join",
             seconds: seconds.parse().expect("seconds"),
             players: players.parse().expect("a number"),
             folder: folder.clone(),
@@ -94,6 +96,58 @@ pub fn set_up(app: &mut App) {
         })
         .add_systems(Update, together.after(crate::online::listen).before(crate::menu::control))
         .add_systems(Update, watch.after(crate::round::play));
+        return;
+    }
+    if let [_, flag, seconds, display] = &args[..]
+        && flag == "--swap"
+    {
+        let seconds: f32 = seconds.parse().expect("seconds");
+        let display = match display.as_str() {
+            "fullscreen" => Display::Fullscreen,
+            "fullscreen_window" => Display::FullscreenWindow,
+            _ => Display::Window,
+        };
+        app.world_mut().resource_mut::<Sounds>().volume = 0.0;
+        app.insert_resource(Settings { display: Display::Window, ..looks() })
+            .insert_resource(Dice(Rng::new(1)))
+            .insert_resource(bevy::winit::WinitSettings::continuous())
+            .add_systems(
+                Update,
+                (move |mut settings: ResMut<Settings>, mut menu: ResMut<Menu>, mut round: ResMut<Round>, mut dice: ResMut<Dice>, time: Res<Time<Real>>, mut next: Local<f32>, mut count: Local<u32>, mut exit: MessageWriter<AppExit>| {
+                    let now = time.elapsed_secs();
+                    if now < 4.0 || now < *next {
+                        settings.display = if now > 2.0 { display } else { Display::Window };
+                        return;
+                    }
+                    // Sometimes at once, sometimes after everything has settled.
+                    *next = now + [0.0, 0.02, 0.1, 0.4, 1.2][dice.0.below(5) as usize];
+                    *count += 1;
+                    match dice.0.below(6) {
+                        0 => {
+                            let sources = std::array::from_fn(|i| (i < 3).then_some(Source::Pad(i)));
+                            settings.level = None;
+                            round.start(&settings, &sources, &mut dice);
+                            menu.open(Screen::Playing);
+                        }
+                        1 => {
+                            round.rules = None;
+                            menu.open(Screen::Graphics);
+                        }
+                        2 if round.rules.is_some() => {
+                            let next = if menu.is_playing() { Screen::Pause } else { Screen::Playing };
+                            menu.open(next);
+                        }
+                        _ => settings.scene = !settings.scene,
+                    }
+                    println!("{now:.2}: {:?}, 3D {}, level {:?}", menu.screen, settings.scene, round.rules.as_ref().map(|r| r.level));
+                    if now > seconds {
+                        println!("{} changes", *count);
+                        exit.write(AppExit::Success);
+                    }
+                })
+                .after(crate::input::read)
+                .before(crate::menu::control),
+            );
         return;
     }
     if args.get(1).is_some_and(|a| a == "--resize") {
@@ -108,7 +162,8 @@ pub fn set_up(app: &mut App) {
         app.insert_resource(Settings { display: Display::Window, ..looks() })
             .insert_resource(Film { lines, folder: folder.clone(), ..default() })
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(16_667)))
-            .add_systems(Update, film.after(crate::input::read).before(crate::menu::control));
+            .add_systems(Update, film.after(crate::input::read).before(crate::menu::control))
+            .add_systems(PreUpdate, act_out.before(bevy::input::InputSystems));
         return;
     }
     if flag != "--capture" {
@@ -120,7 +175,7 @@ pub fn set_up(app: &mut App) {
         .insert_resource(Capture { scenes, folder: folder.clone(), next: 0, frames: 0 })
         // Time stands still, so nothing moves or changes colour.
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-        .add_systems(Update, (|mut input: ResMut<Input>| input.sources = std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))))
+        .add_systems(Update, (|mut input: ResMut<Input>| input.seats = std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))))
             .after(crate::menu::control)
             .before(crate::menu::draw))
         .add_systems(Update, (|mut lights: ResMut<Lights>| lights.hide()).after(crate::menu::move_lights).before(crate::classic::draw))
@@ -161,18 +216,7 @@ fn run(
             games::play(&words[2..].join(" "), |_, _, world| round.rules = Some(world.clone()));
             round.slots = (0..round.rules.as_ref().map_or(0, |r| r.players.len())).collect();
         } else {
-            menu.screen = match words[2] {
-                "MainMenu" => Screen::Main,
-                "Options" => Screen::Options,
-                "Players" => Screen::Players,
-                "Pause" => Screen::Pause,
-                "Grid" => Screen::Grid,
-                "Graphics" => Screen::Graphics,
-                "ItemGuide" => Screen::ItemGuide,
-                "Credits" => Screen::Credits,
-                "Scores" => Screen::Scores,
-                other => panic!("no screen called {other}"),
-            };
+            menu.screen = screen(words[2]);
             (menu.selected, menu.page) = (number(3), number(4));
         }
     };
@@ -362,7 +406,7 @@ fn together(
             if t.pictures == 0 && !t.is_host {
                 picture(t, "network".into());
             } else {
-                input.presses.push(Press::Enter);
+                input.presses.push((Hand::Desk, Press::Enter));
                 // Behind "Host a Game" comes the first game found.
                 menu.selected = !t.is_host as usize;
             }
@@ -372,8 +416,15 @@ fn together(
             if t.pictures == 0 {
                 picture(t, "lobby".into());
             } else {
-                input.presses.push(Press::Enter);
+                input.presses.push((Hand::Desk, Press::Enter));
             }
+        }
+        // Whoever may, holds a button until the next round starts. The host waits a little, to let a guest do it.
+        Screen::Levels if !t.is_host || round.rules.is_none() || t.dice.as_mut().is_none_or(|d| d.below(200) == 0) || menu.levels.hold.is_some() => {
+            if menu.levels.hold.is_none() {
+                input.presses.push((Hand::Desk, Press::Enter));
+            }
+            input.reaches.push(Reach { hand: Hand::Desk, push: Vec2::ZERO, bomb: true, item: false });
         }
         _ => {}
     }
@@ -387,11 +438,10 @@ fn together(
             presses = (i.tapped.or(presses.0), i.bomb || presses.1, i.use_item || presses.2);
         }
         let bot = PlayerInput { tapped: presses.0, bomb: presses.1, use_item: presses.2, ..t.bot.input };
+        // So that there is a winner soon, the host stays with its bombs.
+        let bot = if t.is_host && rules.now > 8000 { PlayerInput { bomb: rules.now % 200 < 50, ..default() } } else { bot };
         for slot in 0..MAX_PLAYERS {
             input.players[slot] = if input.sources[slot].is_some() { bot } else { default() };
-        }
-        if round.is_over() && rules.now % 1000 < 20 {
-            input.presses.push(Press::Enter);
         }
         if t.pictures < 6 && rules.now > 1500 + 1200 * t.pictures as i64 {
             let name = format!("round{}", t.pictures);
@@ -510,6 +560,20 @@ fn looks() -> Settings {
 /// SECONDS menu pause|main|play
 /// SECONDS shot NAME
 /// ```
+///
+/// These have no time in front, and happen one after the other. After the first `plug`, only the
+/// gamepads play and work the menus:
+///
+/// ```text
+/// plug NUMBER                                so many pretended gamepads
+/// push GAMEPAD BUTTON                        until "let"
+/// let GAMEPAD BUTTON
+/// stick GAMEPAD X Y                          in percent
+/// screen NAME LINE                           without a round
+/// wait FRAMES
+/// look classic|3d
+/// shot NAME
+/// ```
 #[derive(Resource, Default)]
 struct Film {
     lines: Vec<String>,
@@ -519,6 +583,90 @@ struct Film {
     held: [Option<Dir>; MAX_PLAYERS],
     /// Frames since the last line.
     done: u32,
+    pads: Vec<Entity>,
+    wait: u32,
+}
+
+/// Lines without a time.
+fn act_out(
+    mut commands: Commands,
+    mut film: ResMut<Film>,
+    mut menu: ResMut<Menu>,
+    mut round: ResMut<Round>,
+    mut settings: ResMut<Settings>,
+    warm: Res<crate::scene::Warm>,
+    time: Res<Time<Real>>,
+    mut events: MessageWriter<RawGamepadEvent>,
+    mut connections: MessageWriter<GamepadConnectionEvent>,
+) {
+    if (settings.scene && film.next == 0 && !warm.is_ready(&settings)) || time.elapsed_secs() < 1.0 {
+        return;
+    }
+    if film.wait > 0 {
+        film.wait -= 1;
+        return;
+    }
+    while let Some(line) = film.lines.get(film.next).cloned() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let number = |i: usize| words[i].parse::<i32>().expect("a number");
+        let button = || match words[2] {
+            "bomb" => GamepadButton::South,
+            "item" => GamepadButton::West,
+            "start" => GamepadButton::Start,
+            "up" => GamepadButton::DPadUp,
+            "down" => GamepadButton::DPadDown,
+            "left" => GamepadButton::DPadLeft,
+            "right" => GamepadButton::DPadRight,
+            other => panic!("no such button: {other}"),
+        };
+        match words.first().copied() {
+            Some("plug") => {
+                for _ in 0..number(1) {
+                    let gamepad = commands.spawn_empty().id();
+                    let connection = GamepadConnection::Connected { name: "film".into(), vendor_id: None, product_id: None };
+                    connections.write(GamepadConnectionEvent { gamepad, connection });
+                    film.pads.push(gamepad);
+                }
+            }
+            Some("push" | "let") => {
+                let value = if words[0] == "push" { 1.0 } else { 0.0 };
+                events.write(RawGamepadButtonChangedEvent { gamepad: film.pads[number(1) as usize], button: button(), value }.into());
+            }
+            Some("stick") => {
+                for (axis, value) in [(GamepadAxis::LeftStickX, number(2)), (GamepadAxis::LeftStickY, number(3))] {
+                    events.write(RawGamepadAxisChangedEvent { gamepad: film.pads[number(1) as usize], axis, value: value as f32 / 100.0 }.into());
+                }
+            }
+            Some("screen") => {
+                *round = Round::default();
+                menu.open(screen(words[1]));
+                menu.selected = number(2) as usize;
+            }
+            Some("wait") => film.wait = number(1) as u32,
+            Some("look") => settings.scene = words[1] == "3d",
+            Some("shot") => _ = commands.spawn(Screenshot::primary_window()).observe(save(format!("{}/{}.png", film.folder, words[1]))),
+            _ => return,
+        }
+        film.next += 1;
+        // One at a time, so that everything has a frame to work.
+        return;
+    }
+}
+
+fn screen(name: &str) -> Screen {
+    match name {
+        "MainMenu" => Screen::Main,
+        "Options" => Screen::Options,
+        "Players" => Screen::Players,
+        "Pause" => Screen::Pause,
+        "Grid" => Screen::Grid,
+        "Graphics" => Screen::Graphics,
+        "ItemGuide" => Screen::ItemGuide,
+        "Credits" => Screen::Credits,
+        "Scores" => Screen::Scores,
+        "Levels" => Screen::Levels,
+        other => panic!("no screen called {other}"),
+    }
 }
 
 fn film(
@@ -537,9 +685,12 @@ fn film(
     if (settings.scene && film.next == 0 && !warm.is_ready(&settings)) || time.elapsed_secs() < 1.0 {
         return;
     }
-    input.presses.clear();
     let film = &mut *film;
-    if let Some((dice, bots)) = &mut film.bots {
+    if film.pads.is_empty() {
+        input.presses.clear();
+    }
+    if !film.pads.is_empty() {
+    } else if let Some((dice, bots)) = &mut film.bots {
         for (bot, player) in bots.iter_mut().zip(&mut input.players) {
             games::script(dice, bot);
             *player = bot.input;
@@ -560,6 +711,9 @@ fn film(
             film.next += 1;
             continue;
         }
+        if ["plug", "push", "let", "stick", "screen", "wait", "look", "shot"].contains(&words[0]) {
+            break; // see act_out
+        }
         if words[0] == "start" {
             let config = Config {
                 level: Level::ALL[number(1) as usize],
@@ -570,9 +724,11 @@ fn film(
                 smooth: true,
             };
             let number = round.number + 1;
-            let rules = Rules::new(config, words[5].parse().expect("a number"));
+            let seed = words[5].parse().expect("a number");
             *round = Round::default();
-            (round.slots, round.rules, round.number) = ((0..config.players).collect(), Some(rules), number);
+            (round.slots, round.rules, round.number) = ((0..config.players).collect(), Some(Rules::new(config, seed)), number);
+            // Films that change the round by other means than controls can't be recorded.
+            round.plan = (words.get(6) == Some(&"record")).then_some(crate::round::Plan { config, seed, is_random: false });
             (film.bots, film.held) = (None, default());
             menu.open(Screen::Playing);
             film.next += 1;
@@ -606,6 +762,8 @@ fn film(
             "health" => rules.players[who()].health = number(3),
             "bots" => film.bots = Some((Rng::new(7), default())),
             "look" => settings.scene = words[2] == "3d",
+            // Whether the recording survives.
+            "crash" => panic!("This is only a test"),
             "menu" => menu.open(match words[2] {
                 "pause" => Screen::Pause,
                 "main" => Screen::Main,

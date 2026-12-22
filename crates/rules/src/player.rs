@@ -185,6 +185,7 @@ impl World {
             }
         }
         if matches!(self.players[i].item.kind, ItemKind::Popsicle | ItemKind::TwinPop) && self.touch_with_popsicle(i) {
+            self.used(i, self.players[i].item.kind);
             self.players[i].item = Item::new(ItemKind::None, now);
         }
         if self.players[i].sick_since.is_some_and(|t| now >= t + DISEASE_MS) {
@@ -233,6 +234,7 @@ impl World {
             self.add_bomb(pos, i);
         }
         if self.players[i].item.kind == ItemKind::LineBomb {
+            self.used(i, ItemKind::LineBomb);
             let mut at = pos;
             while self.bombs_of(i) < max {
                 at = at + facing;
@@ -345,6 +347,7 @@ impl World {
             return;
         }
         self.square_mut(pos).item = Item::new(ItemKind::None, now);
+        self.tally.players[i].picked[item.kind as usize] += 1;
         let p = &mut self.players[i];
         match item.kind {
             ItemKind::None => unreachable!(),
@@ -414,6 +417,9 @@ impl World {
         let loaded = p.item.charges > 0;
         match p.item.kind {
             ItemKind::Detonator => {
+                if self.bombs.iter().any(|b| b.owner == i) {
+                    self.used(i, ItemKind::Detonator);
+                }
                 for b in self.bombs.iter_mut().filter(|b| b.owner == i) {
                     b.explodes_at = Some(now);
                 }
@@ -423,26 +429,31 @@ impl World {
                 if self.fire_beam(i, laser) != Blocked::AtOnce {
                     self.players[i].item.charges -= 1;
                     self.players[i].freeze(now, BEAM_MS);
+                    self.used(i, if laser { ItemKind::Laser } else { ItemKind::Flamethrower });
                 }
             }
             ItemKind::Heatseeker if loaded && now >= p.last_rocket + ROCKET_RELOAD_MS => {
                 p.last_rocket = now;
                 p.item.charges -= 1;
                 self.launch_rocket(i);
+                self.used(i, ItemKind::Heatseeker);
             }
             ItemKind::Hammer => {
                 let target = p.pos + p.facing;
                 self.hammer(target);
+                self.used(i, ItemKind::Hammer);
             }
             ItemKind::Teleporter if loaded => {
                 p.item.charges -= 1;
                 self.teleport(i);
+                self.used(i, ItemKind::Teleporter);
             }
             ItemKind::DoubleHealthMedicine if loaded && (p.health < MAX_HEALTH || p.is_sick()) => {
                 p.heal(MAX_HEALTH);
                 p.sick_since = None;
                 p.item.charges -= 1;
                 self.sound(Sound::UseHeal);
+                self.used(i, ItemKind::DoubleHealthMedicine);
             }
             ItemKind::Banana if loaded => {
                 p.heal(20);
@@ -451,6 +462,7 @@ impl World {
                 let pos = p.pos;
                 self.sound(Sound::UseHeal);
                 self.square_mut(pos).banana_peel = true;
+                self.used(i, ItemKind::Banana);
             }
             _ => {}
         }

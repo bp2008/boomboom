@@ -16,11 +16,11 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 ## Rounds
 
-**6. The host chooses** the level, the grid, the items and the kind of movement.  They stay as they are until the round ends.
+**6. The host chooses** the first level, the grid, the items and the kind of movement.  They stay as they are until the round ends.
 
 **7. Only the host can pause.**  A guest's menu opens on top of the round, which goes on, and their players stand still meanwhile.
 
-**8. The next round** starts as soon as anybody asks for it, in the same way as on one computer.  Guests do not have to wait for the host to do it.
+**8. The next round** starts when somebody has held a button on a level.  The winner chooses first, wherever they are, and everybody sees what they point at.  If they do nothing for 4 seconds, anybody else can.  The host decides who has the choice, so two people can't both have it.
 
 **9. Latecomers watch** the current round, and play from the next one on.
 
@@ -28,11 +28,11 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 **11. Without the host the game ends** for everybody.  Nobody takes over.
 
-**12. Scores** of network rounds last until you leave the game.  They are not added to the saved ones, since the same slot may be somebody else next time.
+**12. Scores** of network rounds last until you close the game.  They are not added to the saved ones, since the same slot may be somebody else next time.
 
 ## Players
 
-**13. Up to eight players** on up to eight computers.  Each computer can bring several, and one is enough.  Without a choice made under "Players", a computer in a network game brings one player and one more for every further gamepad.
+**13. Up to eight players** on up to eight computers.  Each computer can bring several, and one is enough.  Every gamepad or part of the keyboard that has been used is one, except for those that left their place under "Players".
 
 **14. Slots:** the host's players keep theirs, and guests get free ones.
 

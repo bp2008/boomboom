@@ -24,7 +24,13 @@ Up to eight people can play, on one computer or over a network, each with a game
 
 The menus also work with the arrow keys, Enter and Escape, and with the mouse: click to choose, and right-click or turn the wheel to change a setting.
 
-A gamepad joins with its first button press.  Without any choices made, gamepads fill the player slots in order, and WASD and the numpad fill in if there are fewer than two.  To choose who plays what, open "Players", select a player and press the bomb button of the gamepad or keys they should have.  IJKL takes the place of the numpad on keyboards without one.
+Gamepads and the parts of the keyboard join with their first button press, and get the first free player.  To change that, open "Players".  There, everybody has a pointer with the name of their controller or keys on it, moved by walking.  Point at a free player and press the bomb button to become them, or the item button to not play.  The bomb button also frees the place of a controller that nobody has touched for 4 seconds.  IJKL is for keyboards without a numpad.
+
+Only one player at a time works the other menus, and a hand in their color shows who.  Whoever does something first gets them, and keeps them until they do nothing for 4 seconds or press the item button.
+
+Before every round comes the choice of a level.  Hold the bomb or item button on one to start.  "Random" picks another level every round.  After a round, the winner chooses first.
+
+![the winner of a round chooses the next level](docs/levels.jpg)
 
 The size of the grid is under "Options", with a few to pick from and any odd width and height from 5 to 99.  Grids too small for everybody get wider.  The game runs in a window of any size, in a fullscreen window or fullscreen.  F11 or Alt+Enter switches between a window and the last of the other two.
 
@@ -32,9 +38,9 @@ F2 swaps the 3D look and the classic one at any moment, even in the middle of a 
 
 ![six of the levels in 3D: forest, desert, wasteland, retro, snow and BoomBoom](docs/3d-levels.jpg)
 
-Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first start the game copies them from the Java version's `settings.txt`, if that is in the current folder or next to the program.
+Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, and a small recording of every round in the folder `replays` next to it.  Nothing plays them back yet, but [docs/replays.md](docs/replays.md) tells how they work.  Should the game crash, a window shows what happened, and the folder `logs` has the same as a file.  On its first start the game copies them from the Java version's `settings.txt`, if that is in the current folder or next to the program.
 
-"Movement" under "Options" switches between smooth movement, which is a prototype, and the classic steps from tile to tile.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it.
+"Movement" under "Options" switches between smooth movement, which is the normal way, and the classic steps from tile to tile.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it, and [docs/menus-and-results.md](docs/menus-and-results.md) does the same for menus, players and scores.
 
 ## Playing over a network
 
@@ -42,7 +48,7 @@ Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first
 2. The others open "Network Game" too.  Games on the same network show up there by themselves.  If one does not, choose "Join Address" and type the address the host sees.
 3. When everybody is there, the host chooses "Play".
 
-Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the level, grid and rules.  Whoever joins during a round watches until the next one.
+Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the grid and rules, and the winner of a round the next level.  Whoever joins during a round watches until the next one.
 
 Over the internet, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Without access to the router, a VPN such as Tailscale makes the computers act as if they were on one network.  Nothing is encrypted and there is no password, so whoever knows the address can join.
 
@@ -60,7 +66,9 @@ What is where:
 
 * `crates/rules` has the rules of the game and nothing else.  Its tests play whole rounds and check every step against the Java version.
 * `crates/net` keeps a round the same on several computers.  Its tests play over simulated connections that delay, lose and repeat messages.
-* `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.  The 3D look is in `src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.
+* `crates/replay` writes and reads the recordings of rounds.
+* `crates/symbols` gives crash reports the names of functions.
+* `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.  The 3D look is in `src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.  After changing how a level looks, `tools/level-pictures.ps1` takes new pictures for the choice of levels.
 * `tools/java-oracle` runs the Java version for comparison.  `run.ps1` records its rounds for the tests, and `compare-look.ps1` compares pictures of both versions.  They need a JDK and the runnable jar described below.
 * `prototype-3d` is the early experiment that the 3D look grew out of, and also tries out ray tracing.
 

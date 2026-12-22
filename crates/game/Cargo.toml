@@ -10,9 +10,27 @@ capture = []
 
 [dependencies]
 boomboom-net = { path = "../net" }
+boomboom-replay = { path = "../replay" }
 boomboom-rules = { path = "../rules" }
+boomboom-symbols = { path = "../symbols" }
 # Without Bevy's own layer on top, which goes silent for good when the sound device changes.
 rodio = { version = "0.23", default-features = false, features = ["playback", "tracing", "mp3", "lewton", "hound"] }
+
+[target.'cfg(windows)'.dependencies]
+# For crash reports.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dependencies.bevy]
 # The same development commit as prototype-3d. HDR display output, wanted for the 3D mode, came after 0.20.
@@ -36,4 +54,5 @@ features = [
     "bevy_light",
     "bevy_anti_alias",
     "bevy_mikktspace",
+    "jpeg",
 ]

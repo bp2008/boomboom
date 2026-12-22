@@ -1,6 +1,6 @@
 //! Plays rounds over connections of every quality, all inside this one program.
 
-use boomboom_net::{Guest, Host, Inputs, NOBODY, Reason, THE_HOST};
+use boomboom_net::{Pick, Guest, Host, Inputs, NOBODY, Reason, THE_HOST};
 use boomboom_rules::{Config, Event, Level, MAX_PLAYERS, Offset, Player, PlayerInput, Pos, Rng, World};
 use std::{collections::HashMap, net::SocketAddr};
 
@@ -431,13 +431,30 @@ fn guests_can_ask_for_the_next_round() {
     p.run(1.0);
     p.start(true);
     p.run(1.0);
-    assert!(!p.host.is_next_wanted());
-    p.friends[0].guest.ask_for_next();
+    assert_eq!(p.host.wanted_next(), None);
+    p.friends[0].guest.ask_for_next(5);
     p.run(0.5);
-    assert!(p.host.is_next_wanted());
+    assert_eq!(p.host.wanted_next(), Some(5));
     p.start(true);
     p.run(0.5);
-    assert!(!p.host.is_next_wanted(), "only once");
+    assert_eq!(p.host.wanted_next(), None, "only once");
+    // One of them chooses, and the others see it.
+    let pick = |slot| Some(Pick { slot, choice: 2, hold: 9 });
+    p.friends[0].guest.set_pick(pick(1));
+    p.run(0.5);
+    assert_eq!(p.host.picks().collect::<Vec<_>>(), [pick(1).unwrap()]);
+    p.host.set_pick(pick(1));
+    p.run(0.5);
+    assert_eq!(p.friends[0].guest.pick(), pick(1));
+    p.friends[0].guest.ask_for_next(6);
+    p.run(0.5);
+    assert_eq!(p.host.wanted_next(), Some(6));
+    // While somebody at the host chooses, guests do not count. And nobody can choose for others.
+    p.host.set_pick(pick(0));
+    assert_eq!(p.host.wanted_next(), None);
+    p.friends[0].guest.set_pick(pick(0));
+    p.run(0.5);
+    assert_eq!(p.host.picks().count(), 0);
     // Back to the lobby.
     p.host.end();
     p.world = None;

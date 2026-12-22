@@ -1,0 +1,9 @@
+[package]
+name = "boomboom-symbols"
+description = "Keeps the names of all functions at the end of a program, for readable crash reports"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+rustc-demangle = "0.1"

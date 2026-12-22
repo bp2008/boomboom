@@ -4,14 +4,16 @@ use crate::{
     input::Input,
     players::Sources,
     online::Online,
-    settings::{Session, Settings},
+    settings::{Scores, Settings},
 };
 use bevy::prelude::*;
-use boomboom_net::{Game, Guest, Host};
+use boomboom_net::{Game, Guest, Host, Inputs};
 use boomboom_rules::{Config, Event, Level, MAX_PLAYERS, Offset, PlayerInput, Pos, Rng, TICK_MS, TILE, World as Rules};
 
 /// After a hiccup longer than this the game slows down instead of leaping ahead.
 const LONGEST_FRAME_MS: f64 = 100.0;
+/// How long the last one standing has to stay alive to win.
+const SETTLE_MS: i64 = 2000;
 
 /// Chance for things that do not affect play, which must never use the rules' own.
 #[derive(Resource)]
@@ -101,8 +103,19 @@ fn blend(before: Vec2, now: Vec2, part: f32) -> Vec2 {
     if before.distance_squared(now) > 0.25 { now } else { before.lerp(now, part) }
 }
 
+/// All it takes to start the same round again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Plan {
+    pub config: Config,
+    pub seed: u64,
+    /// Nobody chose the level.
+    pub is_random: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct Round {
+    /// How the round started.
+    pub plan: Option<Plan>,
     /// Every way of drawing the game works from this and [`Round::spots`] alone, so they can be
     /// swapped at any moment.
     pub rules: Option<Rules>,
@@ -112,6 +125,16 @@ pub struct Round {
     pub number: u32,
     /// What happened this frame.
     pub events: Vec<Event>,
+    /// What the steps of this frame were played with. At a guest, those that became certain.
+    pub steps: Vec<Inputs>,
+    /// The round before, if it was left early.
+    pub left: Option<Rules>,
+    /// The result is final, and has been counted.
+    pub is_settled: bool,
+    /// When at most one player was left.
+    over_since: Option<i64>,
+    /// So that a random level is not the same twice in a row.
+    last_level: Option<Level>,
     spare_ms: f64,
     /// Where everything was one step ago.
     before: Spots,
@@ -129,20 +152,39 @@ pub struct Round {
 impl Round {
     pub fn start(&mut self, settings: &Settings, sources: &Sources, dice: &mut Dice) {
         let slots: Vec<usize> = (0..MAX_PLAYERS).filter(|i| sources[*i].is_some()).collect();
-        let (config, seed) = Self::plan(settings, slots.len(), dice);
-        self.begin(config, seed, slots);
+        let plan = self.plan(settings, slots.len(), dice);
+        self.begin(plan, slots);
     }
 
     /// What the next round will be like.
-    pub fn plan(settings: &Settings, players: usize, dice: &mut Dice) -> (Config, u64) {
+    pub fn plan(&self, settings: &Settings, players: usize, dice: &mut Dice) -> Plan {
         let (width, height) = settings.board(players);
-        let level = Level::ALL[settings.level.unwrap_or_else(|| dice.below(Level::ALL.len()))];
+        let level = settings.level.map_or_else(
+            || {
+                let others: Vec<Level> = Level::ALL.into_iter().filter(|l| Some(*l) != self.last_level).collect();
+                others[dice.below(others.len())]
+            },
+            |l| Level::ALL[l],
+        );
         let seed = (dice.0.next_u32() as u64) << 32 | dice.0.next_u32() as u64;
-        (Config { level, players, width, height, veteran: settings.veteran, smooth: settings.smooth }, seed)
+        let config = Config { level, players, width, height, veteran: settings.veteran, smooth: settings.smooth };
+        Plan { config, seed, is_random: settings.level.is_none() }
     }
 
-    pub fn begin(&mut self, config: Config, seed: u64, slots: Vec<usize>) {
-        *self = Round { rules: Some(Rules::new(config, seed)), slots, number: self.number + 1, ..default() };
+    pub fn begin(&mut self, plan: Plan, slots: Vec<usize>) {
+        *self = Round {
+            rules: Some(Rules::new(plan.config, plan.seed)),
+            plan: Some(plan),
+            slots,
+            number: self.number + 1,
+            last_level: Some(plan.config.level),
+            ..default()
+        };
+    }
+
+    /// Back to the menus.
+    pub fn leave(&mut self) {
+        self.left = self.rules.take();
     }
 
     /// Whether at most one player is left.
@@ -154,7 +196,8 @@ impl Round {
     fn follow(&mut self, game: &Game, slips: &[(Rules, Rules)], seconds: f32) {
         // Every round of the host gets a number of our own, or two hosts might have the same.
         if self.followed != Some(game.number) || self.rules.is_none() {
-            *self = Round { number: self.number + 1, slots: game.slots.clone(), followed: Some(game.number), ..default() };
+            let plan = Some(Plan { config: game.config, seed: game.seed, is_random: false });
+            *self = Round { number: self.number + 1, slots: game.slots.clone(), followed: Some(game.number), plan, ..default() };
         }
         self.slip.ease(slips, seconds);
         let (before, part) = game.before();
@@ -166,23 +209,37 @@ impl Round {
             Some(rules) => rules.clone_from(game.world()),
             none => *none = Some(game.world().clone()),
         }
+        self.look_at_the_time();
     }
 
-    /// Leaves the round, counting it if it was decided. Rounds with other computers only count for now,
-    /// as the same slot may be somebody else next time.
-    pub fn end(&mut self, settings: &mut Settings, session: &mut Session, is_online: bool) {
-        let Some(rules) = self.rules.take().filter(Rules::is_over) else { return };
-        match rules.winner().map(|i| self.slots[i]) {
-            Some(i) => {
-                settings.wins[i] += !is_online as u32;
-                session.wins[i] += 1;
-            }
-            None => {
-                settings.ties += !is_online as u32;
-                session.ties += 1;
-            }
+    fn look_at_the_time(&mut self) {
+        if self.over_since.is_none() && self.is_over() {
+            self.over_since = self.rules.as_ref().map(|r| r.now);
         }
-        settings.save();
+    }
+
+    /// The round is over, and nothing about its result will change any more.
+    pub fn is_decided(&self) -> bool {
+        self.rules.as_ref().zip(self.over_since).is_some_and(|(r, since)| r.now >= since + SETTLE_MS)
+    }
+
+    /// The slot of the winner.
+    pub fn winner(&self) -> Option<usize> {
+        self.rules.as_ref().and_then(Rules::winner).map(|i| self.slots[i])
+    }
+
+    /// Counts the result, once. Rounds with other computers only count for now, as the same slot may be
+    /// somebody else next time.
+    pub fn settle(&mut self, settings: &mut Settings, session: &mut Scores, is_online: bool) {
+        if self.is_settled || !self.is_over() {
+            return;
+        }
+        self.is_settled = true;
+        session.count(&self.slots, self.winner());
+        if !is_online {
+            settings.scores.count(&self.slots, self.winner());
+            settings.save();
+        }
     }
 
     /// Where to draw everything. Frames rarely fall exactly on a step, and without evening that out
@@ -225,6 +282,7 @@ impl Round {
             }
             let inputs = host.as_mut().map_or(self.waiting, |h| h.step(&self.waiting));
             rules.step(&inputs);
+            self.steps.push(inputs);
             if let Some(host) = &mut host {
                 host.stepped(rules);
             }
@@ -233,6 +291,7 @@ impl Round {
                 *waiting = PlayerInput { tapped: None, bomb: false, use_item: false, ..*waiting };
             }
         }
+        self.look_at_the_time();
     }
 }
 
@@ -245,12 +304,13 @@ pub fn play(
     mut online: ResMut<Online>,
 ) {
     round.events.clear();
+    round.steps.clear();
     let is_hosting = online.is_hosting();
     if let Some(guest) = online.guest() {
         follow(&mut round, guest, &input, menu.is_playing(), time.delta_secs_f64());
         return;
     }
-    round.paused = !menu.is_playing();
+    round.paused = !menu.is_playing() && !menu.is_choosing();
     if !round.paused {
         // The pause menu can change it.
         if let Some(rules) = round.rules.as_mut().filter(|_| !is_hosting) {
@@ -272,10 +332,11 @@ fn follow(round: &mut Round, guest: &mut Guest, input: &Input, is_playing: bool,
     round.events = match guest.game() {
         Some(game) => {
             round.follow(game, &slips, seconds as f32);
+            round.steps = guest.take_record();
             guest.take_events()
         }
         None => {
-            round.rules = None;
+            round.leave();
             vec![]
         }
     };
@@ -284,12 +345,50 @@ fn follow(round: &mut Round, guest: &mut Guest, input: &Input, is_playing: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::players::resolve;
+    use crate::players::Source;
 
     fn started(settings: &Settings) -> Round {
         let mut round = Round::default();
-        round.start(settings, &resolve(&settings.controls, &[false; MAX_PLAYERS], 2), &mut Dice(Rng::new(1)));
+        round.start(settings, &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), &mut Dice(Rng::new(1)));
         round
+    }
+
+    #[test]
+    fn random_levels_are_never_the_same_twice_in_a_row() {
+        let (mut round, mut dice) = (Round::default(), Dice::from_clock());
+        let mut seen = [0; Level::ALL.len()];
+        let mut last = None;
+        for _ in 0..700 {
+            round.start(&Settings::default(), &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), &mut dice);
+            let level = round.rules.as_ref().unwrap().level;
+            assert_ne!(last.replace(level), Some(level));
+            seen[level as usize] += 1;
+        }
+        assert!(seen.iter().all(|n| (50..150).contains(n)), "{seen:?}");
+    }
+
+    #[test]
+    fn results_count_once_and_for_those_who_played() {
+        let (mut settings, mut session) = (Settings::default(), Scores::default());
+        let mut round = Round::default();
+        for (alive, online) in [(vec![1], false), (vec![], false), (vec![0], true)] {
+            round.start(&settings, &std::array::from_fn(|i| (i % 3 == 2).then_some(Source::Pad(i))), &mut Dice(Rng::new(1)));
+            for (i, player) in round.rules.as_mut().unwrap().players.iter_mut().enumerate() {
+                player.health = if alive.contains(&i) { 100 } else { 0 };
+            }
+            round.advance(10.0, &default(), None);
+            assert!(round.is_over() && !round.is_decided());
+            for _ in 0..30 {
+                round.advance(100.0, &default(), None);
+            }
+            assert!(round.is_decided());
+            round.settle(&mut settings, &mut session, online);
+            round.settle(&mut settings, &mut session, online);
+        }
+        // Slots 3 and 6.
+        let own = &settings.scores;
+        assert_eq!((own.wins, own.losses, own.tied, own.ties), ([0, 0, 0, 0, 0, 1, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 1, 0, 0], 1));
+        assert_eq!((session.wins, session.losses), ([0, 0, 1, 0, 0, 1, 0, 0], [0, 0, 1, 0, 0, 1, 0, 0]));
     }
 
     #[test]

@@ -3,9 +3,10 @@
 use crate::{
     canvas::{Atlas, Canvas, Font, Rgba, WHITE, exact, rgb},
     round::{Dice, Round},
-    settings::{Session, Settings},
+    settings::{Scores, Settings},
 };
 use bevy::prelude::*;
+use std::ops::Range;
 use boomboom_rules::{
     Angel, AngelPhase, Bomb, Dir, Explosion, ExplosionKind, ItemKind, Level, MAX_PLAYERS, Player, Rng, Shape, Tile,
     World as Rules,
@@ -26,7 +27,7 @@ pub const PLAYER_COLOURS: [[Rgba; 3]; MAX_PLAYERS] = [
     [rgb(0, 165, 175), rgb(230, 245, 245), rgb(0, 220, 230)],
     [rgb(240, 95, 170), rgb(110, 20, 70), rgb(255, 150, 205)],
 ];
-const METER_COLOURS: [Rgba; MAX_PLAYERS] = [
+pub const METER_COLOURS: [Rgba; MAX_PLAYERS] = [
     rgb(0, 0, 255),
     rgb(0, 0, 0),
     rgb(0, 200, 0),
@@ -84,12 +85,12 @@ impl Board<'_> {
         self.canvas.draw_turned(self.atlas.frame(name, frame), at.x, at.y, self.tile.x, self.tile.y, turn, colour);
     }
 
-    fn squares(&mut self, rules: &Rules) {
+    fn squares(&mut self, rules: &Rules, columns: Range<i32>) {
         const LEVELS: [&str; 7] = ["World0", "World1", "World2", "World3", "World4", "World5", "World6"];
         let level = LEVELS[rules.level as usize];
         // 0, 1, 2, 1 and round again.
         let sway = |ms: i64| [0, 1, 2, 1][(rules.now / ms % 4) as usize];
-        for (pos, square) in rules.squares() {
+        for (pos, square) in rules.squares().filter(|(pos, _)| columns.contains(&pos.x)) {
             let (x, y) = (pos.x as f32, pos.y as f32);
             let frame = match square.tile {
                 Tile::Empty => 1,
@@ -219,7 +220,17 @@ pub fn draw_person(canvas: &mut Canvas, atlas: &Atlas, look: Look, at: Vec2, siz
     }
 }
 
-fn draw_bar(canvas: &mut Canvas, font: &Font, round: &Round, rules: &Rules, settings: &Settings, session: &Session) {
+/// These columns of a round that nobody plays, from `corner` on.
+pub fn draw_sample(canvas: &mut Canvas, atlas: &Atlas, rules: &Rules, columns: Range<i32>, corner: Vec2, tile: Vec2) {
+    let corner = corner - Vec2::X * columns.start as f32 * tile;
+    let mut board = Board { canvas, atlas, corner, tile };
+    board.squares(rules, columns.clone());
+    for (slot, player) in rules.players.iter().enumerate().filter(|(_, p)| columns.contains(&p.pos.x)) {
+        board.player(rules, slot, player, Vec2::new(player.pos.x as f32, player.pos.y as f32));
+    }
+}
+
+fn draw_bar(canvas: &mut Canvas, font: &Font, round: &Round, rules: &Rules, settings: &Settings, session: &Scores) {
     let Vec2 { x: width, y: height } = canvas.size;
     let (edge, rim, face) = (rgb(66, 70, 132), rgb(88, 90, 154), rgb(99, 101, 165));
     canvas.fill(0.0, height - BAR + 8.0, width, BAR - 16.0, face);
@@ -266,7 +277,7 @@ pub fn draw(
     atlas: Res<Atlas>,
     font: Res<Font>,
     settings: Res<Settings>,
-    session: Res<Session>,
+    session: Res<Scores>,
     scene: Option<Res<crate::scene::Stage>>,
 ) {
     let Some(rules) = &round.rules else { return };
@@ -296,7 +307,7 @@ pub fn draw(
         corner += Vec2::new(0.5 - jolt.unit(), 0.5 - jolt.unit()) * strength * tile;
     }
     let mut board = Board { canvas: &mut canvas, atlas: &atlas, corner, tile };
-    board.squares(rules);
+    board.squares(rules, 0..rules.width);
     let spots = round.spots();
     for (i, player) in rules.players.iter().enumerate() {
         board.player(rules, round.slots[i], player, spots.players[i]);

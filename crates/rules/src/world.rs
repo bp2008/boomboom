@@ -33,7 +33,7 @@ pub fn most_players(width: i32, height: i32) -> usize {
 }
 
 /// Where everybody starts, in player order.
-fn spawns(width: i32, height: i32, players: usize) -> Vec<Pos> {
+pub fn spawns(width: i32, height: i32, players: usize) -> Vec<Pos> {
     let corners = [(0, height - 1), (width - 1, 0), (0, 0), (width - 1, height - 1)];
     let mut spawns: Vec<Pos> = corners.iter().take(players).map(|(x, y)| Pos::new(*x, *y)).collect();
     // The fifth player starts at the top, the sixth at the bottom and so on, spread out evenly.
@@ -206,6 +206,26 @@ pub enum Event {
     FuseOut(u32),
 }
 
+const ITEMS: usize = ItemKind::ALL.len();
+
+/// What has happened so far, for statistics and replays. Nothing in the game depends on it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tally {
+    /// How many of each item came out of blocks, by [`ItemKind`].
+    pub appeared: [u16; ITEMS],
+    /// By player.
+    pub players: Vec<Deeds>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Deeds {
+    pub bombs: u16,
+    pub picked: [u16; ITEMS],
+    /// Only items that do something when the player wants them to.
+    pub used: [u16; ITEMS],
+    pub died_at: Option<i64>,
+}
+
 impl Level {
     pub(crate) fn footstep(self) -> Sound {
         match self {
@@ -242,6 +262,7 @@ pub struct World {
     pub quake: Option<Quake>,
     /// What happened during the last step.
     pub events: Vec<Event>,
+    pub tally: Tally,
     pub(crate) rng: Rng,
     squares: Vec<Square>,
     angel_item_used: bool,
@@ -311,6 +332,10 @@ impl World {
             angel: None,
             quake: None,
             events: vec![],
+            tally: Tally {
+                appeared: [0; ITEMS],
+                players: vec![Deeds { bombs: 0, picked: [0; ITEMS], used: [0; ITEMS], died_at: None }; players],
+            },
             rng,
             squares,
             angel_item_used: false,
@@ -398,6 +423,7 @@ impl World {
                 }
                 self.angel_item_used = true;
             }
+            self.tally.appeared[kind as usize] += 1;
             return Item::new(kind, self.now);
         }
     }
@@ -474,6 +500,9 @@ impl World {
             _ => amount = amount.min(MAX_DAMAGE_AT_ONCE),
         }
         p.health = (p.health - amount).max(0);
+        if p.health == 0 {
+            self.tally.players[i].died_at = Some(self.now);
+        }
         self.sound(Sound::Hurt);
     }
 
@@ -511,6 +540,10 @@ impl World {
         (self.players[i].offset, self.players[i].trail) = (Offset::default(), None);
     }
 
+    pub(crate) fn used(&mut self, player: usize, kind: ItemKind) {
+        self.tally.players[player].used[kind as usize] += 1;
+    }
+
     // --- Bombs -----------------------------------------------------------------------------------
 
     pub(crate) fn add_bomb(&mut self, pos: Pos, owner: usize) {
@@ -529,7 +562,12 @@ impl World {
             kick_delay: 0,
             next_kick_move: 0,
         });
-        self.set_fuse(self.bombs.len() - 1, self.players[owner].item.kind);
+        let kind = self.players[owner].item.kind;
+        self.set_fuse(self.bombs.len() - 1, kind);
+        self.tally.players[owner].bombs += 1;
+        if matches!(kind, ItemKind::ShortFuse | ItemKind::RandomFuse) {
+            self.used(owner, kind);
+        }
         self.square_mut(pos).bomb = Some(id);
     }
 

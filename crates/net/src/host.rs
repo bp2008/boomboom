@@ -2,7 +2,7 @@
 
 use crate::{
     COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, WAITING_EVERY, add_presses, secret, version, without_presses,
-    wire::{FromGuest, FromHost, NOBODY, RoundNews, Seat, THE_HOST, ToGuest, ToHost},
+    wire::{Device, FromGuest, FromHost, NOBODY, Pick, RoundNews, Seat, THE_HOST, ToGuest, ToHost},
 };
 use boomboom_rules::{Config, MAX_PLAYERS, PlayerInput, World};
 use std::{
@@ -40,7 +40,9 @@ struct Guest {
     time: (u32, f64),
     ping: u16,
     people: u8,
-    next_after: u32,
+    gamepads: u8,
+    next: (u32, u8),
+    pick: Option<Pick>,
     // --- In the current round ---
     /// The player of each person there.
     yours: [Option<u8>; MAX_PLAYERS],
@@ -70,6 +72,10 @@ pub struct Host {
     seats: [Seat; MAX_PLAYERS],
     round: Option<Round>,
     rounds: u32,
+    /// What the people at this computer have, by slot.
+    devices: [Device; MAX_PLAYERS],
+    /// Who chooses the next round.
+    pick: Option<Pick>,
     /// To be sent.
     out: Vec<(SocketAddr, Vec<u8>)>,
 }
@@ -107,7 +113,11 @@ impl Host {
             ToHost::Update(m) => {
                 let round = self.round.as_ref().map(|r| (r.number, r.now));
                 let is_full = self.guests() >= MOST_GUESTS;
-                let Some(i) = self.guests.iter().position(|g| g.address == from && g.token == m.token) else { return };
+                let Some(i) = self.guests.iter().position(|g| g.token == m.token) else { return };
+                // Routers sometimes give a connection another address, and so does a relay that was restarted.
+                if m.number > self.guests[i].read {
+                    self.guests[i].address = from;
+                }
                 if is_full && !self.guests[i].is_in {
                     // Others were faster.
                     let nonce = self.guests.remove(i).nonce;
@@ -116,7 +126,7 @@ impl Host {
                     self.guests[i].hear(m, round, now);
                 }
             }
-            ToHost::Bye { token } => self.guests.retain(|g| g.address != from || g.token != token),
+            ToHost::Bye { token } => self.guests.retain(|g| g.token != token),
         }
     }
 
@@ -144,7 +154,9 @@ impl Host {
             time: (0, now),
             ping: 0,
             people,
-            next_after: 0,
+            gamepads: 0,
+            next: (0, 0),
+            pick: None,
             yours: [None; MAX_PLAYERS],
             have: 0,
             got: 0,
@@ -160,7 +172,7 @@ impl Host {
     pub fn arrange(&mut self, own: &[bool; MAX_PLAYERS]) {
         let before = std::mem::take(&mut self.seats);
         for (index, i) in (0..MAX_PLAYERS).filter(|i| own[*i]).enumerate() {
-            self.seats[i] = Seat { owner: THE_HOST, index: index as u8, ping: 0 };
+            self.seats[i] = Seat { owner: THE_HOST, index: index as u8, device: self.devices[i], ping: 0 };
         }
         for keep in [true, false] {
             for guest in self.guests.iter().filter(|g| g.is_in) {
@@ -171,7 +183,7 @@ impl Host {
                     }
                     let place = if keep { before.iter().position(is_theirs) } else { self.seats.iter().position(|s| s.owner == NOBODY) };
                     if let Some(i) = place.filter(|i| self.seats[*i].owner == NOBODY) {
-                        self.seats[i] = Seat { owner: guest.id, index, ping: guest.ping };
+                        self.seats[i] = Seat { owner: guest.id, index, device: if guest.gamepads >> index & 1 == 1 { Device::Gamepad } else { Device::Keyboard }, ping: guest.ping };
                     }
                 }
             }
@@ -209,9 +221,28 @@ impl Host {
         self.round = None;
     }
 
-    /// A guest wants to go on after the current round.
-    pub fn is_next_wanted(&self) -> bool {
-        self.round.as_ref().is_some_and(|r| self.guests.iter().any(|g| g.next_after == r.number))
+    /// What the people at this computer have, by slot. Counts from the next [`Host::arrange`] on.
+    pub fn set_devices(&mut self, devices: [Device; MAX_PLAYERS]) {
+        self.devices = devices;
+    }
+
+    /// Guests who are choosing the next round, or would like to.
+    pub fn picks(&self) -> impl Iterator<Item = Pick> {
+        // Nobody can speak for others.
+        let is_theirs = |g: &&Guest, p: &Pick| self.seats.get(p.slot as usize).is_some_and(|s| s.owner == g.id);
+        self.guests.iter().filter_map(move |g| g.pick.filter(|p| is_theirs(&g, p)))
+    }
+    /// Lets everybody see who chooses, and what.
+    pub fn set_pick(&mut self, pick: Option<Pick>) {
+        self.pick = pick;
+    }
+
+    /// What a guest wants to go on with after the current round. The one who chooses comes first, and
+    /// while there is one, nobody else counts.
+    pub fn wanted_next(&self) -> Option<u8> {
+        let round = self.round.as_ref()?;
+        let chooser = self.pick.map(|p| self.seats.get(p.slot as usize).map_or(THE_HOST, |s| s.owner));
+        self.guests.iter().filter(|g| chooser.is_none_or(|c| c == g.id)).find(|g| g.next.0 == round.number).map(|g| g.next.1)
     }
 
     /// Decides what the next step is played with. `own` is by player, and only counts for those at
@@ -264,6 +295,7 @@ impl Host {
                 seats: self.seats,
                 wins: *wins,
                 ties,
+                pick: self.pick,
                 round: None,
             };
             let mut steps = (0, None);
@@ -289,12 +321,21 @@ impl Host {
         }
     }
 
+    /// Throws a guest out, and says where they were. Only a relay can keep them from coming back.
+    pub fn remove(&mut self, owner: u8) -> Option<SocketAddr> {
+        let guest = self.guests.remove(self.guests.iter().position(|g| g.id == owner)?);
+        for _ in 0..3 {
+            self.out.push((guest.address, ToGuest::Bye { token: guest.token, removed: true }.write()));
+        }
+        Some(guest.address)
+    }
+
     /// Lets everybody know that it is over.
     pub fn leave(&mut self) {
         for guest in self.guests.drain(..) {
             // There is no answer to this, so it is said more than once.
             for _ in 0..3 {
-                self.out.push((guest.address, ToGuest::Bye { token: guest.token }.write()));
+                self.out.push((guest.address, ToGuest::Bye { token: guest.token, removed: false }.write()));
             }
         }
         self.round = None;
@@ -314,7 +355,7 @@ impl Guest {
         }
         self.read = m.number;
         self.time = (m.time, now);
-        (self.ping, self.people, self.next_after) = (m.ping, m.people, m.next_after);
+        (self.ping, self.people, self.gamepads, self.next, self.pick) = (m.ping, m.people, m.gamepads, (m.next_after, m.next_choice), m.pick);
         let Some((_, step)) = round.filter(|r| r.0 == m.round) else { return };
         self.have = self.have.max(m.have.min(step));
         let before = self.got;

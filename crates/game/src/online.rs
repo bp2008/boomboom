@@ -3,12 +3,13 @@
 
 use crate::{
     input::Input,
+    players::Sources,
     menu::{Menu, Screen},
     round::Round,
-    settings::{Session, Settings},
+    settings::Scores,
 };
 use bevy::prelude::*;
-use boomboom_net::{Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found, secret};
+use boomboom_net::{Device, Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found, secret};
 use boomboom_rules::MAX_PLAYERS;
 use std::{
     io::ErrorKind,
@@ -52,7 +53,7 @@ pub struct Online {
     role: Role,
     seeker: Option<Seeker>,
     /// What was won before this computer joined others, for afterwards.
-    kept: Session,
+    kept: Scores,
     now: f64,
 }
 
@@ -67,6 +68,8 @@ pub struct Party {
     pub address: String,
     /// Who has which slot.
     pub seats: [Option<String>; MAX_PLAYERS],
+    /// At a guest, the slots that the host has given to those here, by the slot they have here.
+    pub own: [Option<usize>; MAX_PLAYERS],
     /// Has no player in the current round.
     pub is_watching: bool,
     pub is_catching_up: bool,
@@ -103,6 +106,7 @@ fn explain(reason: Reason) -> &'static str {
         Reason::NoAnswer => "There is no answer from that address.",
         Reason::Lost => "The connection was lost.",
         Reason::HostLeft => "The host has left.",
+        Reason::Removed => "The host has removed you from the game.",
         Reason::Differs => "The game was not the same on both computers any more.",
     }
 }
@@ -195,7 +199,7 @@ impl Online {
     }
 
     /// Lets others join from now on.
-    pub fn open(&mut self, party: &mut Party, session: &mut Session) -> bool {
+    pub fn open(&mut self, party: &mut Party, session: &mut Scores) -> bool {
         let wire = (PORT..PORT + PORTS).find_map(|port| Wire::open(port).ok());
         let Some(wire) = wire else {
             party.trouble = Some("The network cannot be used.".into());
@@ -210,7 +214,7 @@ impl Online {
         true
     }
 
-    pub fn join(&mut self, address: SocketAddr, people: usize, party: &mut Party, session: &mut Session) -> bool {
+    pub fn join(&mut self, address: SocketAddr, people: usize, party: &mut Party, session: &mut Scores) -> bool {
         let Ok(wire) = Wire::open(0) else {
             party.trouble = Some("The network cannot be used.".into());
             return false;
@@ -221,13 +225,13 @@ impl Online {
         true
     }
 
-    fn settle_in(&mut self, session: &mut Session) {
+    fn settle_in(&mut self, session: &mut Scores) {
         self.kept = std::mem::take(session);
         self.seeker = None;
     }
 
     /// Says goodbye.
-    pub fn leave(&mut self, party: &mut Party, session: &mut Session) {
+    pub fn leave(&mut self, party: &mut Party, session: &mut Scores) {
         match &mut self.role {
             Role::Alone => return,
             Role::Host(wire, host) => {
@@ -277,20 +281,20 @@ pub fn listen(
     mut online: ResMut<Online>,
     mut menu: ResMut<Menu>,
     mut round: ResMut<Round>,
-    mut session: ResMut<Session>,
+    mut session: ResMut<Scores>,
     mut input: ResMut<Input>,
     time: Res<Time<Real>>,
 ) {
     let online = &mut *online;
     online.now = time.elapsed_secs_f64();
     let now = online.now;
-    input.is_online = menu.party.is_online();
     if menu.screen == Screen::Network {
         online.look_around(&mut menu.party);
     } else if online.seeker.take().is_some() {
         menu.party.games.clear();
     }
-    let people = input.sources.map(|s| s.is_some());
+    let people = input.seats.map(|s| s.is_some());
+    input.guests = default();
     match &mut online.role {
         Role::Alone => {}
         Role::Host(wire, host) => {
@@ -298,9 +302,11 @@ pub fn listen(
                 host.receive(from, &bytes, now);
             }
             if round.rules.is_none() {
+                host.set_devices(devices(&input.seats));
                 host.arrange(&people);
             }
             menu.party.seats = labels(host.seats(), THE_HOST);
+            input.guests = host.seats().each_ref().map(|s| s.owner != NOBODY && s.owner != THE_HOST);
         }
         Role::Guest(wire, guest) => {
             for (from, bytes) in wire.receive() {
@@ -308,17 +314,25 @@ pub fn listen(
             }
             if let Some(reason) = guest.is_over() {
                 online.leave(&mut menu.party, &mut session);
-                round.rules = None;
+                round.leave();
                 menu.open(Screen::Network);
                 menu.party.trouble = Some(explain(reason).into());
                 return;
             }
             guest.set_people(people.iter().filter(|p| **p).count());
+            let pads = input.seats.iter().flatten().enumerate();
+            guest.set_gamepads(pads.fold(0, |bits, (person, source)| bits | (source.is_pad() as u8) << person));
             let (wins, ties) = guest.wins();
             (session.wins, session.ties) = (*wins, ties);
             let party = &mut menu.party;
             party.is_in = guest.is_in();
             party.seats = labels(guest.seats(), guest.you());
+            let mut person = 0u8;
+            party.own = people.map(|is_here| {
+                let slot = guest.seats().iter().position(|s| is_here && s.owner == guest.you() && s.index == person);
+                person += is_here as u8;
+                slot
+            });
             party.is_waiting = guest.silence(now) > 1.0;
             let game = guest.game();
             party.is_watching = game.is_some_and(|g| (0..MAX_PLAYERS).all(|i| g.yours(i).is_none()));
@@ -345,7 +359,7 @@ fn labels(seats: &[boomboom_net::Seat; MAX_PLAYERS], you: u8) -> [Option<String>
 }
 
 /// Sends everybody the news, after the round has moved on.
-pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Session>) {
+pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Scores>) {
     let now = online.now;
     match &mut online.role {
         Role::Alone => {}
@@ -361,17 +375,26 @@ pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Session>
 }
 
 /// The game is being closed.
-pub fn quit(mut exit: MessageReader<AppExit>, mut online: ResMut<Online>, mut menu: ResMut<Menu>, mut session: ResMut<Session>) {
+pub fn quit(mut exit: MessageReader<AppExit>, mut online: ResMut<Online>, mut menu: ResMut<Menu>, mut session: ResMut<Scores>) {
     if exit.read().count() > 0 {
         online.leave(&mut menu.party, &mut session);
     }
 }
 
 /// The host's part in starting a round: seats for everybody.
-pub fn arrange(host: &mut Host, input: &mut Input, settings: &Settings) -> usize {
-    input.find_sources(settings);
+pub fn arrange(host: &mut Host, input: &mut Input) -> usize {
+    input.sources = input.seats;
+    host.set_devices(devices(&input.seats));
     host.arrange(&input.sources.map(|s| s.is_some()));
     host.players()
+}
+
+fn devices(seats: &Sources) -> [Device; MAX_PLAYERS] {
+    seats.map(|s| match s {
+        None => Device::Unknown,
+        Some(source) if source.is_pad() => Device::Gamepad,
+        Some(_) => Device::Keyboard,
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::{
     COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, Reason, WAITING_EVERY, add_presses, secret, version, without_presses,
-    wire::{FromGuest, FromHost, RoundNews, Seat, Steps, ToGuest, ToHost},
+    wire::{FromGuest, FromHost, Pick, RoundNews, Seat, Steps, ToGuest, ToHost},
 };
 use boomboom_rules::{Config, Event, MAX_PLAYERS, TICK_MS, World};
 use std::{
@@ -38,6 +38,8 @@ pub struct Guest {
     token: Option<u64>,
     /// How many people play here.
     people: u8,
+    /// Which of them have a gamepad, a bit each.
+    gamepads: u8,
     last_heard: f64,
     last_sent: f64,
     read: u32,
@@ -48,7 +50,10 @@ pub struct Guest {
     you: u8,
     wins: [u32; MAX_PLAYERS],
     ties: u32,
-    next_after: u32,
+    /// After which round to go on, and with what.
+    next: (u32, u8),
+    own_pick: Option<Pick>,
+    pick: Option<Pick>,
     game: Option<Game>,
     out: Vec<Vec<u8>>,
 }
@@ -57,6 +62,7 @@ pub struct Guest {
 pub struct Game {
     pub number: u32,
     pub config: Config,
+    pub seed: u64,
     /// The slot of each player.
     pub slots: Vec<usize>,
     pub paused: bool,
@@ -67,6 +73,8 @@ pub struct Game {
     before: World,
     /// The player of each person here.
     yours: [Option<u8>; MAX_PLAYERS],
+    /// What the real steps were played with, until somebody takes it.
+    record: Vec<Inputs>,
     /// What the steps after the real ones were played with.
     guesses: VecDeque<Inputs>,
     /// Everybody's inputs for the last real step.
@@ -106,6 +114,7 @@ impl Guest {
             state: State::Knocking { since: now, last: f64::MIN },
             token: None,
             people: people as u8,
+            gamepads: 0,
             last_heard: now,
             last_sent: f64::MIN,
             read: 0,
@@ -115,7 +124,9 @@ impl Guest {
             you: 0,
             wins: Default::default(),
             ties: 0,
-            next_after: 0,
+            next: (0, 0),
+            own_pick: None,
+            pick: None,
             game: None,
             out: vec![],
         }
@@ -151,9 +162,26 @@ impl Guest {
     pub fn set_people(&mut self, people: usize) {
         self.people = people as u8;
     }
+    /// Which of them have a gamepad, a bit each.
+    pub fn set_gamepads(&mut self, gamepads: u8) {
+        self.gamepads = gamepads;
+    }
     /// Asks the host for the next round, which it only begins when this one is decided.
-    pub fn ask_for_next(&mut self) {
-        self.next_after = self.game.as_ref().map_or(0, |g| g.number);
+    pub fn ask_for_next(&mut self, choice: u8) {
+        self.next = (self.game.as_ref().map_or(0, |g| g.number), choice);
+        self.last_sent = f64::MIN;
+    }
+    /// Who chooses the next round, according to the host.
+    pub fn pick(&self) -> Option<Pick> {
+        self.pick
+    }
+    /// Somebody here is choosing, or would like to.
+    pub fn set_pick(&mut self, pick: Option<Pick>) {
+        if pick.is_some() != self.own_pick.is_some() {
+            // The sooner the better, as somebody else may want to as well.
+            self.last_sent = f64::MIN;
+        }
+        self.own_pick = pick;
     }
 
     pub fn receive(&mut self, from: SocketAddr, bytes: &[u8], now: f64) {
@@ -171,7 +199,9 @@ impl Guest {
             Some(ToGuest::Refused { nonce, version }) if self.read == 0 && nonce == self.nonce => {
                 self.state = State::Over(if version { Reason::Version } else { Reason::Full });
             }
-            Some(ToGuest::Bye { token: theirs }) if token == Some(theirs) => self.state = State::Over(Reason::HostLeft),
+            Some(ToGuest::Bye { token: theirs, removed }) if token == Some(theirs) => {
+                self.state = State::Over(if removed { Reason::Removed } else { Reason::HostLeft });
+            }
             Some(ToGuest::Update(news)) if token == Some(news.token) => {
                 self.last_heard = now;
                 if news.number > self.read {
@@ -190,6 +220,7 @@ impl Guest {
             self.ping = Some(self.ping.map_or(took, |before| before + (took - before) * 0.05));
         }
         (self.you, self.seats, self.wins, self.ties) = (news.you, news.seats, news.wins, news.ties);
+        self.pick = news.pick;
         let Some(round) = news.round else {
             self.game = None;
             return;
@@ -239,7 +270,10 @@ impl Guest {
                         time: ((now * 1000.0) as u32).max(1),
                         ping: self.ping(),
                         people: self.people,
-                        next_after: self.next_after,
+                        gamepads: self.gamepads,
+                        next_after: self.next.0,
+                        next_choice: self.next.1,
+                        pick: self.own_pick,
                         round: game.map_or(0, |g| g.number),
                         have: game.map_or(0, |g| step_of(&g.real)),
                         steps: game.map(Game::unconfirmed).unwrap_or_default(),
@@ -270,6 +304,10 @@ impl Guest {
     pub fn silence(&self, now: f64) -> f64 {
         now - self.last_heard
     }
+    /// What the steps that became certain since the last call were played with.
+    pub fn take_record(&mut self) -> Vec<Inputs> {
+        self.game.as_mut().map(|g| std::mem::take(&mut g.record)).unwrap_or_default()
+    }
     /// What happened since the last call.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.game.as_mut().map(|g| std::mem::take(&mut g.events)).unwrap_or_default()
@@ -282,12 +320,14 @@ impl Game {
         Game {
             number: news.number,
             config: news.config,
+            seed: news.seed,
             slots: (0..MAX_PLAYERS).filter(|i| news.slots >> i & 1 == 1).collect(),
             paused: false,
             real: world.clone(),
             shown: world.clone(),
             before: world,
             yours: news.yours,
+            record: vec![],
             guesses: VecDeque::new(),
             last: Inputs::default(),
             own: BTreeMap::new(),
@@ -351,6 +391,7 @@ impl Game {
             }
             self.real.step(&inputs[..self.config.players]);
             self.last = *inputs;
+            self.record.push(*inputs);
             if wrong {
                 for i in 0..self.real.events.len() {
                     self.report(step, self.real.events[i]);

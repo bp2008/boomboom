@@ -78,7 +78,7 @@ pub fn warm_up(
         };
         let (ball, chunk) = (&kit.ball, &kit.chunk);
         for (mesh, material) in [
-            (&kit.kerb, &kit.marble),
+            (&kit.kerb, &kit.pale),
             (&kit.bowl, &kit.gold),
             (&kit.bowl, &kit.marble),
             (ball, &kit.gold),

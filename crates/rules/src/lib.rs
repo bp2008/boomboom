@@ -21,7 +21,7 @@ pub use rng::Rng;
 pub use smooth::{Offset, TILE};
 pub use world::{FADE_MS, 
     Angel, AngelPhase, Bomb, Config, Event, Explosion, ExplosionKind, MAX_PLAYERS, Quake, Rocket, Shape, Sound, Square,
-    Tile, World, most_players,
+    Tally, Deeds, Tile, World, most_players, spawns,
 };
 
 /// Length of one step of the game. Every timing in the original divides evenly by this.

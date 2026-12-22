@@ -1,0 +1,73 @@
+# Menus, players, levels and results
+
+What was decided for joining, working the menus, choosing levels and counting results.  The code is in `crates/game/src`: `players.rs`, `pointers.rs`, `levels.rs` and `menu.rs`.
+
+## Who works the menus
+
+**1. One device at a time.**  At first nobody has the menus.  The first device that does something gets them, and presses of all others do nothing.
+
+**2. Letting go.**  A device loses the menus when it is unplugged, after 4 seconds without being touched, or at once with its "use item" button.  Holding a direction or a button counts as touching it.
+
+**3. Taking over is careful.**  The first bomb press or Enter of a device that takes over from another one only takes over.  Otherwise you could start or end something that somebody else had left selected.  Moving works right away.
+
+**4. The hand** next to the selected line has the color and the name of the player who has the menus, or is grey with the name of the device if that device has no player.  Later it will show names people give themselves.
+
+**5. Mouse, arrows, Enter and Escape** count as one device of their own.  If only one player sits at the keyboard, they belong to that player.
+
+**6. During a round** anybody may open the pause menu, and has it then.
+
+## Who plays
+
+**7. A device is found** with its first button or key press.  It gets the first free player slot, except if somebody took it off before.
+
+**8. Pointers.**  In "Players" every device has a pointer that only it can move, with its name: "Controller 1", "Keyboard WASD" and so on.  All of them work at the same time, as this is the one screen where everybody does something of their own.
+
+**9. Taking a place:** point at a free player and press the bomb button.  You leave your old one.
+
+**10. Leaving:** press the item button anywhere, or the bomb button on "Not Playing".
+
+**11. Idle devices** are those that have not moved for 4 seconds.  Anybody can free their place by pressing the bomb button on it, also with the mouse.  Places of devices in use are safe.
+
+**12. Every place shows** its character in its color, and a small board with where it starts.  That depends on how many play and on the size of the grid, so it changes as people join.
+
+**13. A gamepad that comes back** after its battery was empty gets its place back if it is still free.
+
+**14. Places are not kept** when the game is closed.  The next time other gamepads may come first, so everybody joins again with a press.
+
+**15. During a round** nobody can change places.  Whoever joins then plays from the next round on.
+
+## Choosing a level
+
+**16. Always before a round.**  "Play" and Start on a gamepad lead to the levels, and so does the end of every round.  "Level Select" is no longer under "Options".
+
+**17. Random comes first** and is selected the first time.  After that it is whatever was chosen last, also after closing the game.
+
+**18. Random means every round.**  It never picks the same level twice in a row.
+
+**19. Holding** the bomb or item button for 0.7 seconds starts the round, while a bar fills up.  Letting go resets it.  The mouse button and Enter work the same way.  A short press of the item button lets go of the menus instead, as everywhere.
+
+**20. The winner chooses.**  After 4 idle seconds anybody else can.  After a tie it is whoever is first.
+
+**21. The result comes 2 seconds after** at most one player is left.  In those seconds the last one can still die, which makes it a tie, as before.
+
+**22. The pictures** are taken from the game in 3D, and drawn on the spot in the classic look.
+
+**23. Room for more.**  The row below the levels has what else changes a round.  For now that is Veteran Mode.  Time of day, weather and the like belong there.  What is special about a level is written below it, for now only that the desert has more angels.
+
+**24. Over a network** the winner chooses as well, wherever they are, and all others see their hand and the bar.  Only the host can change Veteran Mode and the players, or end the game.
+
+## Results
+
+**25. Wins, losses and ties** are counted for every player slot, for this session and overall.  A tie counts as a tie for everybody who took part, not as a loss.  "Scores" shows them.
+
+**26. Rounds that are ended early** do not count.
+
+**27. Network rounds** only count for the session, as the same slot may be somebody else next time.  Once people have names this can count for them.
+
+**28. Losses start at zero,** as the Java version only counted wins and ties.  Those were kept.
+
+**29. Every round is recorded.**  See [replays.md](replays.md).
+
+## The Temple
+
+**30. A rim** of pale marble with a line of gold now runs along the edge of the board, with a block at each corner.  Before, the floor went on for another one and a half tiles, which looked as if one could walk there.  The columns and fires now stand in the water around it.

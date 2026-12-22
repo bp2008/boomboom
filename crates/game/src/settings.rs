@@ -1,6 +1,5 @@
 //! Scores and options, kept in a small text file in the user's own settings folder.
 
-use crate::players::{Control, Controls, assign};
 use bevy::prelude::*;
 use boomboom_rules::{Level, MAX_PLAYERS, most_players};
 use std::{env, fs, path::PathBuf};
@@ -39,9 +38,8 @@ pub const SIDES: std::ops::RangeInclusive<i32> = 5..=99;
 
 #[derive(Resource, Clone, PartialEq, Debug)]
 pub struct Settings {
-    pub wins: [u32; MAX_PLAYERS],
-    pub ties: u32,
-    /// Index into [`Level::ALL`], or `None` for a random one each round.
+    pub scores: Scores,
+    /// Index into [`Level::ALL`], or `None` for a random one each round. What was chosen last.
     pub level: Option<usize>,
     pub veteran: bool,
     /// Glide between tiles instead of jumping.
@@ -57,7 +55,6 @@ pub struct Settings {
     /// The board, in tiles.
     pub width: i32,
     pub height: i32,
-    pub controls: Controls,
     pub display: Display,
     /// Size of the window when it is one.
     pub window: (u32, u32),
@@ -68,8 +65,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            wins: [0; MAX_PLAYERS],
-            ties: 0,
+            scores: default(),
             level: None,
             veteran: false,
             smooth: true,
@@ -80,7 +76,6 @@ impl Default for Settings {
             hdr: true,
             width: 21,
             height: 11,
-            controls: default(),
             display: default(),
             window: (1280, 720),
             address: String::new(),
@@ -88,11 +83,29 @@ impl Default for Settings {
     }
 }
 
-/// Wins since the game was started.
-#[derive(Resource, Default)]
-pub struct Session {
+/// How rounds went. As a resource, those since the game was started.
+#[derive(Resource, Default, Clone, PartialEq, Debug)]
+pub struct Scores {
+    /// By slot.
     pub wins: [u32; MAX_PLAYERS],
+    pub losses: [u32; MAX_PLAYERS],
+    pub tied: [u32; MAX_PLAYERS],
+    /// Rounds that nobody won.
     pub ties: u32,
+}
+
+impl Scores {
+    pub fn count(&mut self, slots: &[usize], winner: Option<usize>) {
+        for slot in slots {
+            let list = match winner {
+                None => &mut self.tied,
+                Some(w) if w == *slot => &mut self.wins,
+                Some(_) => &mut self.losses,
+            };
+            list[*slot] += 1;
+        }
+        self.ties += winner.is_none() as u32;
+    }
 }
 
 fn folder() -> Option<PathBuf> {
@@ -105,6 +118,11 @@ fn folder() -> Option<PathBuf> {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
     };
     base.map(|b| b.join("BoomBoom"))
+}
+
+/// Where logs and replays go. Tests have their own place.
+pub fn data_folder() -> Option<PathBuf> {
+    if cfg!(any(test, feature = "capture")) { Some(PathBuf::from("target/test-data")) } else { folder() }
 }
 
 /// Boards have odd sides, or the barriers would not line up.
@@ -148,7 +166,7 @@ impl Settings {
         let mut text = format!(
             "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
              display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\n",
-            self.ties,
+            self.scores.ties,
             self.veteran,
             self.smooth,
             self.overscan,
@@ -163,8 +181,9 @@ impl Settings {
             self.window.1,
             self.address
         );
-        for (i, (wins, control)) in self.wins.iter().zip(self.controls).enumerate() {
-            text += &format!("wins_{n}={wins}\nplayer_{n}={}\n", control.save(), n = i + 1);
+        let s = &self.scores;
+        for i in 0..MAX_PLAYERS {
+            text += &format!("wins_{n}={}\nlosses_{n}={}\nties_{n}={}\n", s.wins[i], s.losses[i], s.tied[i], n = i + 1);
         }
         text
     }
@@ -181,19 +200,14 @@ impl Settings {
         let mut high = true;
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let key = key.trim();
-            let slot = |prefix| {
-                let n: usize = key.strip_prefix(prefix)?.parse().ok()?;
-                n.checked_sub(1).filter(|n| *n < MAX_PLAYERS)
-            };
-            if let Some(i) = slot("wins_") {
-                read(value, &mut s.wins[i]);
-            }
-            if let Some(i) = slot("player_") {
-                // Through "assign", in case the file gives something to two players.
-                assign(&mut s.controls, i, Control::load(value).unwrap_or_default());
+            for (prefix, list) in [("wins_", &mut s.scores.wins), ("losses_", &mut s.scores.losses), ("ties_", &mut s.scores.tied)] {
+                let n: Option<usize> = key.strip_prefix(prefix).and_then(|n| n.parse().ok());
+                if let Some(count) = n.and_then(|n| list.get_mut(n.checked_sub(1)?)) {
+                    read(value, count);
+                }
             }
             match key {
-                "ties" => read(value, &mut s.ties),
+                "ties" => read(value, &mut s.scores.ties),
                 "level" => read(value, &mut level),
                 "veteran" => read(value, &mut s.veteran),
                 "smooth_movement" => read(value, &mut s.smooth),
@@ -227,8 +241,7 @@ impl Settings {
         }
         let count = |i: usize| n[i].max(0) as u32;
         Some(Settings {
-            wins: std::array::from_fn(|i| if i < 4 { count(i) } else { 0 }),
-            ties: count(4),
+            scores: Scores { wins: std::array::from_fn(|i| if i < 4 { count(i) } else { 0 }), ties: count(4), ..default() },
             level: usize::try_from(n[5]).ok().filter(|l| *l < Level::ALL.len()),
             veteran: n[6] == 1,
             overscan: count(7).min(100),
@@ -247,22 +260,16 @@ impl Settings {
         }
         (width, self.height)
     }
-
-    pub fn level_name(&self) -> &'static str {
-        self.level.map_or("Random", |l| Level::ALL[l].name())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::players::{Keys, Source};
 
     #[test]
     fn survives_saving_and_loading() {
         let s = Settings {
-            wins: [1, 2, 3, 4, 5, 6, 7, 8],
-            ties: 5,
+            scores: Scores { wins: [1, 2, 3, 4, 5, 6, 7, 8], losses: [9; 8], tied: [0, 1, 2, 3, 4, 5, 6, 7], ties: 5 },
             level: Some(3),
             veteran: true,
             smooth: false,
@@ -273,7 +280,6 @@ mod tests {
             hdr: false,
             width: 25,
             height: 13,
-            controls: std::array::from_fn(|i| if i == 6 { Control::Fixed(Source::Pad(2)) } else { Control::Nobody }),
             display: Display::Window,
             window: (1000, 700),
             address: "192.168.1.5:26261".into(),
@@ -284,21 +290,15 @@ mod tests {
 
     #[test]
     fn puts_up_with_nonsense() {
-        let s = Settings::parse("wins_1=many\nlevel=99\nboard_width=12\nboard_height=-4\noverscan=1000\nhello\n");
-        assert_eq!((s.wins[0], s.level, s.width, s.height, s.overscan), (0, None, 13, 5, 100));
+        let s = Settings::parse("wins_1=many\nwins_9=4\nwins_0=4\nlevel=99\nboard_width=12\nboard_height=-4\noverscan=1000\nhello\n");
+        assert_eq!((s.scores.wins[0], s.level, s.width, s.height, s.overscan), (0, None, 13, 5, 100));
     }
 
     #[test]
     fn takes_over_java_scores() {
         let s = Settings::parse_java("10\n20\n1\n2\n3\n-1\n1\n0\n1\n25\n13").unwrap();
-        assert_eq!((s.wins, s.ties, s.level, s.veteran, s.width, s.height), ([10, 20, 1, 2, 0, 0, 0, 0], 3, None, true, 25, 13));
+        assert_eq!((s.scores.wins, s.scores.ties, s.level, s.veteran, s.width, s.height), ([10, 20, 1, 2, 0, 0, 0, 0], 3, None, true, 25, 13));
         assert_eq!(Settings::parse_java("wins_1=3"), None);
-    }
-
-    #[test]
-    fn nobody_shares_controls() {
-        let s = Settings::parse("player_1=wasd\nplayer_2=wasd\nplayer_9=ijkl\nplayer_0=ijkl\nwins_9=4\n");
-        assert_eq!(s.controls[..2], [Control::Auto, Control::Fixed(Source::Keys(Keys::Wasd))]);
     }
 
     #[test]

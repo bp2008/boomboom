@@ -5,10 +5,15 @@ mod canvas;
 #[cfg(feature = "capture")]
 mod capture;
 mod classic;
+mod clock;
+mod crash;
 mod input;
+mod levels;
 mod menu;
 mod online;
 mod players;
+mod pointers;
+mod record;
 mod round;
 mod scene;
 mod settings;
@@ -16,7 +21,12 @@ mod sound;
 
 use bevy::{
     prelude::*,
-    render::renderer::RenderAdapterInfo,
+    log::LogPlugin,
+    render::{
+        RenderPlugin,
+        renderer::RenderAdapterInfo,
+        settings::{VulkanSwapchainKind, WgpuSettings},
+    },
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode, WindowResized, WindowResizeConstraints, WindowResolution},
 };
 use settings::{Display, Settings};
@@ -29,7 +39,18 @@ fn mode(display: Display, monitor: MonitorSelection) -> WindowMode {
     }
 }
 
+/// Bevy prefers to show its pictures through DirectX on Windows. That cannot switch HDR on or off in
+/// exclusive fullscreen, which used to end the game when the look was swapped. Vulkan's own way can.
+fn graphics() -> RenderPlugin {
+    let kind = VulkanSwapchainKind::from_env().unwrap_or(VulkanSwapchainKind::Native);
+    RenderPlugin { render_creation: WgpuSettings { vulkan_swapchain_kind: kind, ..default() }.into(), ..default() }
+}
+
 fn main() {
+    if !crash::prepare() {
+        return;
+    }
+    record::begin();
     let settings = Settings::load();
     #[allow(unused_mut)]
     let mut window = Window {
@@ -43,40 +64,49 @@ fn main() {
     #[cfg(feature = "capture")]
     capture::place_window(&mut window);
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
+    app.add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin { primary_window: Some(window), ..default() })
+                .set(LogPlugin { custom_layer: crash::log, ..default() })
+                .set(graphics()),
+        )
         .add_plugins((canvas::CanvasPlugin, scene::ScenePlugin))
         .insert_resource(settings)
+        .insert_resource(crash::graphics_errors())
         .insert_resource(round::Dice::from_clock())
         .insert_resource(sound::Sounds::connect())
-        .init_resource::<settings::Session>()
+        .init_resource::<settings::Scores>()
         .init_resource::<input::Input>()
         .init_resource::<round::Round>()
         .init_resource::<menu::Menu>()
         .init_resource::<online::Online>()
         .init_resource::<menu::Lights>()
+        .init_resource::<record::Making>()
         .add_systems(
             Update,
             (
-                (canvas::measure, window_mode, swap_look, input::read, menu::point, online::listen, menu::control, round::play, online::tell).chain(),
+                (canvas::measure, window_mode, swap_look, input::read, menu::point, online::listen, menu::control, round::play, record::follow, online::tell).chain(),
                 (sound::reconnect, sound::effects, sound::music, sound::pause).chain(),
                 scene::systems(),
                 (menu::move_lights, classic::draw, menu::draw, canvas::flush).chain(),
+                crash::watch,
             )
                 .chain(),
         )
-        .add_systems(Last, online::quit)
+        .add_systems(Last, (record::quit, online::quit).chain())
         .add_systems(Last, |mut exit: MessageReader<AppExit>, settings: Res<Settings>| {
             if exit.read().count() > 0 {
                 settings.save(); // for the size of the window
             }
         });
+    crash::test(&mut app);
     #[cfg(feature = "capture")]
     capture::set_up(&mut app);
     #[cfg(not(feature = "capture"))]
     if Settings::is_first_start() {
         app.add_systems(Startup, suit_graphics);
     }
-    app.run();
+    crash::finish(app.run());
 }
 
 /// Graphics built into the processor start with the simpler 3D look.

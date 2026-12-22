@@ -1,0 +1,8 @@
+[package]
+name = "boomboom-replay"
+description = "Records rounds of BoomBoom in very small files, and plays them again"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+boomboom-rules = { path = "../rules" }

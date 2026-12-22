@@ -17,11 +17,12 @@
 
 mod guest;
 mod host;
+pub mod relay;
 mod wire;
 
 pub use guest::{Game, Guest};
 pub use host::Host;
-pub use wire::{Found, NOBODY, Seat, THE_HOST, ask, found};
+pub use wire::{Device, Found, NOBODY, Pick, Seat, THE_HOST, ask, found};
 
 use boomboom_rules::{Config, Level, MAX_PLAYERS, PlayerInput, Rng, World};
 use std::{
@@ -53,6 +54,8 @@ pub enum Reason {
     NoAnswer,
     Lost,
     HostLeft,
+    /// The host does not want us.
+    Removed,
     /// The rounds were not the same any more, which must never happen.
     Differs,
 }

@@ -4,7 +4,11 @@ Set-Location (Resolve-Path "$PSScriptRoot\..")
 # No Visual C++ runtime needed on the player's computer.
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $ErrorActionPreference = 'Continue' # cargo reports progress on stderr
-& cargo build --profile dist -p boomboom --locked
+# The map lists where every function is. A short form of it goes into the game, for crash reports.
+$map = "$PWD\target\dist\boomboom.map"
+& cargo rustc --profile dist -p boomboom --bin boomboom --locked -- -C "link-arg=/MAP:$map"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& cargo run --release -p boomboom-symbols --locked -- $map target\dist\boomboom.exe
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $ErrorActionPreference = 'Stop'
 $out = 'target\windows\BoomBoom'

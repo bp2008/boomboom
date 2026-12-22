@@ -2,14 +2,17 @@
 
 use crate::{
     canvas::{Atlas, Canvas, Font, Picture, Rgba, WHITE, rainbow},
-    classic::{Look, draw_person, item_frame},
-    input::{Input, Press},
+    classic::{BAR, Look, draw_person, item_frame},
+    input::{Input, Press, Reach},
+    levels::{self, CHOICES, Hold, Selector, Show},
     online::{self, Online, Party, parse_address, show_address},
-    players::{Control, Source, assign, next},
+    players::{Hand, Verdict},
+    pointers::{Points, Roster, colour, draw_hand},
     round::{Dice, Round},
-    settings::{Display, GRIDS, Quality, SIDES, Session, Settings, side},
+    settings::{Display, GRIDS, Quality, SIDES, Scores, Settings, side},
 };
 use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*, window::CursorOptions};
+use boomboom_net::Pick;
 use boomboom_rules::{Dir, ItemKind, Level, MAX_PLAYERS, most_players};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +29,8 @@ pub enum Screen {
     Network,
     /// Takes the place of the main menu while other computers take part.
     Lobby,
+    /// To choose a level and start. After a round it is on top of that, which goes on behind it.
+    Levels,
     /// On top of a round, which stands still meanwhile. That of somebody else goes on.
     Pause,
     /// No menu.
@@ -59,7 +64,8 @@ enum Act {
     Address,
     /// Goes on without other computers.
     Leave,
-    Level,
+    /// A level or a random one. See levels.rs.
+    Pick(usize),
     Veteran,
     /// Smooth movement or steps.
     Movement,
@@ -74,8 +80,6 @@ enum Act {
     Preset(usize),
     Width,
     Height,
-    /// Who controls this player.
-    Slot(usize),
     Back,
     PreviousPage,
     NextPage,
@@ -87,7 +91,7 @@ impl Act {
     /// Left and right change it, and so does choosing it.
     fn is_option(self) -> bool {
         use Act::*;
-        matches!(self, Level | Veteran | Movement | Look | Quality | Hdr | Overscan | ShowScores | Display | Width | Height | Slot(_))
+        matches!(self, Veteran | Movement | Look | Quality | Hdr | Overscan | ShowScores | Display | Width | Height)
     }
     fn is_number(self) -> bool {
         matches!(self, Act::Width | Act::Height)
@@ -118,13 +122,17 @@ pub struct Menu {
     /// Digits typed so far for the selected number or address.
     typed: String,
     pub party: Party,
+    pub levels: Selector,
+    roster: Roster,
+    /// The players' screen came up on the way to the levels, and leads there.
+    is_on_the_way: bool,
     /// Where the lines that can be chosen were last drawn.
     lines: Vec<Rect>,
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { screen: Screen::Main, selected: 0, page: 0, hue: 0.0, logo_hue: 0.0, typed: String::new(), party: default(), lines: vec![] }
+        Menu { screen: Screen::Main, selected: 0, page: 0, hue: 0.0, logo_hue: 0.0, typed: String::new(), party: default(), levels: default(), roster: default(), is_on_the_way: false, lines: vec![] }
     }
 }
 
@@ -215,6 +223,22 @@ impl Menu {
         self.typed.clear();
         self.lines.clear();
     }
+    /// The next level is being chosen.
+    pub fn is_choosing(&self) -> bool {
+        self.screen == Screen::Levels
+    }
+    fn open_levels(&mut self, settings: &Settings) {
+        self.open(Screen::Levels);
+        self.levels.open();
+        self.selected = levels::choice(settings.level);
+    }
+    fn open_players(&mut self, input: &mut Input) {
+        self.is_on_the_way = self.is_choosing();
+        self.open(Screen::Players);
+        self.roster.open();
+        // Everybody at once.
+        input.control.forget();
+    }
     /// Leaves this screen, for the line that led to it.
     fn back(&mut self) {
         let from = self.screen;
@@ -233,7 +257,7 @@ impl Menu {
         self.chosen().is_some_and(Act::is_typed)
     }
 
-    fn rows(&self, settings: &Settings, session: &Session, input: &Input) -> Vec<Vec<Cell>> {
+    fn rows(&self, settings: &Settings, session: &Scores, input: &Input) -> Vec<Vec<Cell>> {
         use Cell::*;
         let text = |t: &str| Text(t.into());
         let choice = |t: &str, act| Choice(t.into(), act);
@@ -241,7 +265,7 @@ impl Menu {
         match self.screen {
             Screen::Playing => vec![],
             Screen::Main => {
-                let play = format!("Play ({} players)", input.sources.iter().flatten().count());
+                let play = format!("Play ({})", players(input.seated()));
                 vec![
                     vec![Blank],
                     vec![Blank],
@@ -294,23 +318,16 @@ impl Menu {
                 rows.push(vec![choice(if party.is_host { "Stop Hosting" } else { "Leave" }, Act::Leave)]);
                 rows
             }
-            Screen::Players => {
-                let name = |s: Source| match s {
-                    Source::Keys(k) => k.name().into(),
-                    Source::Pad(n) => format!("Gamepad {}", n + 1),
-                };
-                let line = |i: usize| {
-                    let who = match (settings.controls[i], input.sources[i]) {
-                        (Control::Auto, Some(source)) => format!("Automatic: {}", name(source)),
-                        (Control::Auto, None) => "Automatic: Not Playing".into(),
-                        (Control::Nobody, _) => "Not Playing".into(),
-                        (Control::Fixed(source), Some(_)) => name(source),
-                        (Control::Fixed(source), None) => format!("{} (missing)", name(source)),
-                    };
-                    vec![Choice(format!("Player {}:   ", i + 1), Act::Slot(i)), Text(who)]
-                };
-                let mut rows: Vec<_> = (0..MAX_PLAYERS).map(line).collect();
-                rows.push(vec![back()]);
+            // Has pointers instead of lines. See pointers.rs.
+            Screen::Players => vec![vec![choice("Done", Act::Back)]],
+            Screen::Levels => {
+                let mut rows: Vec<_> = (0..CHOICES).map(|i| vec![choice(levels::name(i), Act::Pick(i))]).collect();
+                if !self.party.is_guest {
+                    // Whatever else changes the next round belongs here.
+                    rows.push(vec![Choice(format!("Veteran Mode: {}", if settings.veteran { "ON" } else { "OFF" }), Act::Veteran)]);
+                    rows.push(vec![choice("Players", Act::Open(Screen::Players))]);
+                }
+                rows.push(vec![choice("Menu", Act::Back)]);
                 rows
             }
             Screen::Grid => {
@@ -335,7 +352,6 @@ impl Menu {
                     gap(),
                     gap(),
                     gap(),
-                    vec![choice("Level Select: ", Act::Level), text(settings.level_name())],
                     vec![choice("Veteran Mode: ", Act::Veteran), pick(settings.veteran, "ON", "OFF")],
                     vec![choice("Movement: ", Act::Movement), pick(settings.smooth, "Smooth", "Steps")],
                     vec![
@@ -348,7 +364,7 @@ impl Menu {
                 ];
                 if self.party.is_guest {
                     // The rest is up to the host.
-                    rows.drain(4..8);
+                    rows.drain(4..7);
                 }
                 rows
             }
@@ -389,15 +405,21 @@ impl Menu {
                 vec![back()],
             ],
             Screen::Scores => {
-                let line = |name: &str, now: u32, all: u32| vec![text(name), Text(format!("{now} / {all}"))];
-                // Four players as in the original, unless more have won something.
-                let most = settings.wins.iter().rposition(|w| *w > 0).map_or(4, |last| (last + 1).max(4));
-                let gap = || (most == 4).then(|| vec![Gap, Gap]);
-                let mut rows = vec![vec![text("Scores"), text("Session / Overall")]];
-                rows.extend(gap());
-                rows.extend((0..most).map(|i| line(&format!("Player {}:", i + 1), session.wins[i], settings.wins[i])));
-                rows.push(line("Ties:", session.ties, settings.ties));
-                rows.extend(gap());
+                let all = &settings.scores;
+                let both = |now: u32, all: u32| Text(format!("{now} / {all}"));
+                // Four players as in the original, unless more have played.
+                let has_played = |i: &usize| all.wins[*i] + all.losses[*i] + all.tied[*i] > 0;
+                let most = (0..MAX_PLAYERS).rfind(has_played).map_or(4, |last| (last + 1).max(4));
+                let mut rows = vec![vec![text("Session / Overall"), text("Won"), text("Lost"), text("Tied")]];
+                rows.extend((0..most).map(|i| {
+                    vec![
+                        Text(format!("Player {}:", i + 1)),
+                        both(session.wins[i], all.wins[i]),
+                        both(session.losses[i], all.losses[i]),
+                        both(session.tied[i], all.tied[i]),
+                    ]
+                }));
+                rows.push(vec![text("Rounds nobody won:"), both(session.ties, all.ties)]);
                 rows.push(vec![back()]);
                 rows
             }
@@ -424,9 +446,6 @@ impl Menu {
         match (self.screen, self.chosen()?) {
             (Screen::ItemGuide, Act::About(kind)) => Some(wrap(describe(kind).1)),
             (Screen::ItemGuide, _) => Some(String::new()),
-            (Screen::Players, _) => Some(
-                "Choose a player, then press the bomb button of the\ngamepad or keys to use. Left and right change it too.".into(),
-            ),
             (Screen::Network, act) => Some(match (&self.party.trouble, act) {
                 (Some(trouble), _) => trouble.clone(),
                 (None, Act::Address) => "Type the address that the host sees in the lobby,\nthen press Enter.".into(),
@@ -451,7 +470,7 @@ impl Menu {
 
     /// What can be chosen, from top to bottom.
     fn acts(&self) -> Vec<Act> {
-        let rows = self.rows(&Settings::default(), &Session::default(), &Input::default());
+        let rows = self.rows(&Settings::default(), &Scores::default(), &Input::default());
         rows.into_iter().flatten().filter_map(|c| if let Cell::Choice(_, act) = c { Some(act) } else { None }).collect()
     }
 }
@@ -483,13 +502,6 @@ fn visit(address: &str) {
 /// Changes an option. Everything but the overscan setting goes round in circles.
 fn adjust(settings: &mut Settings, act: Act, up: bool) {
     match act {
-        Act::Level => {
-            // Random comes before the first level.
-            let places = Level::ALL.len() + 1;
-            let now = settings.level.map_or(0, |l| l + 1);
-            let next = (now + if up { 1 } else { places - 1 }) % places;
-            settings.level = next.checked_sub(1);
-        }
         Act::Veteran => settings.veteran = !settings.veteran,
         Act::Movement => settings.smooth = !settings.smooth,
         Act::Look => settings.scene = !settings.scene,
@@ -512,26 +524,130 @@ fn adjust(settings: &mut Settings, act: Act, up: bool) {
 /// Starts a round, or shows who is missing.
 fn begin(menu: &mut Menu, round: &mut Round, settings: &Settings, input: &mut Input, dice: &mut Dice, online: &mut Online) {
     if let Some(host) = online.host() {
-        let players = online::arrange(host, input, settings);
+        let players = online::arrange(host, input);
         if players < 2 {
             // Everybody else has left.
             host.end();
-            round.rules = None;
+            round.leave();
             menu.open(Screen::Lobby);
             return;
         }
-        let (config, seed) = Round::plan(settings, players, dice);
-        round.begin(config, seed, host.start(config, seed));
-        menu.open(Screen::Playing);
+        let plan = round.plan(settings, players, dice);
+        round.begin(plan, host.start(plan.config, plan.seed));
+    } else if input.seated() < 2 {
+        menu.open_players(input);
+        menu.is_on_the_way = true;
         return;
-    }
-    input.find_sources(settings);
-    if input.sources.iter().flatten().count() < 2 {
-        menu.open(Screen::Players);
     } else {
+        input.sources = input.seats;
         round.start(settings, &input.sources, dice);
-        menu.open(Screen::Playing);
     }
+    menu.open(Screen::Playing);
+}
+
+/// Goes to the choice of levels, if there is anybody to play with.
+fn prepare(menu: &mut Menu, settings: &Settings, input: &mut Input) {
+    if menu.party.is_host {
+        if menu.party.players() > 1 {
+            menu.open_levels(settings);
+        }
+    } else if input.seated() < 2 {
+        menu.open_players(input);
+        menu.is_on_the_way = true;
+    } else {
+        menu.open_levels(settings);
+    }
+}
+
+/// The slot of whoever has the menus, as everybody in the round knows it.
+fn chooser(menu: &Menu, input: &Input) -> Option<usize> {
+    let slot = input.control.holder()?.slot(&input.seats)?;
+    if menu.party.is_guest { menu.party.own[slot] } else { Some(slot) }
+}
+
+/// After a round, the winner may choose first.
+fn after_round(menu: &mut Menu, round: &mut Round, settings: &mut Settings, session: &mut Scores, input: &mut Input, now: f32) {
+    round.settle(settings, session, menu.party.is_online());
+    menu.open_levels(settings);
+    if menu.levels.given == round.number {
+        return; // only the first time
+    }
+    menu.levels.given = round.number;
+    menu.levels.reserved = 0.0;
+    input.control.forget();
+    let Some(winner) = round.winner() else { return };
+    let seat = if menu.party.is_guest { menu.party.own.iter().position(|s| *s == Some(winner)) } else { Some(winner) };
+    match seat.and_then(|s| input.sources[s]) {
+        Some(source) => input.control.give(Hand::Source(source), now),
+        None if menu.party.is_host => menu.levels.reserved = now + crate::players::PATIENCE,
+        None => {}
+    }
+}
+
+/// With other computers, the host says who chooses the next round, and everybody sees what.
+fn referee(menu: &mut Menu, round: &Round, input: &mut Input, online: &mut Online, now: f32) {
+    let is_between = menu.is_choosing() && round.rules.is_some();
+    let hold = (menu.levels.hold.map_or(0.0, |h| h.seconds / levels::HOLD).min(1.0) * 255.0) as u8;
+    let own = |menu: &Menu, input: &Input| {
+        let slot = match (input.control.holder(), chooser(menu, input)) {
+            (None, _) => None,
+            (_, Some(slot)) => Some(slot as u8),
+            (_, None) => menu.party.is_host.then_some(Pick::HOST),
+        }?;
+        Some(Pick { slot, choice: menu.selected.min(CHOICES - 1) as u8, hold })
+    };
+    let before = menu.levels.other;
+    if let Some(host) = online.host() {
+        if !is_between {
+            host.set_pick(None);
+            return;
+        }
+        let goes_on = host.picks().find(|p| before.is_some_and(|b| b.slot == p.slot));
+        menu.levels.other = if goes_on.is_some() {
+            menu.levels.reserved = 0.0;
+            goes_on
+        } else if now < menu.levels.reserved {
+            before.or(round.winner().map(|w| Pick { slot: w as u8, choice: menu.selected as u8, hold: 0 }))
+        } else if input.control.holder().is_some() {
+            None
+        } else {
+            host.picks().next()
+        };
+        host.set_pick(menu.levels.other.or_else(|| own(menu, input)));
+    } else if let Some(guest) = online.guest() {
+        if !is_between {
+            guest.set_pick(None);
+            return;
+        }
+        let is_ours = |p: &Pick| menu.party.own.contains(&Some(p.slot as usize));
+        menu.levels.other = guest.pick().filter(|p| !is_ours(p));
+        let pick = own(menu, input).filter(|_| menu.levels.other.is_none());
+        guest.set_pick(pick);
+    }
+    if let Some(other) = menu.levels.other {
+        input.control.forget();
+        menu.levels.hold = None;
+        menu.selected = (other.choice as usize).min(CHOICES - 1);
+    }
+}
+
+/// Holding a button on a level starts it. True once it has been held for long enough.
+fn hold_on(menu: &mut Menu, input: &mut Input, now: f32, seconds: f32) -> bool {
+    let Some(mut hold) = menu.levels.hold else { return false };
+    let holder = input.control.holder().map(|h| h.owner(&input.seats));
+    let is_down = |r: &Reach| Some(r.hand.owner(&input.seats)) == holder && if hold.is_item { r.item } else { r.bomb };
+    if hold.on == menu.selected && input.reaches.iter().any(is_down) {
+        hold.seconds += seconds;
+        menu.levels.hold = Some(hold);
+        return hold.seconds >= levels::HOLD;
+    }
+    menu.levels.hold = None;
+    if hold.is_item && hold.seconds < levels::TAP {
+        input.control.release();
+    } else {
+        menu.levels.tapped = Some(now);
+    }
+    false
 }
 
 /// Lets the mouse choose lines.
@@ -542,42 +658,56 @@ pub fn point(
     buttons: Res<ButtonInput<MouseButton>>,
     wheel: Res<AccumulatedMouseScroll>,
     window: Single<(&Window, &mut CursorOptions)>,
-    round: Res<Round>,
+    time: Res<Time<Real>>,
     mut last: Local<Option<Vec2>>,
 ) {
     let (window, mut cursor) = window.into_inner();
-    let over = round.is_over();
-    let visible = !menu.is_playing() || over;
+    let visible = !menu.is_playing();
     if cursor.visible != visible {
         cursor.visible = visible;
     }
     let now = window.physical_cursor_position();
-    let moved = now != *last;
+    // Appearing is not moving.
+    let moved = last.is_some() && now != *last;
     *last = now;
-    let Some(now) = now else { return };
-    if menu.is_playing() {
+    let Some(now) = now.filter(|_| !menu.is_playing()) else { return };
+    let at = canvas.point_at(now, window.physical_size().as_vec2());
+    if menu.screen == Screen::Players {
+        menu.roster.point(at - canvas.corner());
         if buttons.just_pressed(MouseButton::Left) {
-            input.presses.push(Press::Click);
+            input.presses.push((Hand::Desk, Press::Click));
         }
         return;
     }
-    let at = canvas.point_at(now, window.physical_size().as_vec2());
+    if moved || buttons.pressed(MouseButton::Left) {
+        let input = &mut *input;
+        input.control.keep(Hand::Desk, &input.seats, time.elapsed_secs());
+        if buttons.pressed(MouseButton::Left) {
+            input.reaches.push(Reach { hand: Hand::Desk, push: Vec2::ZERO, bomb: true, item: false });
+        }
+    }
     let Some(line) = menu.lines.iter().position(|l| l.contains(at)) else { return };
     let (left, right) = (buttons.just_pressed(MouseButton::Left), buttons.just_pressed(MouseButton::Right));
     let scrolled = wheel.delta.y != 0.0;
     // A mouse that lies still must not get in the way of the keyboard.
     if (moved || left || right || scrolled) && menu.selected != line {
+        // Only if nobody else is at it.
+        let input = &mut *input;
+        if (menu.is_choosing() && menu.levels.other.is_some()) || input.control.ask(Hand::Desk, &input.seats, time.elapsed_secs()) == Verdict::No {
+            return;
+        }
         finish_typing(&mut menu, None);
         menu.selected = line;
     }
+    let mut press = |press| input.presses.push((Hand::Desk, press));
     if left {
-        input.presses.push(Press::Click);
+        press(Press::Click);
     }
     if right {
-        input.presses.push(Press::RightClick);
+        press(Press::RightClick);
     }
     if scrolled {
-        input.presses.push(Press::Wheel(wheel.delta.y > 0.0));
+        press(Press::Wheel(wheel.delta.y > 0.0));
     }
 }
 
@@ -607,50 +737,85 @@ pub fn control(
     mut menu: ResMut<Menu>,
     mut round: ResMut<Round>,
     mut settings: ResMut<Settings>,
-    mut session: ResMut<Session>,
+    mut session: ResMut<Scores>,
     mut dice: ResMut<Dice>,
     mut input: ResMut<Input>,
     mut online: ResMut<Online>,
+    time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if online.host().is_some_and(|h| h.is_next_wanted()) && menu.is_playing() && round.is_over() {
-        round.end(&mut settings, &mut session, true);
-        begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online);
+    let (now, seconds) = (time.elapsed_secs(), time.delta_secs());
+    let menu = &mut *menu;
+    let input = &mut *input;
+    if round.rules.is_some() && menu.is_choosing() && !round.is_over() {
+        menu.open(Screen::Playing); // the host has begun the next one
     }
-    for press in std::mem::take(&mut input.presses) {
+    if menu.is_playing() && round.is_decided() {
+        after_round(menu, &mut round, &mut settings, &mut session, input, now);
+    }
+    referee(menu, &round, input, &mut online, now);
+    if menu.is_choosing()
+        && round.rules.is_some()
+        && let Some(choice) = online.host().and_then(|h| h.wanted_next())
+    {
+        settings.level = levels::level(choice as usize);
+        settings.save();
+        begin(menu, &mut round, &settings, input, &mut dice, &mut online);
+    }
+    if menu.screen == Screen::Players {
+        menu.roster.update(input, now, seconds);
+    }
+    if menu.is_choosing() && hold_on(menu, input, now, seconds) {
+        let choice = menu.selected;
+        settings.level = levels::level(choice);
+        settings.save();
+        menu.levels.hold = None;
+        if let Some(guest) = online.guest() {
+            guest.ask_for_next(choice as u8);
+            menu.levels.is_asked = true;
+        } else {
+            begin(menu, &mut round, &settings, input, &mut dice, &mut online);
+        }
+    }
+    for (hand, press) in std::mem::take(&mut input.presses) {
         if menu.is_playing() {
-            let Some(rules) = &round.rules else { continue };
-            // Between rounds the losers' menu buttons, Enter or a click start the next one.
-            let next = round.is_over()
-                && match press {
-                    Press::Enter | Press::Click => true,
-                    Press::Menu(Some(slot)) => {
-                        let player = match online.guest() {
-                            Some(guest) => {
-                                let person = input.sources[..slot].iter().flatten().count();
-                                guest.game().and_then(|g| g.yours(person))
-                            }
-                            None => round.slots.iter().position(|s| *s == slot),
-                        };
-                        player.is_some_and(|i| !rules.players[i].is_alive())
-                    }
-                    _ => false,
-                };
-            if next {
-                if let Some(guest) = online.guest() {
-                    guest.ask_for_next();
-                    continue;
-                }
-                round.end(&mut settings, &mut session, online.is_hosting());
-                begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online);
-            } else if matches!(press, Press::Menu(who) if who.is_none() || !round.is_over()) {
+            if round.rules.is_some() && press == Press::Menu {
                 menu.open(Screen::Pause);
+                input.control.forget();
+                input.control.give(hand, now);
             }
             continue;
         }
 
         // Presses made for a menu must not also drop a bomb when it closes.
         input.players = default();
+        if menu.screen == Screen::Players {
+            if menu.roster.press(input, &menu.party, hand, press, now) {
+                menu.back();
+                input.control.forget();
+                if std::mem::take(&mut menu.is_on_the_way) && (round.rules.is_some() || input.seated() > 1) {
+                    menu.open_levels(&settings);
+                }
+            }
+            continue;
+        }
+        if menu.is_choosing() && press != Press::Menu {
+            // Somebody else's turn, or it has been decided. And who only watches has no say.
+            let watches = menu.party.is_guest && hand.slot(&input.seats).and_then(|s| menu.party.own[s]).is_none();
+            if menu.levels.other.is_some() || menu.levels.is_asked || watches {
+                continue;
+            }
+        }
+        let is_choice = matches!(press, Press::Bomb | Press::Enter | Press::Click | Press::RightClick);
+        match input.control.ask(hand, &input.seats, now) {
+            Verdict::No => continue,
+            // Levels have to be held anyway.
+            Verdict::Careful if is_choice && !menu.is_choosing() => continue,
+            _ => {}
+        }
+        if press == Press::Join {
+            continue;
+        }
         let acts = menu.acts();
         let chosen = acts[menu.selected.min(acts.len() - 1)];
         match press {
@@ -661,12 +826,12 @@ pub fn control(
                 continue;
             }
             Press::Digit(d) if chosen == Act::Address => {
-                type_address(&mut menu, (b'0' + d) as char);
+                type_address(menu, (b'0' + d) as char);
                 continue;
             }
             Press::Mark(c) => {
                 if chosen == Act::Address {
-                    type_address(&mut menu, c);
+                    type_address(menu, c);
                 }
                 continue;
             }
@@ -680,50 +845,43 @@ pub fn control(
             _ => {}
         }
         // Any other press ends typing, and choosing the line does no more than that.
-        let typed = finish_typing(&mut menu, Some(&mut settings));
-        let choosing = matches!(press, Press::Bomb(_) | Press::Item(_) | Press::Enter | Press::Click | Press::RightClick);
-        if typed && choosing {
+        let typed = finish_typing(menu, Some(&mut settings));
+        if typed && is_choice {
             continue;
         }
 
-        let mut change = |up: bool| match chosen {
-            Act::Slot(i) => {
-                let control = next(&settings.controls, i, &input.connected, up);
-                assign(&mut settings.controls, i, control);
-                settings.save();
-            }
-            _ => adjust(&mut settings, chosen, up),
-        };
+        let mut change = |up: bool| adjust(&mut settings, chosen, up);
         match press {
+            Press::Bomb | Press::Enter | Press::Click | Press::Item if matches!(chosen, Act::Pick(_)) => {
+                menu.levels.hold = Some(Hold { on: menu.selected, is_item: press == Press::Item, seconds: 0.0 });
+            }
+            Press::Item => input.control.release(),
+            Press::Move(dir) if menu.is_choosing() => {
+                menu.levels.tapped = None;
+                menu.selected = levels::step(menu.selected, dir, acts.len() - CHOICES);
+            }
             Press::Move(Dir::Down) => menu.selected = (menu.selected + 1) % acts.len(),
             Press::Move(Dir::Up) => menu.selected = (menu.selected + acts.len() - 1) % acts.len(),
             Press::Move(dir) => change(dir == Dir::Right),
             Press::Wheel(up) => change(up),
-            Press::Digit(_) | Press::Erase | Press::Mark(_) => {}
-            Press::Menu(_) => {
-                if menu.screen != menu.home() {
-                    menu.back();
+            Press::Digit(_) | Press::Erase | Press::Mark(_) | Press::Join => {}
+            // Between rounds the menu is the one of the round.
+            Press::Menu if menu.is_choosing() && round.rules.is_some() => menu.open(Screen::Pause),
+            // The start button starts.
+            Press::Menu if menu.screen == menu.home() => {
+                if hand != Hand::Desk && !menu.party.is_guest {
+                    prepare(menu, &settings, input);
                 }
             }
-            // On the players' screen the bomb button says "me", and the item button "nobody".
-            Press::Bomb(source) if matches!(chosen, Act::Slot(_)) => {
-                let Act::Slot(i) = chosen else { continue };
-                assign(&mut settings.controls, i, Control::Fixed(source));
-                settings.save();
-            }
-            Press::Item(_) if matches!(chosen, Act::Slot(_)) => {
-                let Act::Slot(i) = chosen else { continue };
-                settings.controls[i] = Control::Nobody;
-                settings.save();
-            }
-            Press::Item(_) | Press::RightClick if chosen.is_option() => change(false),
-            Press::Bomb(_) | Press::Enter | Press::Click if chosen.is_option() => change(true),
+            Press::Menu => menu.back(),
+            Press::RightClick if chosen.is_option() => change(false),
+            Press::Bomb | Press::Enter | Press::Click if chosen.is_option() => change(true),
             Press::RightClick => {}
-            Press::Bomb(_) | Press::Enter | Press::Click | Press::Item(_) => match chosen {
-                Act::Play => begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online),
+            Press::Bomb | Press::Enter | Press::Click => match chosen {
+                Act::Play => prepare(menu, &settings, input),
                 Act::Host => {
                     if online.open(&mut menu.party, &mut session) {
-                        input.set_online(true, &settings);
+                        input.seat_somebody();
                         menu.open(Screen::Lobby);
                     }
                 }
@@ -736,33 +894,33 @@ pub fn control(
                         menu.party.trouble = Some("An address looks like 192.168.1.5".into());
                         continue;
                     };
-                    input.set_online(true, &settings);
-                    let people = input.sources.iter().flatten().count();
-                    if online.join(address, people, &mut menu.party, &mut session) {
+                    input.seat_somebody();
+                    if online.join(address, input.seated(), &mut menu.party, &mut session) {
                         menu.open(Screen::Lobby);
-                    } else {
-                        input.set_online(false, &settings);
                     }
                 }
                 Act::Leave => {
                     online.leave(&mut menu.party, &mut session);
                     menu.open(Screen::Main);
                 }
+                Act::Open(Screen::Players) => menu.open_players(input),
                 Act::Open(screen) => {
                     menu.party.trouble = None;
                     menu.open(screen);
                 }
+                Act::Back if menu.is_choosing() && round.rules.is_some() => menu.open(Screen::Pause),
                 Act::Back | Act::Resume => menu.back(),
                 Act::Exit => {
                     exit.write(AppExit::Success);
                 }
                 Act::EndGame if online.guest().is_some() => {
                     online.leave(&mut menu.party, &mut session);
-                    round.rules = None;
+                    round.leave();
                     menu.open(Screen::Main);
                 }
                 Act::EndGame => {
-                    round.end(&mut settings, &mut session, online.is_hosting());
+                    round.settle(&mut settings, &mut session, online.is_hosting());
+                    round.leave();
                     if let Some(host) = online.host() {
                         host.end();
                     }
@@ -860,7 +1018,7 @@ fn draw_table(
     hue: f32,
 ) -> Vec<Rect> {
     let row_height = font.height("");
-    let mut widths = [0f32; 2];
+    let mut widths = [0f32; 4];
     for (column, cell) in rows.iter().flat_map(|r| r.iter().enumerate()) {
         let width = match cell {
             Cell::Text(t) | Cell::Choice(t, _) => font.width(t),
@@ -873,14 +1031,22 @@ fn draw_table(
     }
     let below_height = below.map_or(0.0, |t| font.height(t));
     let mut top = (canvas.size.y + row_height * rows.len() as f32 + below_height) / 2.0;
-    let left = (canvas.size.x - widths[0] - widths[1]) / 2.0;
+    // Columns of numbers are all the same width, with some room between them.
+    if widths[2] > 0.0 {
+        widths[0] += 80.0;
+        let widest = widths[1..].iter().fold(0.0, |a: f32, b| a.max(*b)) + 60.0;
+        widths[1..].fill(widest);
+    }
+    let left = (canvas.size.x - widths.iter().sum::<f32>()) / 2.0;
     let mut lines = vec![];
+    // Something wide elsewhere in the column doesn't make the choices wider.
+    let longest = rows.iter().filter_map(|r| r.first()).map(|c| if let Cell::Choice(t, _) = c { font.width(t) } else { 0.0 }).fold(0.0, f32::max);
     let grey = [0.5, 0.5, 0.5, 1.0];
     let mut choice = 0;
     for row in rows {
         let middle = top - row_height / 2.0;
         for (column, cell) in row.iter().enumerate() {
-            let start = left + if column == 1 { widths[0] } else { 0.0 };
+            let start = left + widths[..column].iter().sum::<f32>();
             let centred = |t: &str| start + (widths[column] - font.width(t)) / 2.0;
             let cap_top = middle + font.cap / 2.0;
             match cell {
@@ -894,11 +1060,9 @@ fn draw_table(
                     // The value next to it belongs to it as well.
                     let has_value = matches!(row.get(column + 1), Some(Cell::Text(_)));
                     let end = if has_value { left + widths[0] + widths[1] } else { start + widths[column] };
-                    lines.push(Rect::new(start, top - row_height, end, top));
-                    if let Act::Slot(slot) = act {
-                        let size = Vec2::splat(80.0);
-                        draw_person(canvas, atlas, Look::posing(*slot), Vec2::new(start - 100.0, middle - 40.0), size);
-                    }
+                    let begin = if column == 0 && x > start { start + (widths[0] - longest) / 2.0 } else { start };
+                    let end = if has_value { end } else { end - (begin - start) };
+                    lines.push(Rect::new(begin, top - row_height, end, top));
                 }
                 Cell::People(seats) => {
                     for (slot, name) in seats.iter().enumerate() {
@@ -933,20 +1097,64 @@ pub fn draw(
     mut menu: ResMut<Menu>,
     round: Res<Round>,
     settings: Res<Settings>,
-    session: Res<Session>,
+    session: Res<Scores>,
     input: Res<Input>,
     lights: Res<Lights>,
     atlas: Res<Atlas>,
     font: Res<Font>,
     time: Res<Time>,
+    real: Res<Time<Real>>,
 ) {
     canvas.zoom_out = 1.0 + 0.005 * settings.overscan as f32;
     let delta = time.delta_secs().min(1.0 / 30.0);
     menu.hue = (menu.hue + delta / 2.0).fract();
     menu.logo_hue = (menu.logo_hue + delta).fract();
 
-    let rows = menu.rows(&settings, &session, &input);
     let Vec2 { x: width, y: height } = canvas.size;
+    let mark = marker(&menu, &input);
+    if menu.is_choosing() && !(menu.party.is_waiting && menu.party.is_guest) {
+        let menu = &mut *menu;
+        let has_round = round.rules.is_some();
+        if has_round {
+            canvas.fill(0.0, 0.0, width, height - BAR, [0.0, 0.0, 0.0, 0.72]);
+        } else {
+            canvas.backdrop();
+            draw_lights(&mut canvas, &lights);
+            canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.5]);
+        }
+        let rest: Vec<String> = menu.rows(&settings, &session, &input).into_iter().skip(CHOICES).flatten().filter_map(|c| if let Cell::Choice(t, _) = c { Some(t) } else { None }).collect();
+        let show = Show {
+            selected: menu.selected,
+            rest: &rest,
+            who: mark.clone(),
+            idle: rainbow(menu.hue),
+            result: has_round.then(|| round.winner()),
+            now: real.elapsed_secs(),
+            top: if has_round { BAR } else { 0.0 },
+        };
+        menu.lines = levels::draw(&mut menu.levels, &mut canvas, &atlas, &font, &settings, show);
+        if let (Some((slot, name)), Some(line)) = (mark, menu.lines.get(menu.selected)) {
+            // On the picture, or on the button below.
+            let at = if menu.selected < CHOICES { Vec2::new(line.min.x + 96.0, line.max.y - 60.0) } else { Vec2::new(line.center().x, line.min.y + 26.0) };
+            draw_hand(&mut canvas, &font, at, Points::Up, colour(slot), &name, 1.0);
+        }
+        return;
+    }
+    if menu.screen == Screen::Players {
+        if round.rules.is_none() {
+            canvas.backdrop();
+            draw_lights(&mut canvas, &lights);
+        }
+        canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.6]);
+        menu.roster.draw(&mut canvas, &atlas, &font, &input, &settings, &menu.party, real.elapsed_secs());
+        return;
+    }
+    let rows = menu.rows(&settings, &session, &input);
+    let point = |canvas: &mut Canvas, menu: &Menu| {
+        if let (Some((slot, name)), Some(line)) = (&mark, menu.lines.get(menu.selected)) {
+            draw_hand(canvas, &font, Vec2::new(line.min.x - 12.0, line.center().y), Points::Right, colour(*slot), name, 1.0);
+        }
+    };
     if let Some(rules) = &round.rules {
         if rules.level == Level::BoomBoom && !settings.scene {
             draw_lights(&mut canvas, &lights);
@@ -954,14 +1162,10 @@ pub fn draw(
         if menu.is_paused() {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.65]);
             menu.lines = draw_table(&mut canvas, &atlas, &font, &rows, None, menu.selected, menu.hue);
+            point(&mut canvas, &menu);
         } else if let Some(note) = menu.party.note(round.paused) {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.45]);
             draw_table(&mut canvas, &atlas, &font, &[vec![Cell::Text(note.into())]], None, usize::MAX, 0.0);
-        } else if round.is_over() {
-            canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.45]);
-            let message = ["Dead players may start the next round", "by pressing the menu button..."];
-            let rows = message.map(|t| vec![Cell::Text(t.into())]);
-            draw_table(&mut canvas, &atlas, &font, &rows, None, usize::MAX, 0.0);
         } else if menu.party.is_watching {
             let text = "You play from the next round on.";
             font.draw(&mut canvas, text, (width - font.width(text)) / 2.0, font.height(""), WHITE);
@@ -981,6 +1185,17 @@ pub fn draw(
         canvas.whole(Picture::Logo, at.x, at.y, w, h, rainbow(menu.logo_hue));
     }
     draw_lights(&mut canvas, &lights);
+    point(&mut canvas, &menu);
+}
+
+/// Who has the menus: their slot if they have one, and what to call them.
+fn marker(menu: &Menu, input: &Input) -> Option<(Option<usize>, String)> {
+    let named = |slot: usize| (Some(slot), format!("Player {}", slot + 1));
+    if let Some(other) = menu.levels.other.filter(|_| menu.is_choosing()) {
+        return Some(if (other.slot as usize) < MAX_PLAYERS { named(other.slot as usize) } else { (None, "The host".into()) });
+    }
+    let holder = input.control.holder()?;
+    Some(chooser(menu, input).map_or_else(|| (None, holder.owner(&input.seats).name()), named))
 }
 
 #[cfg(test)]
@@ -989,7 +1204,7 @@ mod tests {
 
     #[test]
     fn every_screen_has_something_to_choose() {
-        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause, Screen::Network, Screen::Lobby] {
+        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause, Screen::Network, Screen::Lobby, Screen::Levels] {
             for page in 0..GUIDE.len() {
                 assert!(!Menu { screen, page, ..default() }.acts().is_empty(), "{screen:?}");
             }
@@ -1012,7 +1227,7 @@ mod tests {
 
     // --- Playing through the menus ---
 
-    use crate::{input, round};
+    use crate::{input, players::{Keys, Source}, round};
     use KeyCode::*;
     use bevy::input::{InputPlugin, gamepad::*};
 
@@ -1023,7 +1238,7 @@ mod tests {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, InputPlugin))
                 .init_resource::<Settings>()
-                .init_resource::<Session>()
+                .init_resource::<Scores>()
                 .init_resource::<Input>()
                 .init_resource::<Round>()
                 .init_resource::<Menu>()
@@ -1040,6 +1255,48 @@ mod tests {
             self.0.world_mut().run_system_cached(input::read).unwrap();
             self.0.world_mut().run_system_cached(control).unwrap();
             self.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(key);
+        }
+        /// Holds a key for a while, in frames of a twentieth of a second.
+        fn hold(&mut self, key: KeyCode, frames: usize) {
+            let world = self.0.world_mut();
+            world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+            for _ in 0..frames {
+                self.wait(0.05);
+                self.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+            }
+            self.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(key);
+            self.wait(0.0);
+        }
+        /// Lets time pass for the menus.
+        fn wait(&mut self, seconds: f32) {
+            let world = self.0.world_mut();
+            world.resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs_f32(seconds));
+            world.run_system_cached(input::read).unwrap();
+            world.run_system_cached(control).unwrap();
+        }
+        /// Two at one keyboard start a round.
+        fn begin(&mut self) {
+            self.press(KeyQ);
+            self.press(Numpad7);
+            self.open(Screen::Levels);
+            self.hold(KeyQ, 20);
+            assert_eq!((self.screen(), self.players()), (Screen::Playing, 2));
+        }
+        /// Plays on until the result is final.
+        fn finish_round(&mut self) {
+            let world = self.0.world_mut();
+            for _ in 0..25 {
+                world.resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_millis(100));
+                world.run_system_cached(input::read).unwrap();
+                world.run_system_cached(round::play).unwrap();
+            }
+            world.run_system_cached(control).unwrap();
+        }
+        fn input(&self) -> &Input {
+            self.0.world().resource()
+        }
+        fn scores(&self) -> &Scores {
+            self.0.world().resource()
         }
         fn plug_in(&mut self) -> Entity {
             let gamepad = self.0.world_mut().spawn_empty().id();
@@ -1131,10 +1388,11 @@ mod tests {
     #[test]
     fn options_change_both_ways() {
         let mut p = Player::new();
-        p.open(Screen::Options);
-        for (key, level) in [(ArrowRight, Some(0)), (ArrowLeft, None), (ArrowLeft, Some(6)), (KeyE, Some(5)), (KeyQ, Some(6))] {
+        p.open(Screen::Graphics);
+        p.0.world_mut().resource_mut::<Menu>().selected = 3;
+        for (key, display) in [(ArrowRight, Display::Fullscreen), (ArrowRight, Display::Window), (ArrowLeft, Display::Fullscreen), (Enter, Display::Window)] {
             p.press(key);
-            assert_eq!(p.settings().level, level);
+            assert_eq!(p.settings().display, display);
         }
     }
 
@@ -1183,48 +1441,108 @@ mod tests {
     #[test]
     fn the_mouse_chooses_changes_and_starts() {
         let mut p = Player::new();
-        p.mouse(2, MouseButton::Left);
-        assert_eq!(p.screen(), Screen::Players);
         p.mouse(3, MouseButton::Left);
-        assert_eq!(p.settings().controls[3], Control::Nobody);
-        p.mouse(3, MouseButton::Right);
-        assert_eq!(p.settings().controls[3], Control::Auto);
-        p.mouse(MAX_PLAYERS, MouseButton::Left);
-        assert_eq!(p.screen(), Screen::Main);
+        assert_eq!(p.screen(), Screen::Options);
+        p.mouse(0, MouseButton::Left);
+        assert!(p.settings().veteran);
+        p.mouse(0, MouseButton::Right);
+        assert!(!p.settings().veteran);
+        p.press(Escape);
         p.mouse(0, MouseButton::Right);
         assert_eq!(p.screen(), Screen::Main);
         p.mouse(0, MouseButton::Left);
-        assert_eq!(p.screen(), Screen::Playing);
+        assert_eq!(p.screen(), Screen::Players, "nobody is there yet");
     }
 
     #[test]
-    fn rounds_are_won_counted_and_restarted() {
+    fn rounds_are_won_counted_and_followed_by_the_next() {
         let mut p = Player::new();
-        p.press(Enter);
-        assert_eq!((p.screen(), p.players()), (Screen::Playing, 2));
+        p.begin();
         p.press(Escape);
         assert_eq!(p.screen(), Screen::Pause);
         p.press(Escape);
         assert_eq!(p.screen(), Screen::Playing);
-        // Only the loser's menu button starts the next round.
         p.kill(1);
-        p.press(KeyR);
-        assert_eq!(p.0.world().resource::<Session>().wins[..2], [0, 0]);
-        p.press(NumpadAdd);
-        assert_eq!(p.0.world().resource::<Session>().wins[..2], [1, 0]);
-        assert!(!p.0.world().resource::<Round>().rules.as_ref().unwrap().is_over());
+        p.press(Numpad7);
+        assert_eq!((p.screen(), p.scores().wins[0]), (Screen::Playing, 0), "too early to tell");
+        p.finish_round();
+        assert_eq!((p.screen(), p.scores().wins[0], p.scores().losses[1], p.settings().scores.wins[0]), (Screen::Levels, 1, 1, 1));
+        assert_eq!(p.menu().selected, 0, "random, as before");
+        // The winner chooses, and the loser cannot.
+        assert_eq!(p.input().control.holder(), Some(Hand::Source(Source::Keys(Keys::Wasd))));
+        p.press(Numpad6);
+        assert_eq!(p.menu().selected, 0);
+        p.press(KeyD);
+        p.press(KeyD);
+        assert_eq!(p.menu().selected, 2);
+        // Letting go too early only shows how to do it.
+        p.hold(KeyQ, 8);
+        assert_eq!((p.screen(), p.menu().levels.tapped.is_some(), p.menu().levels.progress()), (Screen::Levels, true, 0.0));
+        p.hold(KeyE, 20);
+        assert_eq!((p.screen(), p.settings().level), (Screen::Playing, Some(1)));
+        assert_eq!(p.0.world().resource::<Round>().rules.as_ref().unwrap().level, Level::Desert);
         // An unfinished round does not count.
         p.press(Escape);
         p.press(ArrowUp);
         p.press(Enter);
         assert_eq!((p.screen(), p.players()), (Screen::Main, 0));
-        assert_eq!(p.settings().wins[..2], [1, 0]);
+        assert_eq!((p.scores().wins[0], p.scores().losses[1]), (1, 1));
+        // The choice is remembered.
+        p.press(ArrowUp);
+        p.press(ArrowDown);
+        p.press(Enter);
+        assert_eq!((p.screen(), p.menu().selected), (Screen::Levels, 2));
+    }
+
+    #[test]
+    fn who_does_nothing_loses_the_menu() {
+        let mut p = Player::new();
+        p.begin();
+        p.kill(1);
+        p.finish_round();
+        let holder = |p: &Player| p.input().control.holder();
+        let (wasd, numpad) = (Some(Hand::Source(Source::Keys(Keys::Wasd))), Some(Hand::Source(Source::Keys(Keys::Numpad))));
+        p.wait(3.0);
+        p.press(Numpad6);
+        assert_eq!((holder(&p), p.menu().selected), (wasd, 0));
+        p.wait(1.5);
+        assert_eq!(holder(&p), None);
+        p.press(Numpad6);
+        assert_eq!((holder(&p), p.menu().selected), (numpad, 1));
+        // A tap of the item button gives it back at once.
+        p.hold(Numpad9, 2);
+        assert_eq!((holder(&p), p.screen()), (None, Screen::Levels));
+        p.press(KeyA);
+        assert_eq!((holder(&p), p.menu().selected), (wasd, 0));
+        // Pausing, going on and coming back does not start over.
+        p.press(KeyR);
+        assert_eq!(p.screen(), Screen::Pause);
+        p.press(KeyR);
+        p.wait(0.0);
+        assert_eq!((p.screen(), p.scores().wins[0]), (Screen::Levels, 1));
+    }
+
+    #[test]
+    fn taking_over_does_not_choose_anything() {
+        let mut p = Player::new();
+        let pad = p.plug_in();
+        p.push(pad, GamepadButton::South);
+        assert_eq!((p.screen(), p.input().seats[0]), (Screen::Main, Some(Source::Pad(0))));
+        p.press(ArrowUp);
+        assert_eq!(p.menu().selected, 0, "the gamepad has the menus");
+        p.push(pad, GamepadButton::DPadUp);
+        assert_eq!(p.menu().chosen(), Some(Act::Exit));
+        p.push(pad, GamepadButton::West);
+        p.press(Enter);
+        assert!(p.0.world().resource::<Messages<AppExit>>().is_empty(), "that only took over");
+        p.press(Enter);
+        assert!(!p.0.world().resource::<Messages<AppExit>>().is_empty());
     }
 
     #[test]
     fn movement_can_be_changed_during_a_round() {
         let mut p = Player::new();
-        p.press(Enter);
+        p.begin();
         p.press(Escape);
         p.press(ArrowDown);
         p.press(Enter);
@@ -1240,23 +1558,21 @@ mod tests {
     #[test]
     fn wins_go_to_the_slot_that_played() {
         let mut p = Player::new();
-        p.open(Screen::Players);
-        // Slot 3 for WASD and slot 6 for IJKL. The others are left out.
-        for (slot, key) in [(2, KeyQ), (5, KeyU)] {
-            p.0.world_mut().resource_mut::<Menu>().selected = slot;
-            p.press(key);
+        {
+            let mut input = p.0.world_mut().resource_mut::<Input>();
+            input.keys = vec![Keys::Wasd, Keys::Ijkl];
+            (input.seats[2], input.seats[5]) = (Some(Source::Keys(Keys::Wasd)), Some(Source::Keys(Keys::Ijkl)));
         }
-        p.press(Escape);
-        p.press(ArrowUp);
-        p.press(ArrowUp);
-        p.press(Enter);
+        p.open(Screen::Levels);
+        p.hold(KeyU, 20);
         assert_eq!((p.players(), &p.0.world().resource::<Round>().slots), (2, &vec![2, 5]));
         p.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyU);
         p.0.world_mut().run_system_cached(input::read).unwrap();
-        assert!(p.0.world().resource::<Input>().players[5].bomb);
+        assert!(p.input().players[5].bomb);
+        p.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(KeyU);
         p.kill(0);
-        p.press(KeyR);
-        assert_eq!(p.settings().wins, [0, 0, 0, 0, 0, 1, 0, 0]);
+        p.finish_round();
+        assert_eq!((p.settings().scores.wins, p.settings().scores.losses), ([0, 0, 0, 0, 0, 1, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]));
     }
 
     /// Three computers, really connected, but all inside this one. In one test, because they share the ports.
@@ -1285,6 +1601,7 @@ mod tests {
         all[0].press(ArrowDown);
         all[0].press(Enter);
         assert_eq!(all[0].screen(), Screen::Network);
+        assert_eq!(all[0].input().seated(), 0);
         all[0].press(Enter);
         assert_eq!(all[0].screen(), Screen::Lobby);
         all[0].press(Escape);
@@ -1321,6 +1638,8 @@ mod tests {
 
         // Everybody plays, and a guest's menu does not stop the round.
         all[0].press(Enter);
+        assert_eq!(all[0].screen(), Screen::Levels);
+        all[0].hold(Enter, 20);
         wait(&mut all, "round", |a| a.iter().all(|p| p.screen() == Screen::Playing && p.players() == 3));
         assert!(all.iter().all(|p| checksum(p) == checksum(&all[0])));
         all[1].press(Escape);
@@ -1335,19 +1654,33 @@ mod tests {
         all[0].press(Escape);
         wait(&mut all, "resumed round", |a| a[1..].iter().all(|p| !p.0.world().resource::<Round>().paused));
 
-        // Two stay with their bombs. The host is told that one of them wants the next round.
+        // Two stay with their bombs. The third wins, and chooses the next level while the others watch.
         all[0].act(KeyQ);
         all[1].act(KeyQ);
-        wait(&mut all, "winner", |a| a.iter().all(|p| p.0.world().resource::<Round>().is_over()));
+        wait(&mut all, "winner", |a| a.iter().all(|p| p.screen() == Screen::Levels));
         let number = |p: &Player| p.0.world().resource::<Round>().number;
         let rounds = number(&all[0]);
-        all[2].press(KeyR);
-        assert_eq!(all[2].screen(), Screen::Playing, "the winner's button does nothing");
-        all[1].press(KeyR);
-        wait(&mut all, "next round", |a| number(&a[0]) == rounds + 1 && a.iter().all(|p| !p.0.world().resource::<Round>().is_over()));
-        let wins = |p: &Player| p.0.world().resource::<Session>().wins;
+        let shown = |p: &Player| marker(p.menu(), p.input()).map(|m| m.0);
+        wait(&mut all, "chooser", |a| a.iter().all(|p| shown(p) == Some(Some(2))));
+        all[0].press(KeyD);
+        all[1].press(KeyD);
+        all[2].press(KeyS);
+        wait(&mut all, "choice", |a| a.iter().all(|p| p.menu().selected == 4));
+        // Others may once the winner lets go.
+        all[2].hold(KeyE, 1);
+        all[2].press(KeyE);
+        all[2].wait(0.0);
+        wait(&mut all, "free menu", |a| a.iter().all(|p| shown(p).is_none()));
+        all[1].press(KeyD);
+        wait(&mut all, "other chooser", |a| a.iter().all(|p| shown(p) == Some(Some(1)) && p.menu().selected == 5));
+        all[2].press(KeyA);
+        assert_eq!(all[2].menu().selected, 5);
+        all[1].hold(KeyQ, 20);
+        wait(&mut all, "next round", |a| number(&a[0]) == rounds + 1 && a.iter().all(|p| p.screen() == Screen::Playing && !p.0.world().resource::<Round>().is_over()));
+        assert!(all.iter().all(|p| checksum(p) == Some(Level::Retro)));
+        let wins = |p: &Player| p.scores().wins;
         wait(&mut all, "wins", |a| a.iter().all(|p| wins(p) == [0, 0, 1, 0, 0, 0, 0, 0]));
-        assert_eq!(all[0].settings().wins, [0; 8], "only counts for now");
+        assert_eq!(all[0].settings().scores, Scores::default(), "only counts for now");
 
         // One leaves, and has to watch when they come back.
         let end_round = |p: &mut Player| {
@@ -1380,7 +1713,7 @@ mod tests {
         // The host goes.
         all[0].press(ArrowUp);
         all[0].press(Enter);
-        assert_eq!((all[0].screen(), all[0].0.world().resource::<Session>().wins), (Screen::Main, [0; 8]));
+        assert_eq!((all[0].screen(), all[0].0.world().resource::<Scores>().wins), (Screen::Main, [0; 8]));
         wait(&mut all, "goodbye", |a| a[1..].iter().all(|p| p.screen() == Screen::Network));
         assert!(all[1..].iter().all(|p| p.menu().party.trouble.as_deref() == Some("The host has left.")));
     }
@@ -1388,9 +1721,14 @@ mod tests {
     #[test]
     fn nobody_plays_alone() {
         let mut p = Player::new();
-        p.0.world_mut().resource_mut::<Settings>().controls[1..].fill(Control::Nobody);
+        p.press(KeyQ);
         p.press(Enter);
         assert_eq!((p.screen(), p.players()), (Screen::Players, 0));
+        // Everybody has their own pointer, so they do not get in each other's way.
+        p.press(Numpad7);
+        assert_eq!(p.input().seated(), 2);
+        p.press(Enter);
+        assert_eq!(p.screen(), Screen::Levels, "that is where they were going");
     }
 
     #[test]
@@ -1398,29 +1736,40 @@ mod tests {
         let mut p = Player::new();
         let _keyboard_in_disguise = p.plug_in();
         let pads: [Entity; 8] = std::array::from_fn(|_| p.plug_in());
-        assert_eq!(p.0.world().resource::<Input>().connected, [false; 8]);
+        assert_eq!((p.input().connected, p.input().seated()), ([false; 8], 0));
         for pad in pads {
             p.push(pad, GamepadButton::South);
         }
-        assert_eq!((p.screen(), p.0.world().resource::<Input>().connected), (Screen::Main, [true; 8]));
-        p.push(pads[0], GamepadButton::South);
+        assert_eq!((p.screen(), p.input().connected, p.input().seated()), (Screen::Main, [true; 8], 8));
+        // The start button starts, for whoever has the menus.
+        p.push(pads[1], GamepadButton::Start);
+        assert_eq!(p.screen(), Screen::Main);
+        p.push(pads[0], GamepadButton::Start);
+        assert_eq!(p.screen(), Screen::Levels);
+        p.send(RawGamepadButtonChangedEvent { gamepad: pads[0], button: GamepadButton::South, value: 1.0 }.into());
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            p.0.update();
+        }
         assert_eq!((p.screen(), p.players()), (Screen::Playing, 8));
         p.push(pads[7], GamepadButton::Start);
         assert_eq!(p.screen(), Screen::Pause);
     }
 
     #[test]
-    fn a_gamepad_can_take_any_slot() {
+    fn gamepads_come_back_to_their_slot() {
         let mut p = Player::new();
         let pads = [p.plug_in(), p.plug_in()];
-        p.open(Screen::Players);
-        // The first press joins and takes the selected slot at once.
-        for (slot, pad) in [(4, pads[0]), (0, pads[1])] {
-            p.0.world_mut().resource_mut::<Menu>().selected = slot;
+        for pad in pads {
             p.push(pad, GamepadButton::South);
-            assert_eq!(p.0.world().resource::<Settings>().controls[slot], Control::Fixed(Source::Pad(4 - slot.max(3))));
         }
-        p.push(pads[1], GamepadButton::West);
-        assert_eq!(p.settings().controls[0], Control::Nobody);
+        p.0.world_mut().resource_mut::<Input>().seats.swap(0, 6);
+        p.send(GamepadConnectionEvent { gamepad: pads[0], connection: GamepadConnection::Disconnected }.into());
+        p.0.update();
+        assert_eq!((p.input().seated(), p.input().control.holder()), (1, None));
+        let connection = GamepadConnection::Connected { name: "test".into(), vendor_id: None, product_id: None };
+        p.send(GamepadConnectionEvent { gamepad: pads[0], connection }.into());
+        p.0.update();
+        assert_eq!(p.input().seats[6], Some(Source::Pad(0)));
     }
 }

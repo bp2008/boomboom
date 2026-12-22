@@ -1,0 +1,35 @@
+[package]
+name = "boomboom"
+description = "BoomBoom, a Bomberman-like party game"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# `--capture`: draws fixed scenes to files, to compare with the original. See tools/java-oracle.
+capture = []
+
+[dependencies]
+boomboom-rules = { path = "../rules" }
+
+[dependencies.bevy]
+# The same development commit as prototype-3d. HDR display output, wanted for the 3D mode, came after 0.20.
+git = "https://github.com/bevyengine/bevy"
+rev = "10bb7712cb5ccf16070f49fc0795b0def5e97d86"
+default-features = false
+features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_state",
+    "bevy_winit",
+    "bevy_gilrs",
+    "x11",
+    "wayland",
+    "2d_bevy_render",
+    "bevy_audio",
+    "vorbis",
+    "mp3",
+    "wav",
+]

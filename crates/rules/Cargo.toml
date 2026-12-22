@@ -1,0 +1,7 @@
+[package]
+name = "boomboom-rules"
+description = "BoomBoom's game rules, with no graphics, sound, clock or dependencies"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

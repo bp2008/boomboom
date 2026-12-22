@@ -1,0 +1,22 @@
+# Tests the rules and builds the game for Windows.
+name: Build
+on:
+  push:
+    branches: [bevy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked -p boomboom-rules
+      - run: ./tools/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoomBoom-windows
+          path: target/windows/BoomBoom-windows.zip
+          if-no-files-found: error

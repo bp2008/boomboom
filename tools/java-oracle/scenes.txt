@@ -1,0 +1,17 @@
+forest round 0 3000
+desert round 8 30000
+wasteland round 9 12000
+temple round 10 20000
+retro round 4 6000
+snow round 12 24000
+boomboom round 13 16000
+yourboard round 20 5000
+items1 round 7 24500
+items2 round 11 41000
+crowded round 21 15000
+main menu MainMenu 0 0
+options menu Options 1 0
+guide1 menu ItemGuide 1 0
+guide3 menu ItemGuide 4 2
+credits menu Credits 0 0
+scores menu Scores 0 0

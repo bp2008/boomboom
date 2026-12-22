@@ -496,6 +496,12 @@ impl Client {
         (self.since, self.last_heard, self.last_sent) = (now, now, f64::MIN);
     }
 
+    /// Begins again with the same wish, as if no time had passed.
+    pub fn restart(&mut self, now: f64) {
+        self.cookie = None;
+        self.wish(self.wish, now);
+    }
+
     pub fn host(&mut self, name: Name, now: f64) {
         self.wish(Wish::Host { key: secret(), name }, now);
     }

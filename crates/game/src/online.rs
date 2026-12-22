@@ -3,13 +3,18 @@
 
 use crate::{
     input::Input,
+    line::{Line, show_number},
     players::Sources,
     menu::{Menu, Screen},
     round::Round,
-    settings::Scores,
+    settings::{Scores, Settings},
 };
 use bevy::prelude::*;
-use boomboom_net::{Device, Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found, secret};
+use boomboom_net::{
+    Device, Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found,
+    relay::{Listed, Status, is_behind, random_name, show_name, the_host},
+    secret,
+};
 use boomboom_rules::MAX_PLAYERS;
 use std::{
     io::ErrorKind,
@@ -23,15 +28,47 @@ const FORGET_AFTER: f64 = 3.5;
 const MOST_MESSAGES: usize = 2000;
 
 /// Tests stay inside this computer. Otherwise they would wake up the firewall.
-const STAYS_HERE: bool = cfg!(any(test, feature = "capture"));
+pub const STAYS_HERE: bool = cfg!(any(test, feature = "capture"));
 const OWN_ADDRESS: Ipv4Addr = if STAYS_HERE { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
 
 #[derive(Default)]
 enum Role {
     #[default]
     Alone,
-    Host(Wire, Box<Host>),
-    Guest(Wire, Box<Guest>),
+    /// Perhaps also with guests from the internet.
+    Host(Wire, Box<Host>, Option<Box<Line>>),
+    Guest(Way, Box<Guest>),
+}
+
+/// How a guest reaches the host.
+enum Way {
+    Direct(Wire),
+    Relay(Box<Line>),
+}
+
+impl Way {
+    fn receive(&mut self, now: f64) -> Vec<(SocketAddr, Vec<u8>)> {
+        match self {
+            Way::Direct(wire) => wire.receive(),
+            Way::Relay(line) => line.receive(now),
+        }
+    }
+    fn send(&mut self, to: SocketAddr, bytes: &[u8]) {
+        match self {
+            Way::Direct(wire) => wire.send(to, bytes),
+            Way::Relay(line) => line.send(to, bytes),
+        }
+    }
+}
+
+fn send_as_host(wire: &mut Wire, line: &mut Option<Box<Line>>, host: &mut Host) {
+    for (to, bytes) in host.take_messages() {
+        match line {
+            Some(line) if is_behind(to) => line.send(to, &bytes),
+            _ if is_behind(to) => {}
+            _ => wire.send(to, &bytes),
+        }
+    }
 }
 
 /// Looks for games on this network.
@@ -52,6 +89,8 @@ pub struct Game {
 pub struct Online {
     role: Role,
     seeker: Option<Seeker>,
+    /// To the server whose games are on the screen.
+    line: Option<Box<Line>>,
     /// What was won before this computer joined others, for afterwards.
     kept: Scores,
     now: f64,
@@ -76,6 +115,14 @@ pub struct Party {
     /// The host has not been heard of for a while.
     pub is_waiting: bool,
     pub games: Vec<Game>,
+    /// Games on the server, in an order that does not change while somebody chooses.
+    pub listed: Vec<Listed>,
+    /// What the server says about that.
+    pub server_note: String,
+    /// The game goes through a server, or is there as well.
+    pub is_relayed: bool,
+    /// The number of the game that we host there.
+    pub number: Option<String>,
     /// What went wrong last.
     pub trouble: Option<String>,
 }
@@ -133,14 +180,14 @@ fn own_ip() -> Option<IpAddr> {
     socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
 }
 
-struct Wire {
+pub struct Wire {
     socket: UdpSocket,
     #[cfg(feature = "capture")]
     slow: crate::capture::Slow,
 }
 
 impl Wire {
-    fn open(port: u16) -> std::io::Result<Self> {
+    pub fn open(port: u16) -> std::io::Result<Self> {
         let socket = UdpSocket::bind((OWN_ADDRESS, port))?;
         socket.set_nonblocking(true)?;
         Ok(Wire {
@@ -150,7 +197,7 @@ impl Wire {
         })
     }
 
-    fn receive(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
+    pub fn receive(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
         #[cfg(feature = "capture")]
         self.send_late_ones();
         let mut messages = vec![];
@@ -166,7 +213,7 @@ impl Wire {
         messages
     }
 
-    fn send(&mut self, to: SocketAddr, bytes: &[u8]) {
+    pub fn send(&mut self, to: SocketAddr, bytes: &[u8]) {
         #[cfg(feature = "capture")]
         {
             self.slow.pass(to, bytes);
@@ -192,7 +239,7 @@ impl Online {
         matches!(self.role, Role::Host(..))
     }
     pub fn host(&mut self) -> Option<&mut Host> {
-        if let Role::Host(_, host) = &mut self.role { Some(host) } else { None }
+        if let Role::Host(_, host, _) = &mut self.role { Some(host) } else { None }
     }
     pub fn guest(&mut self) -> Option<&mut Guest> {
         if let Role::Guest(_, guest) = &mut self.role { Some(guest) } else { None }
@@ -208,7 +255,7 @@ impl Online {
         let port = wire.socket.local_addr().map_or(PORT, |a| a.port());
         let address = own_ip().map_or("unknown address".into(), |ip| show_address((ip, port).into()));
         info!("Hosting on port {port}");
-        self.role = Role::Host(wire, default());
+        self.role = Role::Host(wire, default(), None);
         self.settle_in(session);
         *party = Party { is_host: true, is_in: true, address, ..default() };
         true
@@ -219,28 +266,71 @@ impl Online {
             party.trouble = Some("The network cannot be used.".into());
             return false;
         };
-        self.role = Role::Guest(wire, Box::new(Guest::new(address, people, self.now)));
+        self.role = Role::Guest(Way::Direct(wire), Box::new(Guest::new(address, people, self.now)));
         self.settle_in(session);
         *party = Party { is_guest: true, address: show_address(address), ..default() };
         true
     }
 
+    /// The same as [`Online::open`], but also for people elsewhere.
+    pub fn open_online(&mut self, party: &mut Party, session: &mut Scores) -> bool {
+        let Some(mut line) = self.line.take() else { return false };
+        if !self.open(party, session) {
+            return false;
+        }
+        let name = random_name();
+        line.client.host(name, self.now);
+        (party.address, party.is_relayed) = (show_name(name), true);
+        if let Role::Host(_, _, place) = &mut self.role {
+            *place = Some(line);
+        }
+        true
+    }
+
+    /// Joins a game on the server by its number.
+    pub fn join_online(&mut self, id: u32, people: usize, party: &mut Party, session: &mut Scores) -> bool {
+        let Some(mut line) = self.line.take() else { return false };
+        line.client.join(id, self.now);
+        let name = party.listed.iter().find(|g| g.id == id).map_or_else(|| show_number(id), |g| show_name(g.name));
+        self.role = Role::Guest(Way::Relay(line), Box::new(Guest::new(the_host(), people, self.now)));
+        self.settle_in(session);
+        *party = Party { is_guest: true, is_relayed: true, address: name, ..default() };
+        true
+    }
+
+    /// Throws out whoever has this slot, with everybody at the same computer.
+    pub fn remove(&mut self, slot: usize) {
+        if let Role::Host(wire, host, line) = &mut self.role
+            && !matches!(host.seats()[slot].owner, NOBODY | THE_HOST)
+            && let Some(address) = host.remove(host.seats()[slot].owner)
+        {
+            send_as_host(wire, line, host);
+            if let Some(line) = line.as_mut().filter(|_| is_behind(address)) {
+                line.client.remove(address);
+            }
+        }
+    }
+
     fn settle_in(&mut self, session: &mut Scores) {
         self.kept = std::mem::take(session);
-        self.seeker = None;
+        (self.seeker, self.line) = (None, None);
     }
 
     /// Says goodbye.
     pub fn leave(&mut self, party: &mut Party, session: &mut Scores) {
         match &mut self.role {
             Role::Alone => return,
-            Role::Host(wire, host) => {
+            Role::Host(wire, host, line) => {
                 host.leave();
-                host.take_messages().iter().for_each(|(to, bytes)| wire.send(*to, bytes));
+                send_as_host(wire, line, host);
+                line.iter_mut().for_each(|l| l.leave());
             }
-            Role::Guest(wire, guest) => {
+            Role::Guest(way, guest) => {
                 guest.leave();
-                guest.take_messages().iter().for_each(|bytes| wire.send(guest.host(), bytes));
+                guest.take_messages().iter().for_each(|bytes| way.send(guest.host(), bytes));
+                if let Way::Relay(line) = way {
+                    line.leave();
+                }
             }
         }
         self.role = Role::Alone;
@@ -276,13 +366,44 @@ impl Online {
     }
 }
 
+impl Online {
+    /// Keeps the list of games on the server up to date.
+    fn look_online(&mut self, server: &str, party: &mut Party) {
+        let now = self.now;
+        if self.line.as_ref().is_some_and(|l| l.server != server) {
+            (self.line, party.listed) = (None, vec![]);
+        }
+        if server.is_empty() {
+            party.server_note = "Games over the internet need a server.  Choose \"Server\",\ntype the address of one that you know, and press Enter.".into();
+            return;
+        }
+        if self.line.is_none() {
+            self.line = Line::open(server, now).map(Box::new);
+        }
+        let Some(line) = &mut self.line else {
+            party.server_note = "The network cannot be used.".into();
+            return;
+        };
+        line.receive(now);
+        line.tell(now);
+        party.server_note = line.describe();
+        let games = line.client.list().filter(|_| line.trouble().is_none()).map_or(&[][..], |l| &l.games);
+        // Those that were there before stay where they are.
+        party.listed.retain_mut(|old| games.iter().find(|g| g.id == old.id).inspect(|g| *old = **g).is_some());
+        let new: Vec<Listed> = games.iter().filter(|g| party.listed.iter().all(|old| old.id != g.id)).copied().collect();
+        party.listed.extend(new);
+    }
+}
+
 /// Takes in what others sent, and moves the menu along with it.
+#[allow(clippy::too_many_arguments)]
 pub fn listen(
     mut online: ResMut<Online>,
     mut menu: ResMut<Menu>,
     mut round: ResMut<Round>,
     mut session: ResMut<Scores>,
     mut input: ResMut<Input>,
+    settings: Res<Settings>,
     time: Res<Time<Real>>,
 ) {
     let online = &mut *online;
@@ -293,13 +414,25 @@ pub fn listen(
     } else if online.seeker.take().is_some() {
         menu.party.games.clear();
     }
+    if menu.screen == Screen::Online {
+        menu.keep_place(|party| online.look_online(settings.relay(), party));
+    } else if online.line.take().is_some() {
+        menu.party.listed.clear();
+    }
     let people = input.seats.map(|s| s.is_some());
     input.guests = default();
     match &mut online.role {
         Role::Alone => {}
-        Role::Host(wire, host) => {
+        Role::Host(wire, host, line) => {
             for (from, bytes) in wire.receive() {
                 host.receive(from, &bytes, now);
+            }
+            if let Some(line) = line {
+                for (from, bytes) in line.receive(now) {
+                    host.receive(from, &bytes, now);
+                }
+                menu.party.number = line.client.id().map(show_number);
+                menu.party.server_note = line.trouble().map(|t| t.0.into()).unwrap_or_default();
             }
             if round.rules.is_none() {
                 host.set_devices(devices(&input.seats));
@@ -308,15 +441,20 @@ pub fn listen(
             menu.party.seats = labels(host.seats(), THE_HOST);
             input.guests = host.seats().each_ref().map(|s| s.owner != NOBODY && s.owner != THE_HOST);
         }
-        Role::Guest(wire, guest) => {
-            for (from, bytes) in wire.receive() {
+        Role::Guest(way, guest) => {
+            for (from, bytes) in way.receive(now) {
                 guest.receive(from, &bytes, now);
             }
-            if let Some(reason) = guest.is_over() {
+            // The server knows better what is wrong than somebody who only hears nothing.
+            let (screen, trouble) = match way {
+                Way::Relay(line) => (Screen::Online, line.trouble().filter(|t| !t.1 || guest.is_over().is_some()).map(|t| t.0)),
+                Way::Direct(_) => (Screen::Network, None),
+            };
+            if let Some(trouble) = trouble.or(guest.is_over().map(explain)) {
                 online.leave(&mut menu.party, &mut session);
                 round.leave();
-                menu.open(Screen::Network);
-                menu.party.trouble = Some(explain(reason).into());
+                menu.open(screen);
+                menu.party.trouble = Some(trouble.into());
                 return;
             }
             guest.set_people(people.iter().filter(|p| **p).count());
@@ -359,17 +497,31 @@ fn labels(seats: &[boomboom_net::Seat; MAX_PLAYERS], you: u8) -> [Option<String>
 }
 
 /// Sends everybody the news, after the round has moved on.
-pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Scores>) {
+pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Scores>, settings: Res<Settings>) {
     let now = online.now;
     match &mut online.role {
         Role::Alone => {}
-        Role::Host(wire, host) => {
+        Role::Host(wire, host, line) => {
             host.tell(now, round.paused, &session.wins, session.ties);
-            host.take_messages().iter().for_each(|(to, bytes)| wire.send(*to, bytes));
+            send_as_host(wire, line, host);
+            if let Some(line) = line {
+                let players = host.players();
+                line.client.set_status(Status {
+                    players: players as u8,
+                    has_room: players < MAX_PLAYERS,
+                    is_playing: round.rules.is_some(),
+                    is_public: settings.is_public,
+                    ping: 0,
+                });
+                line.tell(now);
+            }
         }
-        Role::Guest(wire, guest) => {
+        Role::Guest(way, guest) => {
             guest.tell(now);
-            guest.take_messages().iter().for_each(|bytes| wire.send(guest.host(), bytes));
+            guest.take_messages().iter().for_each(|bytes| way.send(guest.host(), bytes));
+            if let Way::Relay(line) = way {
+                line.tell(now);
+            }
         }
     }
 }

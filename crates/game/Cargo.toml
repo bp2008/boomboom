@@ -16,6 +16,9 @@ boomboom-symbols = { path = "../symbols" }
 # Without Bevy's own layer on top, which goes silent for good when the sound device changes.
 rodio = { version = "0.23", default-features = false, features = ["playback", "tracing", "mp3", "lewton", "hound"] }
 
+[dev-dependencies]
+boomboom-relay = { path = "../relay" }
+
 [target.'cfg(windows)'.dependencies]
 # For crash reports.
 windows-sys = { version = "0.61", features = [

@@ -1,0 +1,44 @@
+[Unit]
+Description=BoomBoom relay server
+Documentation=https://github.com/bp2008/boomboom
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/opt/boomboom-relay/boomboom-relay run
+Restart=always
+RestartSec=5
+
+# It only needs one UDP port and its settings file, so it may do nothing else.
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=256M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

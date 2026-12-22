@@ -60,7 +60,14 @@ pub struct Settings {
     pub window: (u32, u32),
     /// The host that was typed in last.
     pub address: String,
+    /// The relay server for online games, or [`SERVER`] if empty.
+    pub server: String,
+    /// Whether games hosted there are listed for everybody.
+    pub is_public: bool,
 }
+
+/// The usual relay server. There is none yet, so everybody has to type one.
+pub const SERVER: &str = "";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -79,6 +86,8 @@ impl Default for Settings {
             display: default(),
             window: (1280, 720),
             address: String::new(),
+            server: String::new(),
+            is_public: true,
         }
     }
 }
@@ -165,7 +174,7 @@ impl Settings {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
             "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
-             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\n",
+             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\nonline_server={}\nlist_online_games={}\n",
             self.scores.ties,
             self.veteran,
             self.smooth,
@@ -179,7 +188,9 @@ impl Settings {
             self.hdr,
             self.window.0,
             self.window.1,
-            self.address
+            self.address,
+            self.server,
+            self.is_public
         );
         let s = &self.scores;
         for i in 0..MAX_PLAYERS {
@@ -220,6 +231,8 @@ impl Settings {
                 "board_height" => read(value, &mut s.height),
                 "display" => s.display = Display::ALL.into_iter().find(|d| d.key() == value.trim()).unwrap_or_default(),
                 "join_address" => s.address = value.trim().into(),
+                "online_server" => s.server = value.trim().into(),
+                "list_online_games" => read(value, &mut s.is_public),
                 "window_width" => read(value, &mut s.window.0),
                 "window_height" => read(value, &mut s.window.1),
                 _ => {}
@@ -250,6 +263,10 @@ impl Settings {
             height: side(*n.get(10).unwrap_or(&11)),
             ..default()
         })
+    }
+
+    pub fn relay(&self) -> &str {
+        if self.server.is_empty() { SERVER } else { &self.server }
     }
 
     /// The size of the board, made wide enough for this many players.
@@ -283,6 +300,8 @@ mod tests {
             display: Display::Window,
             window: (1000, 700),
             address: "192.168.1.5:26261".into(),
+            server: "relay.example.com:7".into(),
+            is_public: false,
         };
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());

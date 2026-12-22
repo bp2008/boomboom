@@ -84,7 +84,7 @@ pub fn set_up(app: &mut App) {
         && flag == "--online"
     {
         std::fs::create_dir_all(folder).expect("the folder can be made");
-        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, veteran: role == "veteran", ..looks() });
+        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, veteran: role == "veteran", server: std::env::var("BOOMBOOM_SERVER").unwrap_or_default(), ..looks() });
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
         app.insert_resource(Together {
             // "veteran" is a host whose rounds are short.
@@ -401,6 +401,19 @@ fn together(
     };
     match menu.screen {
         Screen::Main if now > 1.0 && (warm.is_ready(&settings) || !settings.scene) => menu.open(Screen::Network),
+        // By way of a server, if there is one.
+        Screen::Network if !settings.server.is_empty() => menu.open(Screen::Online),
+        Screen::Online if menu.party.server_note.starts_with(|c: char| c.is_ascii_digit() || c == 'N') => {
+            // Other games may be there as well, but the one without anybody at the other end does not count.
+            let game = menu.party.listed.iter().position(|g| g.status.players == 1 && !g.status.is_playing);
+            if t.pictures == 0 {
+                picture(t, "online".into());
+            } else if t.is_host || game.is_some() {
+                input.presses.push((Hand::Desk, Press::Enter));
+                menu.page = game.unwrap_or(0) / 4;
+                menu.selected = if t.is_host { 0 } else { 2 + game.unwrap_or(0) % 4 };
+            }
+        }
         // The guests wait until they have found the game.
         Screen::Network if t.is_host || !menu.party.games.is_empty() => {
             if t.pictures == 0 && !t.is_host {
@@ -413,7 +426,7 @@ fn together(
         }
         // Once the lobby knows how far away everybody is.
         Screen::Lobby if t.is_host && menu.party.players() == t.players && !menu.party.seats.iter().flatten().any(|s| s == "...") => {
-            if t.pictures == 0 {
+            if t.pictures == !settings.server.is_empty() as usize {
                 picture(t, "lobby".into());
             } else {
                 input.presses.push((Hand::Desk, Press::Enter));

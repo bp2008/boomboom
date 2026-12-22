@@ -87,7 +87,7 @@ pub enum Press {
     /// The same as the bomb button in menus.
     Enter,
     Digit(u8),
-    /// The dot or colon of an address.
+    /// The dot or colon of an address, or a letter.
     Mark(char),
     Erase,
     /// The mouse, on the selected line.
@@ -297,7 +297,7 @@ pub fn read(
 
     let mut uses: Vec<(Source, Use, bool)> = vec![];
     for part in Keys::ALL {
-        if typing && part == Keys::Numpad {
+        if typing && part == Keys::Numpad || menu.is_writing() {
             continue;
         }
         let u = use_keys(&keys, part);
@@ -403,7 +403,11 @@ fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Ke
             // Numpads have a comma in some countries.
             match key {
                 Key::Character(c) if c == "." || c == "," => press(Press::Mark('.')),
-                Key::Character(c) if c == ":" => press(Press::Mark(':')),
+                Key::Character(c) => {
+                    if let Some(c) = c.chars().next().filter(|c| c.is_ascii_alphabetic() || matches!(c, ':' | '-')) {
+                        press(Press::Mark(c.to_ascii_lowercase()));
+                    }
+                }
                 _ => {}
             }
         }

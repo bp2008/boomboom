@@ -44,13 +44,13 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 **17. Same version:** the game checks this by playing a short round in the background and comparing the results, so nobody has to remember to change a number.
 
-**18. No password and no encryption.**  Whoever can reach the host's port can join.  Messages that make no sense are ignored, and guests only ever send presses and requests, so they cannot change the round in other ways.
+**18. No password and no encryption.**  Whoever can reach the host's port can join.  The host can remove them under "Players", but without a server they can come back.  Messages that make no sense are ignored, and guests only ever send presses and requests, so they cannot change the round in other ways.
 
 **19. Cheating:** every computer knows the whole round, so a changed game could show what is hidden.
 
 **20. Safety net:** the computers compare their rounds once a second.  Should they ever differ, the guest leaves with a message rather than playing a round of its own.
 
-**21. The internet** needs a forwarded port or a VPN.  Making that easier would mean having the game ask the router to open the port, which not every router allows, or a server in between that somebody has to run.
+**21. The internet** needs a server in between, which anybody can run, or a forwarded port or a VPN.  The game never asks the router to open a port, as the safest routers don't allow that.  See [relay.md](relay.md).
 
 ## Measured
 

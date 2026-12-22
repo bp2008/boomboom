@@ -38,6 +38,10 @@ pub struct Roster {
     mouse: Option<Vec2>,
     /// Why something did not work, and until when to say so.
     note: Option<(String, f32)>,
+    /// Pressing once more removes this player of another computer.
+    doomed: Option<(usize, f32)>,
+    /// That has happened, for somebody else to see to.
+    pub removed: Option<usize>,
 }
 
 const CARD: Vec2 = Vec2::new(420.0, 322.0);
@@ -99,6 +103,7 @@ impl Roster {
             pointer.at = (pointer.at + reach.push * SPEED * seconds).clamp(Vec2::ZERO, Vec2::new(1919.0, 1079.0));
         }
         self.note.take_if(|n| now > n.1);
+        self.doomed.take_if(|d| now > d.1);
     }
 
     /// Does what was asked for. True to leave the screen.
@@ -133,7 +138,12 @@ impl Roster {
                 (Some(there), _) if self.is_idle(there, now) => stand_up(&mut input.seats, there),
                 (Some(there), _) => self.note = Some((format!("{} is in use.", there.name()), now + NOTE_SECONDS)),
                 (None, _) if party.is_host && party.seats[slot].is_some() => {
-                    self.note = Some(("That is somebody at another computer.".into(), now + NOTE_SECONDS));
+                    if self.doomed.take().is_some_and(|d| d.0 == slot) {
+                        (self.removed, self.note) = (Some(slot), None);
+                    } else {
+                        self.doomed = Some((slot, now + NOTE_SECONDS));
+                        self.note = Some(("Press again to remove everybody at that computer from the game.".into(), now + NOTE_SECONDS));
+                    }
                 }
                 (None, Some(who)) => {
                     stand_up(&mut input.seats, who);
@@ -399,6 +409,25 @@ mod tests {
         assert_eq!(input.seated(), 0);
         go(&mut roster, PAD, done().center());
         assert!(press(&mut input, &mut roster, PAD, Press::Bomb, 8.0));
+    }
+
+    #[test]
+    fn removing_somebody_takes_two_presses() {
+        let (mut input, mut roster) = two();
+        let mut party = Party { is_host: true, ..default() };
+        (party.seats[4], party.seats[5]) = (Some("50 ms".into()), Some("60 ms".into()));
+        let mut press = |roster: &mut Roster, slot: usize, now| {
+            go(roster, PAD, card(slot).center());
+            roster.update(&input, now, 0.0);
+            roster.press(&mut input, &party, Hand::Source(PAD), Press::Bomb, now);
+            roster.removed.take()
+        };
+        assert_eq!(press(&mut roster, 4, 1.0), None);
+        assert_eq!(press(&mut roster, 5, 1.5), None, "that is somebody else");
+        assert_eq!(press(&mut roster, 5, 1.5 + NOTE_SECONDS * 2.0), None, "too long ago");
+        assert_eq!(press(&mut roster, 5, 2.5 + NOTE_SECONDS * 2.0), Some(5));
+        assert_eq!(press(&mut roster, 5, 3.0 + NOTE_SECONDS * 2.0), None);
+        assert_eq!(input.seats[1], Some(PAD), "nobody has moved");
     }
 
     #[test]

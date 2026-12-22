@@ -1,4 +1,5 @@
-# Tests the rules and builds the game for Windows.
+# Tests everything that needs no screen, and builds the game for Windows and the relay server for
+# Windows and Linux.
 name: Build
 on:
   push:
@@ -13,10 +14,39 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --release --locked -p boomboom-rules
+      - run: cargo test --release --locked -p boomboom-rules -p boomboom-net -p boomboom-relay -p boomboom-replay -p boomboom-symbols
       - run: ./tools/package-windows.ps1
+      - run: ./tools/package-relay-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: BoomBoom-windows
-          path: target/windows/BoomBoom-windows.zip
+          path: target/windows/*.zip
+          if-no-files-found: error
+
+  relay-linux:
+    strategy:
+      matrix:
+        # The second one for small ARM servers.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked -p boomboom-rules -p boomboom-net -p boomboom-relay -p boomboom-replay
+      - run: ./tools/package-relay-linux.sh
+      # As on a real server: installed as a service, asked for its status, updated and removed.
+      - run: |
+          cd target/linux/boomboom-relay-linux-*/
+          sudo ./install.sh -i
+          /opt/boomboom-relay/boomboom-relay status
+          sudo ./install.sh -i
+          /opt/boomboom-relay/boomboom-relay status
+          systemd-analyze security boomboom-relay --no-pager | tail -1
+          sudo ./install.sh -u
+          test ! -e /opt/boomboom-relay && test -e /etc/boomboom-relay.conf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.runner }}-relay
+          path: |
+            target/linux/*.tar.gz
+            target/linux/*.sha256
           if-no-files-found: error

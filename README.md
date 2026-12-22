@@ -50,7 +50,9 @@ Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, and a small r
 
 Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the grid and rules, and the winner of a round the next level.  Whoever joins during a round watches until the next one.
 
-Over the internet, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Without access to the router, a VPN such as Tailscale makes the computers act as if they were on one network.  Nothing is encrypted and there is no password, so whoever knows the address can join.
+Over the internet, "Online Games" under "Network Game" lists the games on a server, and hosts new ones there.  Nobody has to change their router for that.  There is no public server yet, but anybody can run one on Windows or Linux with little effort.  [docs/relay.md](docs/relay.md) tells how.
+
+Without a server, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Nothing is encrypted and there is no password, so whoever knows the address can join.
 
 [docs/network-play.md](docs/network-play.md) describes how it works and what was decided.
 
@@ -60,12 +62,14 @@ Install [Rust](https://rustup.rs/), then:
 
 * `cargo run --release -p boomboom` builds and starts the game.
 * `tools/package-windows.ps1` makes `target/windows/BoomBoom-windows.zip`, ready to share.
+* `tools/package-relay-windows.ps1` and, on Linux, `tools/package-relay-linux.sh` do the same for the relay server.
 * `cargo test --release` runs the tests.
 
 What is where:
 
 * `crates/rules` has the rules of the game and nothing else.  Its tests play whole rounds and check every step against the Java version.
 * `crates/net` keeps a round the same on several computers.  Its tests play over simulated connections that delay, lose and repeat messages.
+* `crates/relay` is the server for games over the internet.
 * `crates/replay` writes and reads the recordings of rounds.
 * `crates/symbols` gives crash reports the names of functions.
 * `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.  The 3D look is in `src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.  After changing how a level looks, `tools/level-pictures.ps1` takes new pictures for the choice of levels.

@@ -10,6 +10,8 @@ capture = []
 
 [dependencies]
 boomboom-rules = { path = "../rules" }
+# Without Bevy's own layer on top, which goes silent for good when the sound device changes.
+rodio = { version = "0.23", default-features = false, features = ["playback", "tracing", "mp3", "lewton", "hound"] }
 
 [dependencies.bevy]
 # The same development commit as prototype-3d. HDR display output, wanted for the 3D mode, came after 0.20.
@@ -28,8 +30,4 @@ features = [
     "x11",
     "wayland",
     "2d_bevy_render",
-    "bevy_audio",
-    "vorbis",
-    "mp3",
-    "wav",
 ]

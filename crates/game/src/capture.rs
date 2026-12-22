@@ -11,9 +11,9 @@ use crate::{
     round::{Dice, Round},
     players::Source,
     settings::{Display, Settings},
+    sound::Sounds,
 };
 use bevy::{
-    audio::Volume,
     prelude::*,
     render::view::screenshot::{Captured, Screenshot, save_to_disk},
     time::TimeUpdateStrategy,
@@ -55,12 +55,12 @@ pub fn set_up(app: &mut App) {
         let (seconds, players) = (number(seconds) as f32, number(players));
         let (width, height) = (number(width) as i32, number(height) as i32);
         app.insert_resource(Settings { display: Display::Window, width, height, ..default() });
-        app.insert_resource(Demo { seconds, players, frames: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
+        // Sounds are really played, only silently.
+        app.world_mut().resource_mut::<Sounds>().volume = 0.0;
+        app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
             .insert_resource(Dice(Rng::new(1)))
             // Windows without the focus would otherwise be held back to 60 frames per second.
             .insert_resource(bevy::winit::WinitSettings::continuous())
-            // Sounds are really played, only silently.
-            .insert_resource(GlobalVolume::new(Volume::Linear(0.0)))
             .add_systems(Startup, |mut window: Single<&mut Window>| window.present_mode = PresentMode::AutoNoVsync)
             .add_systems(Update, demo.after(crate::input::read).before(crate::menu::control));
         return;
@@ -156,9 +156,14 @@ struct Demo {
     players: usize,
     /// Milliseconds each frame took.
     frames: Vec<f32>,
+    /// The slowest ones, with the second they were at.
+    slowest: Vec<(f32, f32)>,
     sounds: usize,
     /// The most sounds the sound card was given at once.
     playing: usize,
+    /// How far the music got before each time it started again.
+    was_heard: Vec<Duration>,
+    disconnected: bool,
     rounds: usize,
     bots: [games::Pad; MAX_PLAYERS],
 }
@@ -171,15 +176,29 @@ fn demo(
     mut settings: ResMut<Settings>,
     mut dice: ResMut<Dice>,
     time: Res<Time<Real>>,
-    sinks: Query<&AudioSink>,
+    sounds: Res<Sounds>,
     mut exit: MessageWriter<AppExit>,
 ) {
     // Loading does not count.
     if time.elapsed_secs() > 2.0 {
-        demo.frames.push(time.delta_secs() * 1000.0);
+        let took = time.delta_secs() * 1000.0;
+        demo.frames.push(took);
+        demo.slowest.push((took, time.elapsed_secs()));
+        demo.slowest.sort_by(|a, b| b.0.total_cmp(&a.0));
+        demo.slowest.truncate(8);
     }
     demo.sounds += round.events.iter().filter(|e| matches!(e, Event::Sound(_))).count();
-    demo.playing = demo.playing.max(sinks.iter().count());
+    demo.playing = demo.playing.max(sounds.effects());
+    let heard = sounds.heard().unwrap_or_default();
+    match demo.was_heard.last_mut() {
+        Some(before) if heard >= *before => *before = heard,
+        _ => demo.was_heard.push(heard),
+    }
+    // Halfway through a round, as if somebody plugged in headphones.
+    if !demo.disconnected && time.elapsed_secs() > 2.0 + demo.seconds / 2.0 {
+        demo.disconnected = true;
+        sounds.disconnect();
+    }
     let per_level = demo.seconds / Level::ALL.len() as f32;
     if round.rules.as_ref().is_none_or(|r| r.is_over() || r.now as f32 > per_level * 1000.0) {
         settings.level = Some(demo.rounds % Level::ALL.len());
@@ -202,6 +221,8 @@ fn demo(
             "{} rounds, {} sounds, up to {} at once, {count} frames: median {typical:.2} ms, 99% under {slow:.2} ms, slowest {worst:.2} ms",
             demo.rounds, demo.sounds, demo.playing
         );
+        println!("slowest frames, ms and at which second: {:.1?}", demo.slowest);
+        println!("music played for, between starts: {:.1?}", demo.was_heard);
         exit.write(AppExit::Success);
     }
 }

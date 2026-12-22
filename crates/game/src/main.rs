@@ -44,6 +44,7 @@ fn main() {
         .add_plugins(canvas::CanvasPlugin)
         .insert_resource(settings)
         .insert_resource(round::Dice::from_clock())
+        .insert_resource(sound::Sounds::connect())
         .init_resource::<settings::Session>()
         .init_resource::<input::Input>()
         .init_resource::<round::Round>()
@@ -53,7 +54,7 @@ fn main() {
             Update,
             (
                 (canvas::measure, window_mode, input::read, menu::point, menu::control, round::play).chain(),
-                (sound::effects, sound::music, sound::pause).chain(),
+                (sound::reconnect, sound::effects, sound::music, sound::pause).chain(),
                 (menu::move_lights, classic::draw, menu::draw, canvas::flush).chain(),
             )
                 .chain(),

@@ -1,0 +1,30 @@
+[package]
+name = "boomboom-prototype-3d"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway prototype: can Bevy deliver ray-traced BoomBoom at 5120x2160?"
+
+[features]
+# DLSS Ray Reconstruction (denoiser + upscaler). Needs the NVIDIA DLSS SDK, Vulkan SDK and clang at build time.
+dlss = ["bevy/dlss"]
+
+[dependencies]
+# Pinned to a development commit: HDR display output and point lights in Solari landed after Bevy 0.20.
+bevy = { git = "https://github.com/bevyengine/bevy", rev = "10bb7712cb5ccf16070f49fc0795b0def5e97d86", features = ["bevy_solari"] }
+
+# Keep our own code quick to rebuild, but optimise dependencies.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+# Small, fast build used for measurements.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace]

@@ -6,7 +6,7 @@ use crate::{
     round::Round,
     settings::Settings,
 };
-use bevy::prelude::*;
+use bevy::{input::keyboard::Key, prelude::*};
 use boomboom_rules::{Dir, MAX_PLAYERS, PlayerInput};
 
 /// Sticks rarely rest at exactly zero.
@@ -86,6 +86,8 @@ pub enum Press {
     /// Enter: the bomb button in menus, and "next round" once a round is over.
     Enter,
     Digit(u8),
+    /// The dot or colon of an address.
+    Mark(char),
     Erase,
     /// The mouse, on the selected line.
     Click,
@@ -102,6 +104,8 @@ pub struct Input {
     pub presses: Vec<Press>,
     /// Who plays with what. Stays the same during a round.
     pub sources: Sources,
+    /// Other computers take part as well, so one person here is enough.
+    pub is_online: bool,
     /// Which gamepads are there.
     pub connected: [bool; MAX_PLAYERS],
     /// In the order of their first press. Before that they do not count, because some keyboards and
@@ -110,6 +114,17 @@ pub struct Input {
     stick_was: [Option<Dir>; MAX_PLAYERS],
     /// The direction held in a menu, and when it repeats.
     repeat: Option<(Dir, f32)>,
+}
+
+impl Input {
+    /// Changes how many people are expected here.
+    pub fn set_online(&mut self, is_online: bool, settings: &Settings) {
+        self.is_online = is_online;
+        self.find_sources(settings);
+    }
+    pub fn find_sources(&mut self, settings: &Settings) {
+        self.sources = resolve(&settings.controls, &self.connected, if self.is_online { 1 } else { 2 });
+    }
 }
 
 /// The direction a stick is pushed furthest, if far enough.
@@ -132,6 +147,7 @@ fn walk_force(v: f32) -> i8 {
 pub fn read(
     mut input: ResMut<Input>,
     keys: Res<ButtonInput<KeyCode>>,
+    letters: Res<ButtonInput<Key>>,
     pads: Query<(Entity, &Gamepad)>,
     settings: Res<Settings>,
     round: Res<Round>,
@@ -145,7 +161,7 @@ pub fn read(
     let new = join(input, &pads);
     input.connected = std::array::from_fn(|i| input.pads.get(i).is_some_and(|e| pads.contains(*e)));
     if round.rules.is_none() {
-        input.sources = resolve(&settings.controls, &input.connected);
+        input.find_sources(&settings);
     }
     let sources = input.sources;
     let slot_of = |source: Source| sources.iter().position(|s| *s == Some(source));
@@ -172,6 +188,14 @@ pub fn read(
         for (digit, either) in DIGITS.into_iter().enumerate() {
             if keys.any_just_pressed(either) {
                 input.presses.push(Press::Digit(digit as u8));
+            }
+        }
+        for key in letters.get_just_pressed() {
+            // Numpads have a comma in some countries.
+            match key {
+                Key::Character(c) if c == "." || c == "," => input.presses.push(Press::Mark('.')),
+                Key::Character(c) if c == ":" => input.presses.push(Press::Mark(':')),
+                _ => {}
             }
         }
         if keys.just_pressed(KeyCode::Backspace) {

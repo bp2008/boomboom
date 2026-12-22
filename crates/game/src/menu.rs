@@ -4,7 +4,8 @@ use crate::{
     canvas::{Atlas, Canvas, Font, Picture, Rgba, WHITE, rainbow},
     classic::{Look, draw_person, item_frame},
     input::{Input, Press},
-    players::{Control, Source, assign, next, resolve},
+    online::{self, Online, Party, parse_address, show_address},
+    players::{Control, Source, assign, next},
     round::{Dice, Round},
     settings::{Display, GRIDS, Quality, SIDES, Session, Settings, side},
 };
@@ -21,19 +22,23 @@ pub enum Screen {
     ItemGuide,
     Credits,
     Scores,
-    /// On top of a round, which stands still meanwhile.
+    /// To host a game or join one.
+    Network,
+    /// Takes the place of the main menu while other computers take part.
+    Lobby,
+    /// On top of a round, which stands still meanwhile. That of somebody else goes on.
     Pause,
     /// No menu.
     Playing,
 }
 
 impl Screen {
-    /// Where "back" leads.
-    fn parent(self) -> Screen {
+    /// Where "back" leads. `home` is the main menu or what takes its place.
+    fn parent(self, home: Screen) -> Screen {
         match self {
             Screen::Grid | Screen::Graphics => Screen::Options,
             Screen::Pause => Screen::Playing,
-            _ => Screen::Main,
+            _ => home,
         }
     }
 }
@@ -45,7 +50,15 @@ enum Act {
     Open(Screen),
     Exit,
     Resume,
+    /// Ends the round, or leaves that of another computer.
     EndGame,
+    Host,
+    /// One of the games found.
+    Join(usize),
+    /// Types the address of a host, and joins it.
+    Address,
+    /// Goes on without other computers.
+    Leave,
     Level,
     Veteran,
     /// Smooth movement or steps.
@@ -79,6 +92,9 @@ impl Act {
     fn is_number(self) -> bool {
         matches!(self, Act::Width | Act::Height)
     }
+    fn is_typed(self) -> bool {
+        self.is_number() || self == Act::Address
+    }
 }
 
 enum Cell {
@@ -88,6 +104,8 @@ enum Cell {
     Text(String),
     Choice(String, Act),
     Icon(ItemKind),
+    /// Everybody in the lobby. Takes up the row below as well.
+    People([Option<String>; MAX_PLAYERS]),
 }
 
 #[derive(Resource)]
@@ -97,15 +115,16 @@ pub struct Menu {
     pub page: usize,
     pub hue: f32,
     pub logo_hue: f32,
-    /// Digits typed so far for the selected number.
+    /// Digits typed so far for the selected number or address.
     typed: String,
+    pub party: Party,
     /// Where the lines that can be chosen were last drawn.
     lines: Vec<Rect>,
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Menu { screen: Screen::Main, selected: 0, page: 0, hue: 0.0, logo_hue: 0.0, typed: String::new(), lines: vec![] }
+        Menu { screen: Screen::Main, selected: 0, page: 0, hue: 0.0, logo_hue: 0.0, typed: String::new(), party: default(), lines: vec![] }
     }
 }
 
@@ -200,22 +219,25 @@ impl Menu {
     fn back(&mut self) {
         let from = self.screen;
         self.page = 0;
-        self.open(from.parent());
+        self.open(from.parent(self.home()));
         self.selected = self.acts().iter().position(|a| *a == Act::Open(from)).unwrap_or(0);
+    }
+    fn home(&self) -> Screen {
+        if self.party.is_online() { Screen::Lobby } else { Screen::Main }
     }
     fn chosen(&self) -> Option<Act> {
         self.acts().get(self.selected).copied()
     }
     /// Digits go into a number instead of moving around.
     pub fn is_typing(&self) -> bool {
-        self.chosen().is_some_and(Act::is_number)
+        self.chosen().is_some_and(Act::is_typed)
     }
 
     fn rows(&self, settings: &Settings, session: &Session, input: &Input) -> Vec<Vec<Cell>> {
         use Cell::*;
         let text = |t: &str| Text(t.into());
         let choice = |t: &str, act| Choice(t.into(), act);
-        let back = || Choice("Back to Main Menu".into(), Act::Back);
+        let back = || Choice(if self.party.is_online() { "Back to Lobby" } else { "Back to Main Menu" }.into(), Act::Back);
         match self.screen {
             Screen::Playing => vec![],
             Screen::Main => {
@@ -224,6 +246,7 @@ impl Menu {
                     vec![Blank],
                     vec![Blank],
                     vec![Choice(play, Act::Play)],
+                    vec![choice("Network Game", Act::Open(Screen::Network))],
                     vec![choice("Players", Act::Open(Screen::Players))],
                     vec![choice("Options", Act::Open(Screen::Options))],
                     vec![choice("Item Guide", Act::Open(Screen::ItemGuide))],
@@ -231,6 +254,45 @@ impl Menu {
                     vec![choice("Scores", Act::Open(Screen::Scores))],
                     vec![choice("Exit", Act::Exit)],
                 ]
+            }
+            Screen::Network => {
+                let mut rows = vec![vec![text("Network Game")], vec![Blank], vec![choice("Host a Game", Act::Host)]];
+                rows.extend(self.party.games.iter().enumerate().map(|(i, game)| {
+                    let state = match (game.found.same_version, game.found.playing) {
+                        (false, _) => "has another version".into(),
+                        (true, true) => format!("{}, playing", players(game.found.players as usize)),
+                        (true, false) => format!("{}, waiting", players(game.found.players as usize)),
+                    };
+                    vec![Choice(format!("Join {}:   ", show_address(game.address)), Act::Join(i)), Text(state)]
+                }));
+                let is_typing = !self.typed.is_empty();
+                let address = match (is_typing, settings.address.is_empty()) {
+                    (true, _) => format!("{}_", self.typed),
+                    (false, true) => "...".into(),
+                    (false, false) => settings.address.clone(),
+                };
+                rows.push(vec![choice("Join Address:   ", Act::Address), Text(address)]);
+                rows.push(vec![Blank]);
+                rows.push(vec![back()]);
+                rows
+            }
+            Screen::Lobby => {
+                let party = &self.party;
+                let first = match (party.is_host, party.is_in) {
+                    (true, _) => format!("Your game at {}", party.address),
+                    (false, true) => format!("The game at {}", party.address),
+                    (false, false) => format!("Connecting to {} ...", party.address),
+                };
+                let mut rows = vec![vec![Text(first)], vec![Blank], vec![People(party.seats.clone())], vec![Blank], vec![Blank]];
+                rows.push(vec![if party.is_host {
+                    Choice(format!("Play ({})", players(party.players())), Act::Play)
+                } else {
+                    text(if party.is_in { "The host starts the round." } else { "" })
+                }]);
+                rows.push(vec![choice("Players", Act::Open(Screen::Players))]);
+                rows.push(vec![choice("Options", Act::Open(Screen::Options))]);
+                rows.push(vec![choice(if party.is_host { "Stop Hosting" } else { "Leave" }, Act::Leave)]);
+                rows
             }
             Screen::Players => {
                 let name = |s: Source| match s {
@@ -268,7 +330,7 @@ impl Menu {
             Screen::Options => {
                 let gap = || vec![Gap, Gap];
                 let pick = |yes: bool, a: &str, b: &str| Text(if yes { a } else { b }.into());
-                vec![
+                let mut rows = vec![
                     gap(),
                     gap(),
                     gap(),
@@ -283,7 +345,12 @@ impl Menu {
                     vec![choice("Graphics: ", Act::Open(Screen::Graphics)), pick(settings.scene, "3D", "Classic")],
                     vec![choice("Show Scores During Game: ", Act::ShowScores), pick(settings.show_scores, "Yes", "No")],
                     vec![back()],
-                ]
+                ];
+                if self.party.is_guest {
+                    // The rest is up to the host.
+                    rows.drain(4..8);
+                }
+                rows
             }
             Screen::Graphics => {
                 let pick = |yes: bool, a: &str, b: &str| Text(if yes { a } else { b }.into());
@@ -337,8 +404,11 @@ impl Menu {
             Screen::Pause => {
                 let movement = if settings.smooth { "Movement: Smooth" } else { "Movement: Steps" };
                 let look = if settings.scene { "Graphics: 3D" } else { "Graphics: Classic" };
-                let lines = [("Resume", Act::Resume), (look, Act::Look), (movement, Act::Movement), ("End Game", Act::EndGame)];
-                lines.map(|(t, act)| vec![choice(t, act)]).into()
+                let end = if self.party.is_guest { "Leave" } else if self.party.is_host { "End Round" } else { "End Game" };
+                let lines = [("Resume", Act::Resume), (look, Act::Look), (movement, Act::Movement), (end, Act::EndGame)];
+                // Everybody has to move the same way, so with other computers that stays as it began.
+                let lines = lines.into_iter().filter(|(_, act)| *act != Act::Movement || !self.party.is_online());
+                lines.map(|(t, act)| vec![choice(t, act)]).collect()
             }
         }
     }
@@ -357,6 +427,15 @@ impl Menu {
             (Screen::Players, _) => Some(
                 "Choose a player, then press the bomb button of the\ngamepad or keys to use. Left and right change it too.".into(),
             ),
+            (Screen::Network, act) => Some(match (&self.party.trouble, act) {
+                (Some(trouble), _) => trouble.clone(),
+                (None, Act::Address) => "Type the address that the host sees in the lobby,\nthen press Enter.".into(),
+                (None, _) if self.party.games.is_empty() => "Looking for games on this network...".into(),
+                _ => String::new(),
+            }),
+            (Screen::Lobby, _) if self.party.is_host => {
+                Some("Others on this network find your game under\n\"Network Game\", or type the address above.".into())
+            }
             (Screen::Graphics, _) => Some("F2 swaps the classic look and 3D at any time.".into()),
             (Screen::Grid, act) if act.is_number() => {
                 Some(format!("Type an odd number from {} to {},\nor press left and right.", SIDES.start(), SIDES.end()))
@@ -374,6 +453,17 @@ impl Menu {
     fn acts(&self) -> Vec<Act> {
         let rows = self.rows(&Settings::default(), &Session::default(), &Input::default());
         rows.into_iter().flatten().filter_map(|c| if let Cell::Choice(_, act) = c { Some(act) } else { None }).collect()
+    }
+}
+
+fn players(n: usize) -> String {
+    if n == 1 { "1 player".into() } else { format!("{n} players") }
+}
+
+fn type_address(menu: &mut Menu, c: char) {
+    menu.party.trouble = None;
+    if menu.typed.len() < "255.255.255.255:65535".len() {
+        menu.typed.push(c);
     }
 }
 
@@ -420,8 +510,22 @@ fn adjust(settings: &mut Settings, act: Act, up: bool) {
 }
 
 /// Starts a round, or shows who is missing.
-fn begin(menu: &mut Menu, round: &mut Round, settings: &Settings, input: &mut Input, dice: &mut Dice) {
-    input.sources = resolve(&settings.controls, &input.connected);
+fn begin(menu: &mut Menu, round: &mut Round, settings: &Settings, input: &mut Input, dice: &mut Dice, online: &mut Online) {
+    if let Some(host) = online.host() {
+        let players = online::arrange(host, input, settings);
+        if players < 2 {
+            // Everybody else has left.
+            host.end();
+            round.rules = None;
+            menu.open(Screen::Lobby);
+            return;
+        }
+        let (config, seed) = Round::plan(settings, players, dice);
+        round.begin(config, seed, host.start(config, seed));
+        menu.open(Screen::Playing);
+        return;
+    }
+    input.find_sources(settings);
     if input.sources.iter().flatten().count() < 2 {
         menu.open(Screen::Players);
     } else {
@@ -442,7 +546,7 @@ pub fn point(
     mut last: Local<Option<Vec2>>,
 ) {
     let (window, mut cursor) = window.into_inner();
-    let over = round.rules.as_ref().is_some_and(|r| r.is_over());
+    let over = round.is_over();
     let visible = !menu.is_playing() || over;
     if cursor.visible != visible {
         cursor.visible = visible;
@@ -480,6 +584,14 @@ pub fn point(
 /// Takes over the number typed so far, if any. Without settings it is dropped.
 fn finish_typing(menu: &mut Menu, settings: Option<&mut Settings>) -> bool {
     let typed = std::mem::take(&mut menu.typed);
+    if menu.chosen() == Some(Act::Address) {
+        if let Some(settings) = settings.filter(|_| !typed.is_empty()) {
+            settings.address = typed;
+            settings.save();
+        }
+        // Enter also joins.
+        return false;
+    }
     let (Ok(number), Some(settings)) = (typed.parse(), settings) else { return false };
     match menu.chosen() {
         Some(Act::Width) => settings.width = side(number),
@@ -498,25 +610,40 @@ pub fn control(
     mut session: ResMut<Session>,
     mut dice: ResMut<Dice>,
     mut input: ResMut<Input>,
+    mut online: ResMut<Online>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if online.host().is_some_and(|h| h.is_next_wanted()) && menu.is_playing() && round.is_over() {
+        round.end(&mut settings, &mut session, true);
+        begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online);
+    }
     for press in std::mem::take(&mut input.presses) {
         if menu.is_playing() {
             let Some(rules) = &round.rules else { continue };
             // Between rounds the losers' menu buttons, Enter or a click start the next one.
-            let next = rules.is_over()
+            let next = round.is_over()
                 && match press {
                     Press::Enter | Press::Click => true,
                     Press::Menu(Some(slot)) => {
-                        let player = round.slots.iter().position(|s| *s == slot);
+                        let player = match online.guest() {
+                            Some(guest) => {
+                                let person = input.sources[..slot].iter().flatten().count();
+                                guest.game().and_then(|g| g.yours(person))
+                            }
+                            None => round.slots.iter().position(|s| *s == slot),
+                        };
                         player.is_some_and(|i| !rules.players[i].is_alive())
                     }
                     _ => false,
                 };
             if next {
-                round.end(&mut settings, &mut session);
-                begin(&mut menu, &mut round, &settings, &mut input, &mut dice);
-            } else if matches!(press, Press::Menu(who) if who.is_none() || !rules.is_over()) {
+                if let Some(guest) = online.guest() {
+                    guest.ask_for_next();
+                    continue;
+                }
+                round.end(&mut settings, &mut session, online.is_hosting());
+                begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online);
+            } else if matches!(press, Press::Menu(who) if who.is_none() || !round.is_over()) {
                 menu.open(Screen::Pause);
             }
             continue;
@@ -533,7 +660,20 @@ pub fn control(
                 }
                 continue;
             }
+            Press::Digit(d) if chosen == Act::Address => {
+                type_address(&mut menu, (b'0' + d) as char);
+                continue;
+            }
+            Press::Mark(c) => {
+                if chosen == Act::Address {
+                    type_address(&mut menu, c);
+                }
+                continue;
+            }
             Press::Erase => {
+                if chosen == Act::Address && menu.typed.is_empty() {
+                    menu.typed = settings.address.clone();
+                }
                 menu.typed.pop();
                 continue;
             }
@@ -559,9 +699,9 @@ pub fn control(
             Press::Move(Dir::Up) => menu.selected = (menu.selected + acts.len() - 1) % acts.len(),
             Press::Move(dir) => change(dir == Dir::Right),
             Press::Wheel(up) => change(up),
-            Press::Digit(_) | Press::Erase => {}
+            Press::Digit(_) | Press::Erase | Press::Mark(_) => {}
             Press::Menu(_) => {
-                if menu.screen != Screen::Main {
+                if menu.screen != menu.home() {
                     menu.back();
                 }
             }
@@ -580,15 +720,54 @@ pub fn control(
             Press::Bomb(_) | Press::Enter | Press::Click if chosen.is_option() => change(true),
             Press::RightClick => {}
             Press::Bomb(_) | Press::Enter | Press::Click | Press::Item(_) => match chosen {
-                Act::Play => begin(&mut menu, &mut round, &settings, &mut input, &mut dice),
-                Act::Open(screen) => menu.open(screen),
+                Act::Play => begin(&mut menu, &mut round, &settings, &mut input, &mut dice, &mut online),
+                Act::Host => {
+                    if online.open(&mut menu.party, &mut session) {
+                        input.set_online(true, &settings);
+                        menu.open(Screen::Lobby);
+                    }
+                }
+                Act::Join(_) | Act::Address => {
+                    let address = match chosen {
+                        Act::Join(i) => menu.party.games.get(i).map(|g| g.address),
+                        _ => parse_address(&settings.address),
+                    };
+                    let Some(address) = address else {
+                        menu.party.trouble = Some("An address looks like 192.168.1.5".into());
+                        continue;
+                    };
+                    input.set_online(true, &settings);
+                    let people = input.sources.iter().flatten().count();
+                    if online.join(address, people, &mut menu.party, &mut session) {
+                        menu.open(Screen::Lobby);
+                    } else {
+                        input.set_online(false, &settings);
+                    }
+                }
+                Act::Leave => {
+                    online.leave(&mut menu.party, &mut session);
+                    menu.open(Screen::Main);
+                }
+                Act::Open(screen) => {
+                    menu.party.trouble = None;
+                    menu.open(screen);
+                }
                 Act::Back | Act::Resume => menu.back(),
                 Act::Exit => {
                     exit.write(AppExit::Success);
                 }
-                Act::EndGame => {
-                    round.end(&mut settings, &mut session);
+                Act::EndGame if online.guest().is_some() => {
+                    online.leave(&mut menu.party, &mut session);
+                    round.rules = None;
                     menu.open(Screen::Main);
+                }
+                Act::EndGame => {
+                    round.end(&mut settings, &mut session, online.is_hosting());
+                    if let Some(host) = online.host() {
+                        host.end();
+                    }
+                    let home = menu.home();
+                    menu.open(home);
                 }
                 Act::PreviousPage | Act::NextPage => {
                     menu.page = if chosen == Act::NextPage { menu.page + 1 } else { menu.page - 1 };
@@ -666,6 +845,8 @@ fn draw_lights(canvas: &mut Canvas, lights: &Lights) {
     }
 }
 
+const PERSON_WIDTH: f32 = 230.0;
+
 // --- Drawing -------------------------------------------------------------------------------------
 
 /// Centres the rows as a table, with an optional paragraph below. Returns where the choices are.
@@ -685,6 +866,7 @@ fn draw_table(
             Cell::Text(t) | Cell::Choice(t, _) => font.width(t),
             Cell::Icon(_) => 20.0,
             Cell::Gap => 460.0,
+            Cell::People(_) => PERSON_WIDTH * MAX_PLAYERS as f32,
             Cell::Blank => 0.0,
         };
         widths[column] = widths[column].max(width);
@@ -716,6 +898,18 @@ fn draw_table(
                     if let Act::Slot(slot) = act {
                         let size = Vec2::splat(80.0);
                         draw_person(canvas, atlas, Look::posing(*slot), Vec2::new(start - 100.0, middle - 40.0), size);
+                    }
+                }
+                Cell::People(seats) => {
+                    for (slot, name) in seats.iter().enumerate() {
+                        let centre = start + widths[column] / 2.0 + PERSON_WIDTH * (slot as f32 + 0.5 - MAX_PLAYERS as f32 / 2.0);
+                        let name = if let Some(name) = name {
+                            draw_person(canvas, atlas, Look::posing(slot), Vec2::new(centre - 60.0, middle - 40.0), Vec2::splat(120.0));
+                            name
+                        } else {
+                            "-"
+                        };
+                        font.draw(canvas, name, centre - font.width(name) / 2.0, cap_top - row_height, if name == "-" { grey } else { WHITE });
                     }
                 }
                 Cell::Icon(kind) => {
@@ -760,11 +954,17 @@ pub fn draw(
         if menu.is_paused() {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.65]);
             menu.lines = draw_table(&mut canvas, &atlas, &font, &rows, None, menu.selected, menu.hue);
-        } else if rules.is_over() {
+        } else if let Some(note) = menu.party.note(round.paused) {
+            canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.45]);
+            draw_table(&mut canvas, &atlas, &font, &[vec![Cell::Text(note.into())]], None, usize::MAX, 0.0);
+        } else if round.is_over() {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.45]);
             let message = ["Dead players may start the next round", "by pressing the menu button..."];
             let rows = message.map(|t| vec![Cell::Text(t.into())]);
             draw_table(&mut canvas, &atlas, &font, &rows, None, usize::MAX, 0.0);
+        } else if menu.party.is_watching {
+            let text = "You play from the next round on.";
+            font.draw(&mut canvas, text, (width - font.width(text)) / 2.0, font.height(""), WHITE);
         }
         return;
     }
@@ -789,7 +989,7 @@ mod tests {
 
     #[test]
     fn every_screen_has_something_to_choose() {
-        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause] {
+        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause, Screen::Network, Screen::Lobby] {
             for page in 0..GUIDE.len() {
                 assert!(!Menu { screen, page, ..default() }.acts().is_empty(), "{screen:?}");
             }
@@ -827,9 +1027,10 @@ mod tests {
                 .init_resource::<Input>()
                 .init_resource::<Round>()
                 .init_resource::<Menu>()
+                .init_resource::<Online>()
                 .insert_resource(Dice(boomboom_rules::Rng::new(7)))
                 .init_resource::<Canvas>()
-                .add_systems(Update, (input::read, point, control, round::play).chain());
+                .add_systems(Update, (input::read, point, online::listen, control, round::play, online::tell).chain());
             app.world_mut().spawn((Window::default(), CursorOptions::default()));
             Player(app)
         }
@@ -880,6 +1081,25 @@ mod tests {
             world.run_system_cached(control).unwrap();
             world.resource_mut::<ButtonInput<MouseButton>>().reset(button);
         }
+        fn menu(&self) -> &Menu {
+            self.0.world().resource()
+        }
+        /// Presses a key during a round.
+        fn act(&mut self, key: KeyCode) {
+            let world = self.0.world_mut();
+            world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+            world.run_system_cached(input::read).unwrap();
+            world.run_system_cached(round::play).unwrap();
+            world.resource_mut::<ButtonInput<KeyCode>>().reset(key);
+        }
+        fn type_letter(&mut self, c: char) {
+            let key = bevy::input::keyboard::Key::Character(c.to_string().into());
+            let world = self.0.world_mut();
+            world.resource_mut::<ButtonInput<bevy::input::keyboard::Key>>().press(key.clone());
+            world.run_system_cached(input::read).unwrap();
+            world.run_system_cached(control).unwrap();
+            world.resource_mut::<ButtonInput<bevy::input::keyboard::Key>>().reset(key);
+        }
         fn screen(&self) -> Screen {
             self.0.world().resource::<Menu>().screen
         }
@@ -895,7 +1115,7 @@ mod tests {
     #[test]
     fn everything_can_be_reached_with_the_keyboard() {
         let mut p = Player::new();
-        for screen in [Screen::Players, Screen::Options, Screen::ItemGuide, Screen::Credits, Screen::Scores] {
+        for screen in [Screen::Network, Screen::Players, Screen::Options, Screen::ItemGuide, Screen::Credits, Screen::Scores] {
             // Coming back leads to the line one left from.
             p.press(ArrowDown);
             p.press(Enter);
@@ -963,7 +1183,7 @@ mod tests {
     #[test]
     fn the_mouse_chooses_changes_and_starts() {
         let mut p = Player::new();
-        p.mouse(1, MouseButton::Left);
+        p.mouse(2, MouseButton::Left);
         assert_eq!(p.screen(), Screen::Players);
         p.mouse(3, MouseButton::Left);
         assert_eq!(p.settings().controls[3], Control::Nobody);
@@ -1028,6 +1248,7 @@ mod tests {
         }
         p.press(Escape);
         p.press(ArrowUp);
+        p.press(ArrowUp);
         p.press(Enter);
         assert_eq!((p.players(), &p.0.world().resource::<Round>().slots), (2, &vec![2, 5]));
         p.0.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyU);
@@ -1036,6 +1257,132 @@ mod tests {
         p.kill(0);
         p.press(KeyR);
         assert_eq!(p.settings().wins, [0, 0, 0, 0, 0, 1, 0, 0]);
+    }
+
+    /// Three computers, really connected, but all inside this one. In one test, because they share the ports.
+    #[test]
+    fn plays_with_other_computers() {
+        let mut all = [Player::new(), Player::new(), Player::new()];
+        fn wait(all: &mut [Player], what: &str, until: impl std::ops::Fn(&[Player]) -> bool) {
+            for _ in 0..3000 {
+                for p in all.iter_mut() {
+                    p.0.update();
+                }
+                if until(all) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("still no {what}: {:?}", all.iter().map(|p| (p.screen(), &p.menu().party.trouble)).collect::<Vec<_>>());
+        }
+        let checksum = |p: &Player| p.0.world().resource::<Round>().rules.as_ref().map(|r| r.level);
+
+        // The first one hosts.
+        {
+            let mut settings = all[0].0.world_mut().resource_mut::<Settings>();
+            (settings.veteran, settings.width, settings.height) = (true, 9, 7);
+        }
+        all[0].press(ArrowDown);
+        all[0].press(Enter);
+        assert_eq!(all[0].screen(), Screen::Network);
+        all[0].press(Enter);
+        assert_eq!(all[0].screen(), Screen::Lobby);
+        all[0].press(Escape);
+        assert_eq!(all[0].screen(), Screen::Lobby, "leaving takes more than one key");
+        wait(&mut all, "host in the lobby", |a| a[0].menu().party.players() == 1);
+        // Alone there is nothing to play.
+        all[0].press(Enter);
+        assert_eq!((all[0].screen(), all[0].players()), (Screen::Lobby, 0));
+
+        // The second finds the game, the third types its address.
+        all[1].open(Screen::Network);
+        wait(&mut all, "game in the list", |a| !a[1].menu().party.games.is_empty());
+        all[1].press(ArrowDown);
+        all[1].press(Enter);
+        all[2].open(Screen::Network);
+        all[2].press(ArrowDown);
+        all[2].press(Digit9);
+        all[2].press(Enter);
+        assert_eq!((all[2].screen(), all[2].menu().party.trouble.is_some()), (Screen::Network, true));
+        all[2].press(Backspace);
+        let address = all[0].menu().party.address.clone();
+        for c in address.chars() {
+            let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+            match c.to_digit(10) {
+                Some(d) => all[2].press(digits[d as usize]),
+                None => all[2].type_letter(c),
+            }
+        }
+        all[2].press(Enter);
+        assert_eq!((all[2].settings().address.clone(), all[2].screen()), (address, Screen::Lobby));
+        wait(&mut all, "players", |a| a.iter().all(|p| p.menu().party.players() == 3));
+        assert_eq!(all[1].menu().party.seats[1].as_deref(), Some("You"));
+        assert_eq!(all[2].menu().party.seats[0].as_deref(), Some("Host"));
+
+        // Everybody plays, and a guest's menu does not stop the round.
+        all[0].press(Enter);
+        wait(&mut all, "round", |a| a.iter().all(|p| p.screen() == Screen::Playing && p.players() == 3));
+        assert!(all.iter().all(|p| checksum(p) == checksum(&all[0])));
+        all[1].press(Escape);
+        assert_eq!(all[1].screen(), Screen::Pause);
+        let now = |p: &Player| p.0.world().resource::<Round>().rules.as_ref().unwrap().now;
+        let before = now(&all[1]);
+        wait(&mut all, "progress", |a| now(&a[1]) > before + 300 && now(&a[0]) > before + 200);
+        all[1].press(Escape);
+        all[0].press(Escape);
+        wait(&mut all, "pause", |a| a[1..].iter().all(|p| p.0.world().resource::<Round>().paused));
+        assert_eq!(all[1].menu().party.note(true), Some("The host has paused the game."));
+        all[0].press(Escape);
+        wait(&mut all, "resumed round", |a| a[1..].iter().all(|p| !p.0.world().resource::<Round>().paused));
+
+        // Two stay with their bombs. The host is told that one of them wants the next round.
+        all[0].act(KeyQ);
+        all[1].act(KeyQ);
+        wait(&mut all, "winner", |a| a.iter().all(|p| p.0.world().resource::<Round>().is_over()));
+        let number = |p: &Player| p.0.world().resource::<Round>().number;
+        let rounds = number(&all[0]);
+        all[2].press(KeyR);
+        assert_eq!(all[2].screen(), Screen::Playing, "the winner's button does nothing");
+        all[1].press(KeyR);
+        wait(&mut all, "next round", |a| number(&a[0]) == rounds + 1 && a.iter().all(|p| !p.0.world().resource::<Round>().is_over()));
+        let wins = |p: &Player| p.0.world().resource::<Session>().wins;
+        wait(&mut all, "wins", |a| a.iter().all(|p| wins(p) == [0, 0, 1, 0, 0, 0, 0, 0]));
+        assert_eq!(all[0].settings().wins, [0; 8], "only counts for now");
+
+        // One leaves, and has to watch when they come back.
+        let end_round = |p: &mut Player| {
+            p.press(Escape);
+            p.press(ArrowDown);
+            p.press(ArrowDown);
+            p.press(Enter);
+        };
+        end_round(&mut all[2]);
+        assert_eq!((all[2].screen(), all[2].players(), wins(&all[2])), (Screen::Main, 0, [0; 8]));
+        let join = |all: &mut [Player; 3], i: usize| {
+            all[i].open(Screen::Network);
+            wait(all, "game in the list", |a| !a[i].menu().party.games.is_empty());
+            all[i].press(ArrowDown);
+            all[i].press(Enter);
+        };
+        join(&mut all, 2);
+        wait(&mut all, "watcher", |a| a[2].players() == 3 && a[2].menu().party.is_watching);
+
+        // Something that is not in the rules happens, and everybody notices.
+        all[0].kill(1);
+        wait(&mut all, "difference", |a| a[1..].iter().all(|p| p.screen() == Screen::Network));
+        assert!(all[1..].iter().all(|p| p.menu().party.trouble.as_ref().is_some_and(|t| t.contains("not the same"))));
+        end_round(&mut all[0]);
+        assert_eq!((all[0].screen(), all[0].players()), (Screen::Lobby, 0));
+        join(&mut all, 1);
+        join(&mut all, 2);
+        wait(&mut all, "players", |a| a.iter().all(|p| p.menu().party.players() == 3));
+
+        // The host goes.
+        all[0].press(ArrowUp);
+        all[0].press(Enter);
+        assert_eq!((all[0].screen(), all[0].0.world().resource::<Session>().wins), (Screen::Main, [0; 8]));
+        wait(&mut all, "goodbye", |a| a[1..].iter().all(|p| p.screen() == Screen::Network));
+        assert!(all[1..].iter().all(|p| p.menu().party.trouble.as_deref() == Some("The host has left.")));
     }
 
     #[test]

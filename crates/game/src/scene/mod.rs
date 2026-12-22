@@ -20,13 +20,13 @@ mod stage;
 mod theme;
 mod things;
 mod view;
-mod warm;
+pub mod warm;
 
 pub use stage::Stage;
 #[cfg(feature = "capture")]
 pub use warm::Warm;
 
-use crate::{menu::Menu, round::Round, settings::Settings};
+use crate::{round::Round, settings::Settings};
 use bevy::{
     asset::embedded_asset, core_pipeline::fullscreen_material::FullscreenMaterialPlugin,
     light::{DirectionalLightShadowMap, cluster::GlobalClusterSettings},
@@ -128,14 +128,14 @@ pub fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sche
 }
 
 /// Whether time stands still.
-fn is_paused(menu: &Menu) -> bool {
-    !menu.is_playing()
+fn is_paused(round: &Round) -> bool {
+    round.paused
 }
 
 #[cfg(test)]
 mod tests {
     use super::{people::Person, stage::Debris, *};
-    use crate::{input::Input, menu::Screen, round::Dice};
+    use crate::{input::Input, menu::{Menu, Screen}, round::Dice};
     use boomboom_rules::{Level, MAX_PLAYERS, Rng};
 
     #[allow(dead_code)]
@@ -155,6 +155,7 @@ mod tests {
             .init_resource::<fx::Fx>()
             .init_resource::<Round>()
             .init_resource::<Input>()
+            .init_resource::<crate::online::Online>()
             .insert_resource(Time::<()>::default())
             .init_resource::<Menu>()
             .insert_resource(kit::Making::start())

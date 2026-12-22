@@ -8,7 +8,7 @@ use super::{
     scenery::{self, LARGE},
     theme::{self, Theme},
 };
-use crate::{menu::Menu, round::Round, settings::{Quality, Settings}};
+use crate::{round::Round, settings::{Quality, Settings}};
 use bevy::{light::NotShadowCaster, prelude::*};
 use boomboom_rules::{FADE_MS, Dir, ExplosionKind, ItemKind, Pos, Shape, Tile, World as Rules};
 use std::f32::consts::{PI, TAU};
@@ -115,8 +115,8 @@ impl Stage {
 }
 
 /// Time for everything that moves by itself.
-pub fn keep_time(mut stage: ResMut<Stage>, menu: Res<Menu>, time: Res<Time>) {
-    stage.dt = if is_paused(&menu) { 0.0 } else { time.delta_secs().min(0.1) };
+pub fn keep_time(mut stage: ResMut<Stage>, round: Res<Round>, time: Res<Time>) {
+    stage.dt = if is_paused(&round) { 0.0 } else { time.delta_secs().min(0.1) };
     stage.clock += stage.dt;
 }
 

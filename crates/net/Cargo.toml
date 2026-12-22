@@ -1,0 +1,8 @@
+[package]
+name = "boomboom-net"
+description = "BoomBoom over a network, with no sockets or clock of its own"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+boomboom-rules = { path = "../rules" }

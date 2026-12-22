@@ -1,6 +1,6 @@
 //! Sounds and music.
 
-use crate::{canvas::data, menu::Menu, round::Dice, round::Round};
+use crate::{canvas::data, round::Dice, round::Round};
 use bevy::prelude::*;
 use boomboom_rules::{Event, Level, Sound};
 use rodio::{Decoder, DeviceSinkBuilder, Player, cpal, mixer::Mixer};
@@ -252,10 +252,11 @@ pub fn music(mut sounds: ResMut<Sounds>, round: Res<Round>) {
     }
 }
 
-pub fn pause(menu: Res<Menu>, sounds: Res<Sounds>) {
+pub fn pause(round: Res<Round>, sounds: Res<Sounds>) {
+    let is_paused = round.rules.is_some() && round.paused;
     let music = sounds.music.iter().map(|(_, player)| player);
     for player in music.chain(sounds.effects.iter().map(|(_, player)| player)) {
-        match (menu.is_paused(), player.is_paused()) {
+        match (is_paused, player.is_paused()) {
             (true, false) => player.pause(),
             (false, true) => player.play(),
             _ => {}
@@ -314,7 +315,6 @@ mod tests {
         app.insert_resource(Sounds::listening(mixers))
             .insert_resource(Dice(boomboom_rules::Rng::new(1)))
             .init_resource::<Round>()
-            .init_resource::<Menu>()
             .add_systems(Update, (reconnect, effects, music, pause).chain());
         let has_music = |app: &App| app.world().resource::<Sounds>().music.is_some();
         // No device yet, then one, then none, then another.

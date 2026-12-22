@@ -4,13 +4,18 @@
 //! `boomboom --demo SECONDS PLAYERS WIDTH HEIGHT` plays by itself on every level and reports how smoothly it ran.
 //! `boomboom --resize` changes the size of its window and saves a picture of the last one.
 //! `boomboom --film SCRIPT FOLDER` acts out a round, always the same way, and saves pictures of it. See [`Film`].
+//! `boomboom --online host|join SECONDS PLAYERS FOLDER` plays with others started like that on this computer,
+//! over a connection as bad as BOOMBOOM_LAG says: milliseconds, further ones at random, percent lost.
+//!
 //! BOOMBOOM_CLASSIC uses the classic look for the demo, BOOMBOOM_LOW the simpler 3D one, BOOMBOOM_HDR allows HDR.
 //! BOOMBOOM_SMOOTH plays with smooth movement, and saves a picture of it.
 //! BOOMBOOM_WINDOW="x,y,width,height" says where the window goes. It never takes the focus.
 
 use crate::{
     input::Input,
+    input::Press,
     menu::{Lights, Menu, Screen},
+    online::Online,
     round::{Dice, Round},
     players::Source,
     settings::{Display, Quality, Settings},
@@ -25,8 +30,11 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::{PresentMode, WindowMode, WindowResolution},
 };
-use boomboom_rules::{Config, Dir, Event, Item, ItemKind, Level, MAX_PLAYERS, Pos, Rng, World as Rules};
-use std::time::Duration;
+use boomboom_rules::{Config, Dir, Event, Item, ItemKind, Level, MAX_PLAYERS, PlayerInput, Pos, Rng, World as Rules};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 #[allow(dead_code)]
 #[path = "../../rules/tests/common/mod.rs"]
@@ -69,6 +77,23 @@ pub fn set_up(app: &mut App) {
             .insert_resource(bevy::winit::WinitSettings::continuous())
             .add_systems(Startup, |mut window: Single<&mut Window>| window.present_mode = PresentMode::AutoNoVsync)
             .add_systems(Update, demo.after(crate::input::read).before(crate::menu::control));
+        return;
+    }
+    if let [_, flag, role, seconds, players, folder] = &args[..]
+        && flag == "--online"
+    {
+        std::fs::create_dir_all(folder).expect("the folder can be made");
+        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, ..looks() });
+        app.world_mut().resource_mut::<Sounds>().volume = 0.0;
+        app.insert_resource(Together {
+            is_host: role == "host",
+            seconds: seconds.parse().expect("seconds"),
+            players: players.parse().expect("a number"),
+            folder: folder.clone(),
+            ..default()
+        })
+        .add_systems(Update, together.after(crate::online::listen).before(crate::menu::control))
+        .add_systems(Update, watch.after(crate::round::play));
         return;
     }
     if args.get(1).is_some_and(|a| a == "--resize") {
@@ -256,6 +281,156 @@ fn demo(
         println!("music played for, between starts: {:.1?}", demo.was_heard);
         exit.write(AppExit::Success);
     }
+}
+
+/// A bad connection.
+pub struct Slow {
+    /// Milliseconds, further ones at random, and percent lost.
+    line: [u32; 3],
+    under_way: Vec<(Instant, SocketAddr, Vec<u8>)>,
+    dice: Rng,
+}
+
+impl Default for Slow {
+    fn default() -> Self {
+        let line = std::env::var("BOOMBOOM_LAG").unwrap_or_default();
+        let mut numbers = line.split(',').map(|n| n.trim().parse().unwrap_or(0));
+        let line = std::array::from_fn(|_| numbers.next().unwrap_or(0));
+        Slow { line, under_way: vec![], dice: Rng::new(3) }
+    }
+}
+
+impl Slow {
+    pub fn pass(&mut self, to: SocketAddr, bytes: &[u8]) {
+        let [delay, jitter, lost] = self.line;
+        if self.dice.below(100) >= lost {
+            let ms = delay + self.dice.below(jitter + 1);
+            self.under_way.push((Instant::now() + Duration::from_millis(ms as u64), to, bytes.to_vec()));
+        }
+    }
+
+    /// Those that have been under way for long enough.
+    pub fn due(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
+        let now = Instant::now();
+        self.under_way.extract_if(.., |m| m.0 <= now).map(|m| (m.1, m.2)).collect()
+    }
+}
+
+#[derive(Resource, Default)]
+struct Together {
+    is_host: bool,
+    seconds: f32,
+    /// How many computers to wait for.
+    players: usize,
+    folder: String,
+    bot: games::Pad,
+    dice: Option<Rng>,
+    pictures: usize,
+    frames: usize,
+    /// How far things moved in one frame, at the most, apart from real jumps.
+    moves: Vec<f32>,
+    last: Vec<Vec2>,
+    rounds: u32,
+    /// Whether there is a picture of what is said on top of a round, and of watching one.
+    seen: [bool; 2],
+}
+
+/// Goes through the menus and plays at random.
+fn together(
+    mut t: ResMut<Together>,
+    mut menu: ResMut<Menu>,
+    mut input: ResMut<Input>,
+    mut online: ResMut<Online>,
+    round: Res<Round>,
+    warm: Res<crate::scene::warm::Warm>,
+    settings: Res<Settings>,
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let now = time.elapsed_secs();
+    input.presses.clear();
+    let t = &mut *t;
+    let mut picture = |t: &mut Together, name: String| {
+        t.pictures += 1;
+        commands.spawn(Screenshot::primary_window()).observe(save(format!("{}/{name}.png", t.folder)));
+    };
+    match menu.screen {
+        Screen::Main if now > 1.0 && (warm.is_ready(&settings) || !settings.scene) => menu.open(Screen::Network),
+        // The guests wait until they have found the game.
+        Screen::Network if t.is_host || !menu.party.games.is_empty() => {
+            if t.pictures == 0 && !t.is_host {
+                picture(t, "network".into());
+            } else {
+                input.presses.push(Press::Enter);
+                // Behind "Host a Game" comes the first game found.
+                menu.selected = !t.is_host as usize;
+            }
+        }
+        // Once the lobby knows how far away everybody is.
+        Screen::Lobby if t.is_host && menu.party.players() == t.players && !menu.party.seats.iter().flatten().any(|s| s == "...") => {
+            if t.pictures == 0 {
+                picture(t, "lobby".into());
+            } else {
+                input.presses.push(Press::Enter);
+            }
+        }
+        _ => {}
+    }
+    if let Some(rules) = &round.rules {
+        let dice = t.dice.get_or_insert_with(|| Rng::new(std::process::id() as u64));
+        let steps = (time.delta_secs() * 200.0) as usize;
+        let mut presses = (None, false, false);
+        for _ in 0..steps.max(1) {
+            games::script(dice, &mut t.bot);
+            let i = &t.bot.input;
+            presses = (i.tapped.or(presses.0), i.bomb || presses.1, i.use_item || presses.2);
+        }
+        let bot = PlayerInput { tapped: presses.0, bomb: presses.1, use_item: presses.2, ..t.bot.input };
+        for slot in 0..MAX_PLAYERS {
+            input.players[slot] = if input.sources[slot].is_some() { bot } else { default() };
+        }
+        if round.is_over() && rules.now % 1000 < 20 {
+            input.presses.push(Press::Enter);
+        }
+        if t.pictures < 6 && rules.now > 1500 + 1200 * t.pictures as i64 {
+            let name = format!("round{}", t.pictures);
+            picture(t, name);
+        }
+    }
+    for (i, (is_on, name)) in [(menu.party.note(round.paused).is_some_and(|n| n.starts_with('W')), "waiting"), (menu.party.is_watching && !menu.party.is_catching_up, "watching")].into_iter().enumerate() {
+        if is_on && !t.seen[i] {
+            t.seen[i] = true;
+            picture(t, name.into());
+        }
+    }
+    if now > t.seconds {
+        let game = online.guest().and_then(|g| g.game().map(|r| (g.ping(), r.corrections, r.number, (r.world().now - r.certain().now) / 5)));
+        t.moves.sort_by(f32::total_cmp);
+        let at = |share: f32| t.moves.get((t.moves.len() as f32 * share) as usize).copied().unwrap_or_default();
+        println!(
+            "{} frames, {} rounds, players moved up to {:.3} tiles in 99% and {:.3} in 99.9% of frames; ping, corrections, round, steps guessed: {game:?}; trouble: {:?}",
+            t.frames, t.rounds, at(0.99), at(0.999), menu.party.trouble
+        );
+        exit.write(AppExit::Success);
+    }
+}
+
+/// Measures how evenly things move.
+fn watch(mut t: ResMut<Together>, round: Res<Round>, mut number: Local<u32>) {
+    if round.rules.is_none() {
+        return;
+    }
+    t.frames += 1;
+    let spots = round.spots().players;
+    if *number == round.number {
+        let moves: Vec<f32> = t.last.iter().zip(&spots).map(|(a, b)| a.distance(*b)).filter(|d| *d > 0.0).collect();
+        t.moves.extend(moves);
+    } else {
+        *number = round.number;
+        t.rounds += 1;
+    }
+    t.last = spots;
 }
 
 /// Resizes the window while it runs.

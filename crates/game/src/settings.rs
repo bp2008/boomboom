@@ -61,6 +61,8 @@ pub struct Settings {
     pub display: Display,
     /// Size of the window when it is one.
     pub window: (u32, u32),
+    /// The host that was typed in last.
+    pub address: String,
 }
 
 impl Default for Settings {
@@ -81,6 +83,7 @@ impl Default for Settings {
             controls: default(),
             display: default(),
             window: (1280, 720),
+            address: String::new(),
         }
     }
 }
@@ -144,7 +147,7 @@ impl Settings {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
             "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
-             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\n",
+             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\n",
             self.ties,
             self.veteran,
             self.smooth,
@@ -157,7 +160,8 @@ impl Settings {
             self.quality == Quality::High,
             self.hdr,
             self.window.0,
-            self.window.1
+            self.window.1,
+            self.address
         );
         for (i, (wins, control)) in self.wins.iter().zip(self.controls).enumerate() {
             text += &format!("wins_{n}={wins}\nplayer_{n}={}\n", control.save(), n = i + 1);
@@ -201,6 +205,7 @@ impl Settings {
                 "board_width" => read(value, &mut s.width),
                 "board_height" => read(value, &mut s.height),
                 "display" => s.display = Display::ALL.into_iter().find(|d| d.key() == value.trim()).unwrap_or_default(),
+                "join_address" => s.address = value.trim().into(),
                 "window_width" => read(value, &mut s.window.0),
                 "window_height" => read(value, &mut s.window.1),
                 _ => {}
@@ -271,6 +276,7 @@ mod tests {
             controls: std::array::from_fn(|i| if i == 6 { Control::Fixed(Source::Pad(2)) } else { Control::Nobody }),
             display: Display::Window,
             window: (1000, 700),
+            address: "192.168.1.5:26261".into(),
         };
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());

@@ -7,6 +7,7 @@ mod capture;
 mod classic;
 mod input;
 mod menu;
+mod online;
 mod players;
 mod round;
 mod scene;
@@ -51,17 +52,19 @@ fn main() {
         .init_resource::<input::Input>()
         .init_resource::<round::Round>()
         .init_resource::<menu::Menu>()
+        .init_resource::<online::Online>()
         .init_resource::<menu::Lights>()
         .add_systems(
             Update,
             (
-                (canvas::measure, window_mode, swap_look, input::read, menu::point, menu::control, round::play).chain(),
+                (canvas::measure, window_mode, swap_look, input::read, menu::point, online::listen, menu::control, round::play, online::tell).chain(),
                 (sound::reconnect, sound::effects, sound::music, sound::pause).chain(),
                 scene::systems(),
                 (menu::move_lights, classic::draw, menu::draw, canvas::flush).chain(),
             )
                 .chain(),
         )
+        .add_systems(Last, online::quit)
         .add_systems(Last, |mut exit: MessageReader<AppExit>, settings: Res<Settings>| {
             if exit.read().count() > 0 {
                 settings.save(); // for the size of the window

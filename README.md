@@ -4,7 +4,7 @@ A bomberman clone which I originally released on the Ouya console in 2013.  Like
 
 This branch holds a new version written in Rust, which needs nothing installed to run.  It plays by the same rules as the Java original, whose source is also still here, and has a new 3D look next to the original one.
 
-Up to eight people can play, each with a gamepad.  One keyboard has room for two of them.
+Up to eight people can play, on one computer or over a network, each with a gamepad.  One keyboard has room for two of them.
 
 ![screenshot of main menu](https://i.imgur.com/jvp858D.jpg)
 
@@ -36,6 +36,18 @@ Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first
 
 "Movement" under "Options" switches between smooth movement, which is a prototype, and the classic steps from tile to tile.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it.
 
+## Playing over a network
+
+1. One player opens "Network Game" and chooses "Host a Game".  Windows may ask whether BoomBoom may use the network.  Allow it on private networks.
+2. The others open "Network Game" too.  Games on the same network show up there by themselves.  If one does not, choose "Join Address" and type the address the host sees.
+3. When everybody is there, the host chooses "Play".
+
+Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the level, grid and rules.  Whoever joins during a round watches until the next one.
+
+Over the internet, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Without access to the router, a VPN such as Tailscale makes the computers act as if they were on one network.  Nothing is encrypted and there is no password, so whoever knows the address can join.
+
+[docs/network-play.md](docs/network-play.md) describes how it works and what was decided.
+
 ## Building the new version
 
 Install [Rust](https://rustup.rs/), then:
@@ -47,6 +59,7 @@ Install [Rust](https://rustup.rs/), then:
 What is where:
 
 * `crates/rules` has the rules of the game and nothing else.  Its tests play whole rounds and check every step against the Java version.
+* `crates/net` keeps a round the same on several computers.  Its tests play over simulated connections that delay, lose and repeat messages.
 * `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.  The 3D look is in `src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.
 * `tools/java-oracle` runs the Java version for comparison.  `run.ps1` records its rounds for the tests, and `compare-look.ps1` compares pictures of both versions.  They need a JDK and the runnable jar described below.
 * `prototype-3d` is the early experiment that the 3D look grew out of, and also tries out ray tracing.

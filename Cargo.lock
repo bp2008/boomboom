@@ -1670,8 +1670,16 @@ name = "boomboom"
 version = "2.0.0"
 dependencies = [
  "bevy",
+ "boomboom-net",
  "boomboom-rules",
  "rodio",
+]
+
+[[package]]
+name = "boomboom-net"
+version = "2.0.0"
+dependencies = [
+ "boomboom-rules",
 ]
 
 [[package]]

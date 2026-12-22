@@ -105,7 +105,8 @@ pub fn next(controls: &Controls, slot: usize, pads: &[bool; MAX_PLAYERS], forwar
     choices[(place + if forward { 1 } else { choices.len() - 1 }) % choices.len()]
 }
 
-pub fn resolve(controls: &Controls, pads: &[bool; MAX_PLAYERS]) -> Sources {
+/// Those on automatic get a part of the keyboard only while there are fewer than `least` players.
+pub fn resolve(controls: &Controls, pads: &[bool; MAX_PLAYERS], least: usize) -> Sources {
     let mut sources: Sources = controls.map(|c| match c {
         Control::Fixed(Source::Pad(n)) if !pads[n] => None,
         Control::Fixed(source) => Some(source),
@@ -122,7 +123,7 @@ pub fn resolve(controls: &Controls, pads: &[bool; MAX_PLAYERS]) -> Sources {
     for keys in [Keys::Wasd, Keys::Numpad] {
         let taken = sources.iter().flatten().any(|s| matches!(s, Source::Keys(k) if k.same_half(keys)));
         if !taken
-            && sources.iter().flatten().count() < 2
+            && sources.iter().flatten().count() < least
             && let Some(slot) = free(&sources)
         {
             sources[slot] = Some(Source::Keys(keys));
@@ -144,7 +145,7 @@ mod tests {
         std::array::from_fn(|i| i < n)
     }
     fn playing(controls: &Controls, n: usize) -> Vec<(usize, Source)> {
-        resolve(controls, &pads(n)).into_iter().enumerate().filter_map(|(i, s)| Some((i, s?))).collect()
+        resolve(controls, &pads(n), 2).into_iter().enumerate().filter_map(|(i, s)| Some((i, s?))).collect()
     }
 
     #[test]
@@ -154,6 +155,13 @@ mod tests {
         assert_eq!(playing(&auto, 1), [(0, Source::Pad(0)), (1, WASD)]);
         assert_eq!(playing(&auto, 2), [(0, Source::Pad(0)), (1, Source::Pad(1))]);
         assert_eq!(playing(&auto, 8).len(), 8);
+    }
+
+    #[test]
+    fn one_person_is_enough_to_play_with_other_computers() {
+        let playing = |n| resolve(&Controls::default(), &pads(n), 1).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!((playing(0), playing(1)), (vec![WASD], vec![Source::Pad(0)]));
+        assert_eq!(playing(3).len(), 3);
     }
 
     #[test]

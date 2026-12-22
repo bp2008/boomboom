@@ -55,6 +55,7 @@ pub fn play(line: &str, mut each: impl FnMut(usize, u64, &World)) {
             width: width as i32,
             height: height as i32,
             veteran: veteran == 1,
+            smooth: false,
         },
         seed,
     );

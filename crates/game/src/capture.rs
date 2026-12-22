@@ -3,6 +3,7 @@
 //! `boomboom --capture SCENES FOLDER` draws the scenes in tools/java-oracle/scenes.txt to files.
 //! `boomboom --demo SECONDS PLAYERS WIDTH HEIGHT` plays by itself on every level and reports how smoothly it ran.
 //! `boomboom --resize` changes the size of its window and saves a picture of the last one.
+//! BOOMBOOM_SMOOTH plays with smooth movement, and saves a picture of it.
 //! BOOMBOOM_WINDOW="x,y,width,height" says where the window goes. It never takes the focus.
 
 use crate::{
@@ -57,7 +58,7 @@ pub fn set_up(app: &mut App) {
         app.insert_resource(Settings { display: Display::Window, width, height, ..default() });
         // Sounds are really played, only silently.
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
-        app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
+        app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, between: [0; MAX_PLAYERS + 1], photographed: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
             .insert_resource(Dice(Rng::new(1)))
             // Windows without the focus would otherwise be held back to 60 frames per second.
             .insert_resource(bevy::winit::WinitSettings::continuous())
@@ -124,6 +125,7 @@ fn run(
                 "MainMenu" => Screen::Main,
                 "Options" => Screen::Options,
                 "Players" => Screen::Players,
+                "Pause" => Screen::Pause,
                 "Grid" => Screen::Grid,
                 "ItemGuide" => Screen::ItemGuide,
                 "Credits" => Screen::Credits,
@@ -164,6 +166,9 @@ struct Demo {
     /// How far the music got before each time it started again.
     was_heard: Vec<Duration>,
     disconnected: bool,
+    /// Frames with this many players between two tiles.
+    between: [usize; MAX_PLAYERS + 1],
+    photographed: bool,
     rounds: usize,
     bots: [games::Pad; MAX_PLAYERS],
 }
@@ -177,6 +182,7 @@ fn demo(
     mut dice: ResMut<Dice>,
     time: Res<Time<Real>>,
     sounds: Res<Sounds>,
+    mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     // Loading does not count.
@@ -194,6 +200,13 @@ fn demo(
         Some(before) if heard >= *before => *before = heard,
         _ => demo.was_heard.push(heard),
     }
+    let between = round.spots().players.iter().filter(|p| p.fract_gl().max_element() > 0.05 && p.fract_gl().max_element() < 0.95).count();
+    demo.between[between] += 1;
+    // Once enough of them are on the move.
+    if settings.smooth && !demo.photographed && between * 2 >= demo.players && demo.rounds > 1 {
+        demo.photographed = true;
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk("target/scenes/smooth.png"));
+    }
     // Halfway through a round, as if somebody plugged in headphones.
     if !demo.disconnected && time.elapsed_secs() > 2.0 + demo.seconds / 2.0 {
         demo.disconnected = true;
@@ -201,6 +214,7 @@ fn demo(
     }
     let per_level = demo.seconds / Level::ALL.len() as f32;
     if round.rules.as_ref().is_none_or(|r| r.is_over() || r.now as f32 > per_level * 1000.0) {
+        settings.smooth = std::env::var_os("BOOMBOOM_SMOOTH").is_some();
         settings.level = Some(demo.rounds % Level::ALL.len());
         demo.rounds += 1;
         let sources = std::array::from_fn(|i| (i < demo.players).then_some(Source::Pad(i)));
@@ -222,6 +236,7 @@ fn demo(
             demo.rounds, demo.sounds, demo.playing
         );
         println!("slowest frames, ms and at which second: {:.1?}", demo.slowest);
+        println!("rounds, by players between two tiles, in frames: {:?}", demo.between);
         println!("music played for, between starts: {:.1?}", demo.was_heard);
         exit.write(AppExit::Success);
     }

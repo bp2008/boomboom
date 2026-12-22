@@ -47,6 +47,8 @@ enum Act {
     EndGame,
     Level,
     Veteran,
+    /// Smooth movement or steps.
+    Movement,
     Overscan,
     ShowScores,
     Display,
@@ -67,7 +69,7 @@ impl Act {
     /// Left and right change it, and so does choosing it.
     fn is_option(self) -> bool {
         use Act::*;
-        matches!(self, Level | Veteran | Overscan | ShowScores | Display | Width | Height | Slot(_))
+        matches!(self, Level | Veteran | Movement | Overscan | ShowScores | Display | Width | Height | Slot(_))
     }
     fn is_number(self) -> bool {
         matches!(self, Act::Width | Act::Height)
@@ -265,8 +267,10 @@ impl Menu {
                     gap(),
                     gap(),
                     gap(),
+                    gap(),
                     vec![choice("Level Select: ", Act::Level), text(settings.level_name())],
                     vec![choice("Veteran Mode: ", Act::Veteran), pick(settings.veteran, "ON", "OFF")],
+                    vec![choice("Movement: ", Act::Movement), pick(settings.smooth, "Smooth", "Steps")],
                     vec![
                         choice("Grid Size: ", Act::Open(Screen::Grid)),
                         Text(format!("{} x {}", settings.width, settings.height)),
@@ -315,7 +319,11 @@ impl Menu {
                 rows.push(vec![back()]);
                 rows
             }
-            Screen::Pause => vec![vec![choice("Resume", Act::Resume)], vec![choice("End Game", Act::EndGame)]],
+            Screen::Pause => {
+                let movement = if settings.smooth { "Movement: Smooth" } else { "Movement: Steps" };
+                let lines = [("Resume", Act::Resume), (movement, Act::Movement), ("End Game", Act::EndGame)];
+                lines.map(|(t, act)| vec![choice(t, act)]).into()
+            }
         }
     }
 
@@ -376,6 +384,7 @@ fn adjust(settings: &mut Settings, act: Act, up: bool) {
             settings.level = next.checked_sub(1);
         }
         Act::Veteran => settings.veteran = !settings.veteran,
+        Act::Movement => settings.smooth = !settings.smooth,
         Act::Overscan if up => settings.overscan = (settings.overscan + 1).min(100),
         Act::Overscan => settings.overscan = settings.overscan.saturating_sub(1),
         Act::ShowScores => settings.show_scores = !settings.show_scores,
@@ -967,9 +976,23 @@ mod tests {
         // An unfinished round does not count.
         p.press(Escape);
         p.press(ArrowDown);
+        p.press(ArrowDown);
         p.press(Enter);
         assert_eq!((p.screen(), p.players()), (Screen::Main, 0));
         assert_eq!(p.settings().wins[..2], [1, 0]);
+    }
+
+    #[test]
+    fn movement_can_be_changed_during_a_round() {
+        let mut p = Player::new();
+        p.press(Enter);
+        p.press(Escape);
+        p.press(ArrowDown);
+        p.press(Enter);
+        assert_eq!((p.screen(), p.settings().smooth), (Screen::Pause, true));
+        p.press(Escape);
+        p.0.update();
+        assert!(p.0.world().resource::<Round>().rules.as_ref().unwrap().is_smooth());
     }
 
     #[test]

@@ -28,6 +28,8 @@ The size of the grid is under "Options", with a few to pick from and any odd wid
 
 Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first start the game copies them from the Java version's `settings.txt`, if that is in the current folder or next to the program.
 
+"Movement" under "Options" switches between the classic steps from tile to tile and smooth movement, which is a prototype.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it.
+
 ## Building the new version
 
 Install [Rust](https://rustup.rs/), then:

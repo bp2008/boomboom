@@ -12,11 +12,13 @@ mod item;
 mod path;
 mod player;
 mod rng;
+mod smooth;
 mod world;
 
 pub use item::{Item, ItemKind};
 pub use player::{Player, PlayerInput};
 pub use rng::Rng;
+pub use smooth::{Offset, TILE};
 pub use world::{
     Angel, AngelPhase, Bomb, Config, Event, Explosion, ExplosionKind, MAX_PLAYERS, Quake, Rocket, Shape, Sound, Square,
     Tile, World, most_players,
@@ -67,6 +69,14 @@ impl Dir {
             Dir::Down => (0, -1),
             Dir::Left => (-1, 0),
             Dir::Right => (1, 0),
+        }
+    }
+    pub const fn opposite(self) -> Dir {
+        match self {
+            Dir::Up => Dir::Down,
+            Dir::Down => Dir::Up,
+            Dir::Left => Dir::Right,
+            Dir::Right => Dir::Left,
         }
     }
     pub const fn is_vertical(self) -> bool {

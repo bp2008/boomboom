@@ -1,5 +1,5 @@
 use crate::{
-    Dir, Item, ItemKind, Level, Player, PlayerInput, Pos, Rng, TICK_MS, exact_step_delay, path, step_delay,
+    Dir, Item, ItemKind, Level, Offset, Player, PlayerInput, Pos, Rng, TICK_MS, exact_step_delay, path, step_delay,
 };
 
 /// How long an explosion stays at each strength on its way down to nothing.
@@ -19,6 +19,8 @@ pub struct Config {
     pub height: i32,
     /// One hit kills, but everybody starts fast and with two bombs.
     pub veteran: bool,
+    /// Glide between tiles instead of jumping. See docs/smooth-movement.md.
+    pub smooth: bool,
 }
 
 /// Everybody has a colour and controls of their own, which is all that keeps this from being higher.
@@ -50,7 +52,7 @@ fn spawns(width: i32, height: i32, players: usize) -> Vec<Pos> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { level: Level::Forest, players: 2, width: 21, height: 11, veteran: false }
+        Config { level: Level::Forest, players: 2, width: 21, height: 11, veteran: false, smooth: false }
     }
 }
 
@@ -82,14 +84,15 @@ pub struct Square {
 pub struct Bomb {
     pub id: u32,
     pub pos: Pos,
+    pub offset: Offset,
     pub owner: usize,
     pub kind: ItemKind,
     pub placed_at: i64,
     /// `None` for bombs that wait for the detonator.
     pub explodes_at: Option<i64>,
     pub kicked: Option<Dir>,
-    kick_delay: i64,
-    next_kick_move: i64,
+    pub(crate) kick_delay: i64,
+    pub(crate) next_kick_move: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -124,12 +127,16 @@ pub struct Explosion {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Rocket {
+    pub id: u32,
     pub pos: Pos,
+    pub offset: Offset,
     pub owner: usize,
     pub target: usize,
     pub heading: Dir,
-    move_delay: i64,
-    last_move: i64,
+    pub(crate) move_delay: i64,
+    pub(crate) last_move: i64,
+    /// Until it has left that tile. Only for smooth movement.
+    pub(crate) launched_from: Option<Pos>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -217,6 +224,7 @@ pub struct World {
     pub level: Level,
     pub width: i32,
     pub height: i32,
+    pub(crate) smooth: bool,
     /// Milliseconds since the round started.
     pub now: i64,
     pub players: Vec<Player>,
@@ -232,11 +240,12 @@ pub struct World {
     squares: Vec<Square>,
     angel_item_used: bool,
     next_bomb_id: u32,
+    next_rocket_id: u32,
 }
 
 impl World {
     pub fn new(config: Config, seed: u64) -> Self {
-        let Config { level, players, width, height, veteran } = config;
+        let Config { level, players, width, height, veteran, smooth } = config;
         assert!(width >= 3 && height >= 3 && width % 2 == 1 && height % 2 == 1, "bad board size {width}x{height}");
         let most = most_players(width, height);
         assert!((2..=most).contains(&players), "{players} players on a board for 2 to {most}");
@@ -287,6 +296,7 @@ impl World {
             level,
             width,
             height,
+            smooth,
             now: 0,
             players: spawns.iter().map(|s| Player::new(*s, veteran)).collect(),
             bombs: vec![],
@@ -299,6 +309,7 @@ impl World {
             squares,
             angel_item_used: false,
             next_bomb_id: 0,
+            next_rocket_id: 0,
         }
     }
 
@@ -405,7 +416,7 @@ impl World {
         for i in 0..self.players.len() {
             if self.players[i].is_sick() {
                 for j in 0..self.players.len() {
-                    if j != i && self.players[j].pos == self.players[i].pos {
+                    if j != i && self.touching(i, j) {
                         self.players[j].infect(self.now);
                     }
                 }
@@ -424,8 +435,8 @@ impl World {
         }
         let mut hit_rocket = false;
         while let Some(i) = self.rockets.iter().position(|r| r.pos == p) {
-            self.rockets.remove(i);
-            self.explode_rocket(p, None);
+            let rocket = self.rockets.remove(i);
+            self.explode_rocket(p, None, Self::rocket_spot(&rocket));
             hit_rocket = true;
         }
         if hit_rocket {
@@ -475,8 +486,10 @@ impl World {
             .collect();
         if !others.is_empty() {
             let other = others[self.rng.below(others.len() as u32) as usize];
-            self.players[i].pos = self.players[other].pos;
-            self.players[other].pos = here;
+            let offset = self.players[i].offset;
+            (self.players[i].pos, self.players[i].offset) = (self.players[other].pos, self.players[other].offset);
+            (self.players[other].pos, self.players[other].offset) = (here, offset);
+            (self.players[i].trail, self.players[other].trail) = (None, None);
         }
     }
 
@@ -489,6 +502,7 @@ impl World {
         }
         let nearest = self.squares().filter(|(_, s)| s.tile == Tile::Empty).min_by_key(|(p, _)| p.distance(to));
         self.players[i].pos = nearest.map_or(to, |(p, _)| p);
+        (self.players[i].offset, self.players[i].trail) = (Offset::default(), None);
     }
 
     // --- Bombs -----------------------------------------------------------------------------------
@@ -500,6 +514,7 @@ impl World {
         self.bombs.push(Bomb {
             id,
             pos,
+            offset: Offset::default(),
             owner,
             kind: ItemKind::None,
             placed_at: self.now,
@@ -566,7 +581,9 @@ impl World {
                 self.explode_bomb(bomb);
                 continue;
             }
-            if let Some(dir) = b.kicked
+            if self.smooth {
+                self.roll_smoothly(i);
+            } else if let Some(dir) = b.kicked
                 && b.next_kick_move <= self.now
             {
                 let to = b.pos + dir;
@@ -601,6 +618,9 @@ impl World {
             }
         }
         self.square_mut(bomb.pos).bomb = None;
+        if self.smooth {
+            self.release_bomb(bomb.id, bomb.pos);
+        }
     }
 
     // --- Fire ------------------------------------------------------------------------------------
@@ -667,21 +687,26 @@ impl World {
 
     pub(crate) fn launch_rocket(&mut self, i: usize) {
         let Some(target) = self.random_enemy(i) else { return };
+        self.next_rocket_id += 1;
         self.rockets.push(Rocket {
+            id: self.next_rocket_id,
             pos: self.players[i].pos,
+            offset: self.players[i].offset,
             owner: i,
             target,
             heading: Dir::Up,
             // Half the speed of whoever fired it.
             move_delay: (exact_step_delay(self.players[i].speed_ups) * 2.0).ceil() as i64,
             last_move: -1000,
+            launched_from: Some(self.players[i].pos),
         });
     }
 
     fn update_rockets(&mut self) {
         let mut i = 0;
         while i < self.rockets.len() {
-            if self.update_rocket(i) { i += 1 } else { drop(self.rockets.remove(i)) }
+            let flying = if self.smooth { self.fly_smoothly(i) } else { self.update_rocket(i) };
+            if flying { i += 1 } else { drop(self.rockets.remove(i)) }
         }
     }
 
@@ -692,7 +717,7 @@ impl World {
         if self.now >= r.last_move + r.move_delay {
             let path = path::find(self, pos, self.players[r.target].pos);
             let Some(next) = path.get(1).copied() else {
-                self.explode_rocket(pos, None);
+                self.explode_rocket(pos, None, Offset::default());
                 return false;
             };
             let r = &mut self.rockets[i];
@@ -709,13 +734,14 @@ impl World {
             || (0..self.players.len()).any(|j| j != owner && self.players[j].pos == pos);
         let bomb = sq.bomb;
         if hit {
-            self.explode_rocket(pos, bomb);
+            self.explode_rocket(pos, bomb, Offset::default());
         }
         !hit
     }
 
     /// Setting off a bomb is only for rockets that ran into one.
-    fn explode_rocket(&mut self, pos: Pos, bomb: Option<u32>) {
+    /// `spot` is where exactly the rocket was, for smooth movement.
+    pub(crate) fn explode_rocket(&mut self, pos: Pos, bomb: Option<u32>, spot: Offset) {
         self.sound(Sound::Bomb);
         let sq = self.square(pos).expect("rockets stay on the board");
         let (tile, has_item) = (sq.tile, sq.item.kind != ItemKind::None);
@@ -732,7 +758,7 @@ impl World {
             self.explode_bomb(bomb);
         }
         for i in 0..self.players.len() {
-            if self.players[i].pos == pos {
+            if self.in_rocket_blast(i, pos, spot) {
                 self.hurt(i, ROCKET_DAMAGE, ExplosionKind::Rocket);
             }
         }
@@ -805,6 +831,9 @@ impl World {
             return;
         }
         *quake = Quake { since: now, shuffled: true };
+        if self.smooth {
+            self.settle();
+        }
         // Try again if the living players ended up walled off from each other.
         for _ in 0..25 {
             self.shuffle();
@@ -894,6 +923,9 @@ impl World {
         }
         out(self.angel.as_ref().map_or(-1, |a| a.phase as i64));
         out(self.quake.as_ref().map_or(-1, |q| q.shuffled as i64));
+        if self.smooth {
+            self.write_offsets(out);
+        }
     }
 
     /// For tests and tools: puts an item on an empty tile that has none.

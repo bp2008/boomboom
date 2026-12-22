@@ -114,7 +114,7 @@ impl Board<'_> {
         }
     }
 
-    fn player(&mut self, rules: &Rules, slot: usize, player: &Player) {
+    fn player(&mut self, rules: &Rules, slot: usize, player: &Player, spot: Vec2) {
         let frozen = player.is_frozen(rules.now);
         let (frame, turn) = match player.slipping.filter(|_| frozen) {
             Some(Dir::Up | Dir::Left) => (10, -90.0),
@@ -139,15 +139,15 @@ impl Board<'_> {
         };
         let snow = rules.level == Level::Snow;
         let laser = player.item.kind == ItemKind::Laser && player.item.charges > 0;
-        let at = self.corner + Vec2::new(player.pos.x as f32, player.pos.y as f32) * self.tile;
+        let at = self.corner + spot * self.tile;
         let look = Look { slot, frame, turn, skin, angel: player.has_angel, snow, laser };
         draw_person(self.canvas, self.atlas, look, at, self.tile);
     }
 
-    fn bomb(&mut self, now: i64, bomb: &Bomb) {
+    fn bomb(&mut self, now: i64, bomb: &Bomb, spot: Vec2) {
         let frame = [2, 1, 0, 1][((now - bomb.placed_at) / 250 % 4) as usize];
         let name = if bomb.kind == ItemKind::Detonator { "Detonator" } else { "Bomb" };
-        self.draw(name, frame, bomb.pos.x as f32, bomb.pos.y as f32, WHITE);
+        self.draw(name, frame, spot.x, spot.y, WHITE);
     }
 
     fn angel(&mut self, rules: &Rules, angel: &Angel) {
@@ -292,14 +292,15 @@ pub fn draw(
     }
     let mut board = Board { canvas: &mut canvas, atlas: &atlas, corner, tile };
     board.squares(rules);
+    let spots = round.spots();
     for (i, player) in rules.players.iter().enumerate() {
-        board.player(rules, round.slots[i], player);
+        board.player(rules, round.slots[i], player, spots.players[i]);
     }
-    for rocket in &rules.rockets {
-        board.draw("Rocket", rocket.heading as usize, rocket.pos.x as f32, rocket.pos.y as f32, WHITE);
+    for (rocket, (_, spot)) in rules.rockets.iter().zip(&spots.rockets) {
+        board.draw("Rocket", rocket.heading as usize, spot.x, spot.y, WHITE);
     }
-    for bomb in &rules.bombs {
-        board.bomb(rules.now, bomb);
+    for (bomb, (_, spot)) in rules.bombs.iter().zip(&spots.bombs) {
+        board.bomb(rules.now, bomb, *spot);
     }
     if let Some(angel) = &rules.angel {
         board.angel(rules, angel);

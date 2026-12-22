@@ -1,4 +1,4 @@
-use crate::{Dir, ExplosionKind, Item, ItemKind, Pos, Sound, World, step_delay, world::Blocked};
+use crate::{Dir, ExplosionKind, Item, ItemKind, Offset, Pos, Sound, World, step_delay, world::Blocked};
 
 const DISEASE_MS: i64 = 15_000;
 const SLIP_MS: i64 = 2_500;
@@ -31,7 +31,10 @@ pub struct PlayerInput {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Player {
+    /// The tile the player is on. All rules about tiles go by this one.
     pub pos: Pos,
+    /// Where on it. Always the middle, unless movement is smooth.
+    pub offset: Offset,
     pub spawn: Pos,
     pub health: i32,
     pub item: Item,
@@ -54,15 +57,20 @@ pub struct Player {
     pub(crate) next_move: i64,
     next_aura: i64,
     last_rocket: i64,
-    tapped: Option<Dir>,
+    pub(crate) tapped: Option<Dir>,
     bomb: bool,
     use_item: bool,
+    /// Only for smooth movement: the way last walked, how far without a break, and the tile left last.
+    pub(crate) heading: Dir,
+    pub(crate) walked: i32,
+    pub(crate) trail: Option<Pos>,
 }
 
 impl Player {
     pub(crate) fn new(spawn: Pos, veteran: bool) -> Self {
         Player {
             pos: spawn,
+            offset: Offset::default(),
             spawn,
             health: if veteran { 1 } else { MAX_HEALTH },
             item: Item::new(ItemKind::None, 0),
@@ -84,6 +92,9 @@ impl Player {
             tapped: None,
             bomb: false,
             use_item: false,
+            heading: Dir::Down,
+            walked: 0,
+            trail: None,
         }
     }
 
@@ -110,7 +121,7 @@ impl Player {
             self.health = (self.health + amount).min(MAX_HEALTH);
         }
     }
-    fn animate(&mut self) {
+    pub(crate) fn animate(&mut self) {
         if self.stride_back {
             self.stride -= 1;
         } else {
@@ -156,16 +167,19 @@ impl World {
             }
             p.bomb |= input.bomb;
             p.use_item |= input.use_item;
-            if !p.is_alive() {
-                return;
-            }
+        }
+        if self.smooth {
+            self.squeeze(i);
+        }
+        if !self.players[i].is_alive() {
+            return;
         }
 
         // The angel's aura burns anyone sharing the tile.
         if self.players[i].has_angel && now >= self.players[i].next_aura {
             self.players[i].next_aura = now + AURA_MS;
             for other in 0..self.players.len() {
-                if other != i && self.players[other].pos == self.players[i].pos {
+                if other != i && self.touching(i, other) {
                     self.hurt(other, 2, ExplosionKind::Aura);
                 }
             }
@@ -195,7 +209,11 @@ impl World {
             self.drop_bombs(i);
         }
 
-        self.walk(i, input, frozen);
+        if self.smooth {
+            self.walk_smoothly(i, input, frozen);
+        } else {
+            self.walk(i, input, frozen);
+        }
 
         if !helpless && let Some(dir) = input.face {
             self.players[i].facing = dir;
@@ -296,7 +314,7 @@ impl World {
         true
     }
 
-    fn slip(&mut self, i: usize, dir: Dir) {
+    pub(crate) fn slip(&mut self, i: usize, dir: Dir) {
         self.sound(Sound::Slip);
         let now = self.now;
         self.players[i].freeze(now, SLIP_MS);
@@ -305,7 +323,7 @@ impl World {
 
     /// Freezes one other player on the same tile. True if there was one.
     fn touch_with_popsicle(&mut self, i: usize) -> bool {
-        let here = |j: &usize| *j != i && self.players[*j].pos == self.players[i].pos && self.players[*j].is_alive();
+        let here = |j: &usize| *j != i && self.touching(i, *j) && self.players[*j].is_alive();
         let touching: Vec<usize> = (0..self.players.len()).filter(here).collect();
         if touching.is_empty() {
             return false;

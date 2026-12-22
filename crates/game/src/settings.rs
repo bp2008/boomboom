@@ -36,6 +36,8 @@ pub struct Settings {
     /// Index into [`Level::ALL`], or `None` for a random one each round.
     pub level: Option<usize>,
     pub veteran: bool,
+    /// Glide between tiles instead of jumping.
+    pub smooth: bool,
     /// 0 to 100. How far to shrink the picture for televisions that cut off the edges.
     pub overscan: u32,
     pub show_scores: bool,
@@ -55,6 +57,7 @@ impl Default for Settings {
             ties: 0,
             level: None,
             veteran: false,
+            smooth: false,
             overscan: 0,
             show_scores: true,
             width: 21,
@@ -118,10 +121,11 @@ impl Settings {
     fn text(&self) -> String {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
-            "ties={}\nlevel={level}\nveteran={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
+            "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
              display={}\nwindow_width={}\nwindow_height={}\n",
             self.ties,
             self.veteran,
+            self.smooth,
             self.overscan,
             self.show_scores,
             self.width,
@@ -162,6 +166,7 @@ impl Settings {
                 "ties" => read(value, &mut s.ties),
                 "level" => read(value, &mut level),
                 "veteran" => read(value, &mut s.veteran),
+                "smooth_movement" => read(value, &mut s.smooth),
                 "overscan" => read(value, &mut s.overscan),
                 "show_scores" => read(value, &mut s.show_scores),
                 "board_width" => read(value, &mut s.width),
@@ -225,6 +230,7 @@ mod tests {
             ties: 5,
             level: Some(3),
             veteran: true,
+            smooth: true,
             overscan: 7,
             show_scores: false,
             width: 25,

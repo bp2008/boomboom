@@ -30,4 +30,9 @@ features = [
     "x11",
     "wayland",
     "2d_bevy_render",
+    # For the 3D look.
+    "bevy_pbr",
+    "bevy_light",
+    "bevy_anti_alias",
+    "bevy_mikktspace",
 ]

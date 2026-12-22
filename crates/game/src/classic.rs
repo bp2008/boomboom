@@ -12,10 +12,10 @@ use boomboom_rules::{
 };
 
 /// Height of the bar at the top.
-const BAR: f32 = 74.285_71;
+pub const BAR: f32 = 74.285_71;
 
 /// Hair, clothes and winter hat of each player.
-const PLAYER_COLOURS: [[Rgba; 3]; MAX_PLAYERS] = [
+pub const PLAYER_COLOURS: [[Rgba; 3]; MAX_PLAYERS] = [
     [rgb(13, 13, 147), rgb(147, 13, 13), rgb(1, 100, 225)],
     [rgb(0, 0, 0), [0.5, 0.5, 0.5, 1.0], rgb(221, 0, 0)],
     [rgb(13, 103, 13), rgb(13, 177, 13), rgb(1, 215, 1)],
@@ -267,8 +267,13 @@ pub fn draw(
     font: Res<Font>,
     settings: Res<Settings>,
     session: Res<Session>,
+    scene: Option<Res<crate::scene::Stage>>,
 ) {
     let Some(rules) = &round.rules else { return };
+    if scene.is_some_and(|stage| stage.is_shown()) {
+        // The 3D look shows everything but this.
+        return draw_bar(&mut canvas, &font, &round, rules, &settings, &session);
+    }
     if rules.level == Level::BoomBoom {
         canvas.backdrop();
     }

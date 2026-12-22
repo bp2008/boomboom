@@ -1,6 +1,6 @@
 # Smooth movement
 
-A prototype to find out whether BoomBoom should keep its steps from tile to tile.  Switch it with "Movement" under "Options", or in the pause menu during a round.  The classic movement is untouched, and still matches the Java game step for step.
+A prototype to find out whether BoomBoom should keep its steps from tile to tile.  It is on unless you switch it off with "Movement" under "Options", or in the pause menu during a round.  The classic movement is untouched, and still matches the Java game step for step.
 
 These are the decisions made for it.  The numbers are used in `crates/rules/src/smooth.rs` too, and `crates/rules/src/smooth/tests.rs` tests nearly all of them.
 

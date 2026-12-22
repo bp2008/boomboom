@@ -24,6 +24,14 @@ impl Display {
     }
 }
 
+/// Of the 3D look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Quality {
+    Low,
+    #[default]
+    High,
+}
+
 /// Board sizes to choose from. Any other can be typed in.
 pub const GRIDS: [(&str, i32, i32); 5] =
     [("Small", 13, 7), ("Classic", 21, 11), ("Wide", 27, 11), ("Large", 25, 13), ("Huge", 35, 19)];
@@ -41,6 +49,11 @@ pub struct Settings {
     /// 0 to 100. How far to shrink the picture for televisions that cut off the edges.
     pub overscan: u32,
     pub show_scores: bool,
+    /// The 3D look instead of the classic one.
+    pub scene: bool,
+    pub quality: Quality,
+    /// Brighter highlights in the 3D look, on displays that can show them.
+    pub hdr: bool,
     /// The board, in tiles.
     pub width: i32,
     pub height: i32,
@@ -57,9 +70,12 @@ impl Default for Settings {
             ties: 0,
             level: None,
             veteran: false,
-            smooth: false,
+            smooth: true,
             overscan: 0,
             show_scores: true,
+            scene: true,
+            quality: default(),
+            hdr: true,
             width: 21,
             height: 11,
             controls: default(),
@@ -94,6 +110,12 @@ pub fn side(n: i32) -> i32 {
 }
 
 impl Settings {
+    /// Whether nothing has been saved yet.
+    #[cfg_attr(feature = "capture", allow(dead_code))]
+    pub fn is_first_start() -> bool {
+        !folder().is_some_and(|f| f.join("settings.txt").exists())
+    }
+
     pub fn load() -> Self {
         if let Some(text) = folder().and_then(|f| fs::read_to_string(f.join("settings.txt")).ok()) {
             return Self::parse(&text);
@@ -122,7 +144,7 @@ impl Settings {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
             "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
-             display={}\nwindow_width={}\nwindow_height={}\n",
+             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\n",
             self.ties,
             self.veteran,
             self.smooth,
@@ -131,6 +153,9 @@ impl Settings {
             self.width,
             self.height,
             self.display.key(),
+            self.scene,
+            self.quality == Quality::High,
+            self.hdr,
             self.window.0,
             self.window.1
         );
@@ -149,6 +174,7 @@ impl Settings {
         }
         let mut s = Settings::default();
         let mut level = -1i32;
+        let mut high = true;
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let key = key.trim();
             let slot = |prefix| {
@@ -169,6 +195,9 @@ impl Settings {
                 "smooth_movement" => read(value, &mut s.smooth),
                 "overscan" => read(value, &mut s.overscan),
                 "show_scores" => read(value, &mut s.show_scores),
+                "scene" => read(value, &mut s.scene),
+                "high_quality" => read(value, &mut high),
+                "hdr" => read(value, &mut s.hdr),
                 "board_width" => read(value, &mut s.width),
                 "board_height" => read(value, &mut s.height),
                 "display" => s.display = Display::ALL.into_iter().find(|d| d.key() == value.trim()).unwrap_or_default(),
@@ -178,6 +207,7 @@ impl Settings {
             }
         }
         s.level = usize::try_from(level).ok().filter(|l| *l < Level::ALL.len());
+        s.quality = if high { Quality::High } else { Quality::Low };
         s.overscan = s.overscan.min(100);
         (s.width, s.height) = (side(s.width), side(s.height));
         s.window = (s.window.0.clamp(320, 16_384), s.window.1.clamp(180, 16_384));
@@ -230,9 +260,12 @@ mod tests {
             ties: 5,
             level: Some(3),
             veteran: true,
-            smooth: true,
+            smooth: false,
             overscan: 7,
             show_scores: false,
+            scene: false,
+            quality: Quality::Low,
+            hdr: false,
             width: 25,
             height: 13,
             controls: std::array::from_fn(|i| if i == 6 { Control::Fixed(Source::Pad(2)) } else { Control::Nobody }),

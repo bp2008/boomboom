@@ -80,6 +80,12 @@ pub struct Square {
     was_burning: bool,
 }
 
+impl Square {
+    pub fn is_burning(&self) -> bool {
+        self.fires > 0
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Bomb {
     pub id: u32,

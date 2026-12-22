@@ -19,7 +19,7 @@ pub use item::{Item, ItemKind};
 pub use player::{Player, PlayerInput};
 pub use rng::Rng;
 pub use smooth::{Offset, TILE};
-pub use world::{
+pub use world::{FADE_MS, 
     Angel, AngelPhase, Bomb, Config, Event, Explosion, ExplosionKind, MAX_PLAYERS, Quake, Rocket, Shape, Sound, Square,
     Tile, World, most_players,
 };

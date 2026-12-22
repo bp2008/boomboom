@@ -2,13 +2,15 @@
 
 A bomberman clone which I originally released on the Ouya console in 2013.  Like the Ouya console, this game was very unpopular.
 
-This branch holds a new version written in Rust, which needs nothing installed to run.  It plays by the same rules and has the same look as the Java original, whose source is also still here.
+This branch holds a new version written in Rust, which needs nothing installed to run.  It plays by the same rules as the Java original, whose source is also still here, and has a new 3D look next to the original one.
 
 Up to eight people can play, each with a gamepad.  One keyboard has room for two of them.
 
 ![screenshot of main menu](https://i.imgur.com/jvp858D.jpg)
 
 ![screenshot of gameplay](https://i.imgur.com/w05opBH.jpg)
+
+![screenshot of the 3D look](docs/3d.jpg)
 
 ## Controls
 
@@ -26,9 +28,11 @@ A gamepad joins with its first button press.  Without any choices made, gamepads
 
 The size of the grid is under "Options", with a few to pick from and any odd width and height from 5 to 99.  Grids too small for everybody get wider.  The game runs in a window of any size, in a fullscreen window or fullscreen.  F11 or Alt+Enter switches between a window and the last of the other two.
 
+F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  So far the 3D look has one theme, the temple, which it uses for every level.
+
 Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first start the game copies them from the Java version's `settings.txt`, if that is in the current folder or next to the program.
 
-"Movement" under "Options" switches between the classic steps from tile to tile and smooth movement, which is a prototype.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it.
+"Movement" under "Options" switches between smooth movement, which is a prototype, and the classic steps from tile to tile.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it.
 
 ## Building the new version
 
@@ -41,9 +45,9 @@ Install [Rust](https://rustup.rs/), then:
 What is where:
 
 * `crates/rules` has the rules of the game and nothing else.  Its tests play whole rounds and check every step against the Java version.
-* `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.
+* `crates/game` has the graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine.  The 3D look is in `src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.
 * `tools/java-oracle` runs the Java version for comparison.  `run.ps1` records its rounds for the tests, and `compare-look.ps1` compares pictures of both versions.  They need a JDK and the runnable jar described below.
-* `prototype-3d` is an early experiment with 3D graphics.
+* `prototype-3d` is the early experiment that the 3D look grew out of, and also tries out ray tracing.
 
 ## Building the Java version
 

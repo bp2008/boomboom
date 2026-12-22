@@ -145,7 +145,7 @@ pub struct Atlas(HashMap<&'static str, Vec<Region>>);
 
 impl Atlas {
     /// Reads libGDX's text format: a name, then indented "key: value" lines.
-    fn parse(text: &'static str) -> Self {
+    pub fn parse(text: &'static str) -> Self {
         let mut found: HashMap<&str, Vec<(i32, Region)>> = HashMap::new();
         let mut name = "";
         let mut corner = Vec2::ZERO;
@@ -320,6 +320,8 @@ impl Plugin for CanvasPlugin {
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn((
                     Camera2d,
+                    // Over the 3D look, if that is on.
+                    Camera { order: 1, ..default() },
                     Hdr,
                     Msaa::Off,
                     (Tonemapping::None, DebandDither::Disabled),
@@ -336,8 +338,9 @@ impl Plugin for CanvasPlugin {
 
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default)]
 #[extract_app(RenderApp)]
-struct ToLight {
-    unused: Vec4,
+pub struct ToLight {
+    /// 1 while the display shows HDR.
+    pub hdr: Vec4,
 }
 
 impl FullscreenMaterial for ToLight {

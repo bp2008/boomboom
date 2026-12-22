@@ -62,6 +62,8 @@ pub struct Round {
     pub rules: Option<Rules>,
     /// The slot of each player in the round. Players are counted without gaps, slots may have some.
     pub slots: Vec<usize>,
+    /// Goes up with every round, to tell them apart.
+    pub number: u32,
     /// What happened this frame.
     pub events: Vec<Event>,
     spare_ms: f64,
@@ -77,7 +79,7 @@ impl Round {
         let level = Level::ALL[settings.level.unwrap_or_else(|| dice.below(Level::ALL.len()))];
         let config = Config { level, players: slots.len(), width, height, veteran: settings.veteran, smooth: settings.smooth };
         let seed = (dice.0.next_u32() as u64) << 32 | dice.0.next_u32() as u64;
-        *self = Round { rules: Some(Rules::new(config, seed)), slots, ..default() };
+        *self = Round { rules: Some(Rules::new(config, seed)), slots, number: self.number + 1, ..default() };
     }
 
     /// Leaves the round, counting it if it was decided.

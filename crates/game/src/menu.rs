@@ -6,7 +6,7 @@ use crate::{
     input::{Input, Press},
     players::{Control, Source, assign, next, resolve},
     round::{Dice, Round},
-    settings::{Display, GRIDS, SIDES, Session, Settings, side},
+    settings::{Display, GRIDS, Quality, SIDES, Session, Settings, side},
 };
 use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*, window::CursorOptions};
 use boomboom_rules::{Dir, ItemKind, Level, MAX_PLAYERS, most_players};
@@ -17,6 +17,7 @@ pub enum Screen {
     Players,
     Options,
     Grid,
+    Graphics,
     ItemGuide,
     Credits,
     Scores,
@@ -30,7 +31,7 @@ impl Screen {
     /// Where "back" leads.
     fn parent(self) -> Screen {
         match self {
-            Screen::Grid => Screen::Options,
+            Screen::Grid | Screen::Graphics => Screen::Options,
             Screen::Pause => Screen::Playing,
             _ => Screen::Main,
         }
@@ -49,6 +50,10 @@ enum Act {
     Veteran,
     /// Smooth movement or steps.
     Movement,
+    /// The classic look or 3D.
+    Look,
+    Quality,
+    Hdr,
     Overscan,
     ShowScores,
     Display,
@@ -69,7 +74,7 @@ impl Act {
     /// Left and right change it, and so does choosing it.
     fn is_option(self) -> bool {
         use Act::*;
-        matches!(self, Level | Veteran | Movement | Overscan | ShowScores | Display | Width | Height | Slot(_))
+        matches!(self, Level | Veteran | Movement | Look | Quality | Hdr | Overscan | ShowScores | Display | Width | Height | Slot(_))
     }
     fn is_number(self) -> bool {
         matches!(self, Act::Width | Act::Height)
@@ -275,10 +280,20 @@ impl Menu {
                         choice("Grid Size: ", Act::Open(Screen::Grid)),
                         Text(format!("{} x {}", settings.width, settings.height)),
                     ],
-                    vec![choice("Screen: ", Act::Display), text(settings.display.name())],
-                    vec![choice("Overscan Compensation: ", Act::Overscan), Text(settings.overscan.to_string())],
+                    vec![choice("Graphics: ", Act::Open(Screen::Graphics)), pick(settings.scene, "3D", "Classic")],
                     vec![choice("Show Scores During Game: ", Act::ShowScores), pick(settings.show_scores, "Yes", "No")],
                     vec![back()],
+                ]
+            }
+            Screen::Graphics => {
+                let pick = |yes: bool, a: &str, b: &str| Text(if yes { a } else { b }.into());
+                vec![
+                    vec![choice("Graphics: ", Act::Look), pick(settings.scene, "3D", "Classic")],
+                    vec![choice("3D Quality: ", Act::Quality), pick(settings.quality == Quality::High, "High", "Low")],
+                    vec![choice("3D HDR: ", Act::Hdr), pick(settings.hdr, "ON", "OFF")],
+                    vec![choice("Screen: ", Act::Display), text(settings.display.name())],
+                    vec![choice("Overscan Compensation: ", Act::Overscan), Text(settings.overscan.to_string())],
+                    vec![choice("Back to Options", Act::Back)],
                 ]
             }
             Screen::ItemGuide => {
@@ -321,7 +336,8 @@ impl Menu {
             }
             Screen::Pause => {
                 let movement = if settings.smooth { "Movement: Smooth" } else { "Movement: Steps" };
-                let lines = [("Resume", Act::Resume), (movement, Act::Movement), ("End Game", Act::EndGame)];
+                let look = if settings.scene { "Graphics: 3D" } else { "Graphics: Classic" };
+                let lines = [("Resume", Act::Resume), (look, Act::Look), (movement, Act::Movement), ("End Game", Act::EndGame)];
                 lines.map(|(t, act)| vec![choice(t, act)]).into()
             }
         }
@@ -341,6 +357,7 @@ impl Menu {
             (Screen::Players, _) => Some(
                 "Choose a player, then press the bomb button of the\ngamepad or keys to use. Left and right change it too.".into(),
             ),
+            (Screen::Graphics, _) => Some("F2 swaps the classic look and 3D at any time.".into()),
             (Screen::Grid, act) if act.is_number() => {
                 Some(format!("Type an odd number from {} to {},\nor press left and right.", SIDES.start(), SIDES.end()))
             }
@@ -385,6 +402,9 @@ fn adjust(settings: &mut Settings, act: Act, up: bool) {
         }
         Act::Veteran => settings.veteran = !settings.veteran,
         Act::Movement => settings.smooth = !settings.smooth,
+        Act::Look => settings.scene = !settings.scene,
+        Act::Hdr => settings.hdr = !settings.hdr,
+        Act::Quality => settings.quality = if settings.quality == Quality::High { Quality::Low } else { Quality::High },
         Act::Overscan if up => settings.overscan = (settings.overscan + 1).min(100),
         Act::Overscan => settings.overscan = settings.overscan.saturating_sub(1),
         Act::ShowScores => settings.show_scores = !settings.show_scores,
@@ -734,7 +754,7 @@ pub fn draw(
     let rows = menu.rows(&settings, &session, &input);
     let Vec2 { x: width, y: height } = canvas.size;
     if let Some(rules) = &round.rules {
-        if rules.level == Level::BoomBoom {
+        if rules.level == Level::BoomBoom && !settings.scene {
             draw_lights(&mut canvas, &lights);
         }
         if menu.is_paused() {
@@ -769,7 +789,7 @@ mod tests {
 
     #[test]
     fn every_screen_has_something_to_choose() {
-        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause] {
+        for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause] {
             for page in 0..GUIDE.len() {
                 assert!(!Menu { screen, page, ..default() }.acts().is_empty(), "{screen:?}");
             }
@@ -975,8 +995,7 @@ mod tests {
         assert!(!p.0.world().resource::<Round>().rules.as_ref().unwrap().is_over());
         // An unfinished round does not count.
         p.press(Escape);
-        p.press(ArrowDown);
-        p.press(ArrowDown);
+        p.press(ArrowUp);
         p.press(Enter);
         assert_eq!((p.screen(), p.players()), (Screen::Main, 0));
         assert_eq!(p.settings().wins[..2], [1, 0]);
@@ -989,10 +1008,13 @@ mod tests {
         p.press(Escape);
         p.press(ArrowDown);
         p.press(Enter);
-        assert_eq!((p.screen(), p.settings().smooth), (Screen::Pause, true));
+        assert_eq!((p.screen(), p.settings().scene), (Screen::Pause, false));
+        p.press(ArrowDown);
+        p.press(Enter);
+        assert_eq!((p.screen(), p.settings().smooth), (Screen::Pause, false));
         p.press(Escape);
         p.0.update();
-        assert!(p.0.world().resource::<Round>().rules.as_ref().unwrap().is_smooth());
+        assert!(!p.0.world().resource::<Round>().rules.as_ref().unwrap().is_smooth());
     }
 
     #[test]

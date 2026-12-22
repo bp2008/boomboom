@@ -9,11 +9,13 @@ mod input;
 mod menu;
 mod players;
 mod round;
+mod scene;
 mod settings;
 mod sound;
 
 use bevy::{
     prelude::*,
+    render::renderer::RenderAdapterInfo,
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode, WindowResized, WindowResizeConstraints, WindowResolution},
 };
 use settings::{Display, Settings};
@@ -41,7 +43,7 @@ fn main() {
     capture::place_window(&mut window);
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }))
-        .add_plugins(canvas::CanvasPlugin)
+        .add_plugins((canvas::CanvasPlugin, scene::ScenePlugin))
         .insert_resource(settings)
         .insert_resource(round::Dice::from_clock())
         .insert_resource(sound::Sounds::connect())
@@ -53,8 +55,9 @@ fn main() {
         .add_systems(
             Update,
             (
-                (canvas::measure, window_mode, input::read, menu::point, menu::control, round::play).chain(),
+                (canvas::measure, window_mode, swap_look, input::read, menu::point, menu::control, round::play).chain(),
                 (sound::reconnect, sound::effects, sound::music, sound::pause).chain(),
+                scene::systems(),
                 (menu::move_lights, classic::draw, menu::draw, canvas::flush).chain(),
             )
                 .chain(),
@@ -66,7 +69,28 @@ fn main() {
         });
     #[cfg(feature = "capture")]
     capture::set_up(&mut app);
+    #[cfg(not(feature = "capture"))]
+    if Settings::is_first_start() {
+        app.add_systems(Startup, suit_graphics);
+    }
     app.run();
+}
+
+/// Graphics built into the processor start with the simpler 3D look.
+#[cfg_attr(feature = "capture", allow(dead_code))]
+fn suit_graphics(adapter: Option<Res<RenderAdapterInfo>>, mut settings: ResMut<Settings>) {
+    // By name, as Bevy does not pass the type itself on.
+    if adapter.is_some_and(|a| format!("{:?}", a.device_type) != "DiscreteGpu") {
+        settings.quality = settings::Quality::Low;
+    }
+}
+
+/// F2 swaps the classic look and the 3D one at any time.
+fn swap_look(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
+    if keys.just_pressed(KeyCode::F2) {
+        settings.scene = !settings.scene;
+        settings.save();
+    }
 }
 
 /// Follows the setting, which F11 and Alt+Enter change too, and remembers the size of the window.

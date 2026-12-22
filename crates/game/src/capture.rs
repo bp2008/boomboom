@@ -3,6 +3,8 @@
 //! `boomboom --capture SCENES FOLDER` draws the scenes in tools/java-oracle/scenes.txt to files.
 //! `boomboom --demo SECONDS PLAYERS WIDTH HEIGHT` plays by itself on every level and reports how smoothly it ran.
 //! `boomboom --resize` changes the size of its window and saves a picture of the last one.
+//! `boomboom --film SCRIPT FOLDER` acts out a round, always the same way, and saves pictures of it. See [`Film`].
+//! BOOMBOOM_CLASSIC uses the classic look for the demo, BOOMBOOM_LOW the simpler 3D one, BOOMBOOM_HDR allows HDR.
 //! BOOMBOOM_SMOOTH plays with smooth movement, and saves a picture of it.
 //! BOOMBOOM_WINDOW="x,y,width,height" says where the window goes. It never takes the focus.
 
@@ -11,16 +13,19 @@ use crate::{
     menu::{Lights, Menu, Screen},
     round::{Dice, Round},
     players::Source,
-    settings::{Display, Settings},
+    settings::{Display, Quality, Settings},
     sound::Sounds,
 };
 use bevy::{
     prelude::*,
-    render::view::screenshot::{Captured, Screenshot, save_to_disk},
+    render::{
+        render_resource::TextureFormat,
+        view::screenshot::{Captured, Screenshot, ScreenshotCaptured, save_to_disk},
+    },
     time::TimeUpdateStrategy,
     window::{PresentMode, WindowMode, WindowResolution},
 };
-use boomboom_rules::{Event, Level, MAX_PLAYERS, Rng};
+use boomboom_rules::{Config, Dir, Event, Item, ItemKind, Level, MAX_PLAYERS, Pos, Rng, World as Rules};
 use std::time::Duration;
 
 #[allow(dead_code)]
@@ -55,7 +60,7 @@ pub fn set_up(app: &mut App) {
         let number = |n: &String| n.parse::<usize>().expect("a number");
         let (seconds, players) = (number(seconds) as f32, number(players));
         let (width, height) = (number(width) as i32, number(height) as i32);
-        app.insert_resource(Settings { display: Display::Window, width, height, ..default() });
+        app.insert_resource(Settings { display: Display::Window, width, height, ..looks() });
         // Sounds are really played, only silently.
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
         app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, between: [0; MAX_PLAYERS + 1], photographed: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
@@ -71,12 +76,22 @@ pub fn set_up(app: &mut App) {
         return;
     }
     let [_, flag, scenes, folder] = &args[..] else { return };
+    if flag == "--film" {
+        std::fs::create_dir_all(folder).expect("the folder can be made");
+        let lines = std::fs::read_to_string(scenes).expect("the script can be read").lines().map(String::from).collect();
+        app.world_mut().resource_mut::<Sounds>().volume = 0.0;
+        app.insert_resource(Settings { display: Display::Window, ..looks() })
+            .insert_resource(Film { lines, folder: folder.clone(), ..default() })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(16_667)))
+            .add_systems(Update, film.after(crate::input::read).before(crate::menu::control));
+        return;
+    }
     if flag != "--capture" {
         return;
     }
     std::fs::create_dir_all(folder).expect("the folder can be made");
     let scenes = std::fs::read_to_string(scenes).expect("the scenes can be read").lines().map(String::from).collect();
-    app.insert_resource(Settings { display: Display::Window, ..default() })
+    app.insert_resource(Settings { display: Display::Window, scene: false, ..default() })
         .insert_resource(Capture { scenes, folder: folder.clone(), next: 0, frames: 0 })
         // Time stands still, so nothing moves or changes colour.
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
@@ -127,6 +142,7 @@ fn run(
                 "Players" => Screen::Players,
                 "Pause" => Screen::Pause,
                 "Grid" => Screen::Grid,
+                "Graphics" => Screen::Graphics,
                 "ItemGuide" => Screen::ItemGuide,
                 "Credits" => Screen::Credits,
                 "Scores" => Screen::Scores,
@@ -260,5 +276,179 @@ fn resize(
         180 => _ = commands.spawn(Screenshot::primary_window()).observe(save_to_disk("target/scenes/resized.png")),
         240 => _ = exit.write(AppExit::Success),
         _ => {}
+    }
+}
+
+/// Saves pictures as they are, or those in HDR as they would look on an ordinary display.
+fn save(file: String) -> impl FnMut(On<ScreenshotCaptured>) {
+    move |captured| {
+        let mut image = captured.image.clone();
+        if image.texture_descriptor.format == TextureFormat::Rgb10a2Unorm {
+            let (bytes, brightest) = from_hdr(image.data.as_ref().expect("has pixels"));
+            println!("{file}: HDR, up to {brightest:.0} cd/m2");
+            image.data = Some(bytes);
+            image.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+        }
+        image.try_into_dynamic().expect("a known format").to_rgb8().save(&file).expect("can be saved");
+    }
+}
+
+/// HDR10: wide colours, and brightness up to 10000 cd/m2 on a curve called PQ. Also gives the brightest.
+fn from_hdr(pixels: &[u8]) -> (Vec<u8>, f32) {
+    let nits = |v: u32| {
+        let p = (v as f32 / 1023.0).powf(1.0 / 78.84375);
+        10_000.0 * ((p - 0.8359375).max(0.0) / (18.851_562 - 18.6875 * p)).powf(1.0 / 0.159_301_76)
+    };
+    let (mut brightest, mut bytes) = (0.0f32, vec![]);
+    for pixel in pixels.chunks(4) {
+        let v = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+        let [r, g, b] = [v & 1023, v >> 10 & 1023, v >> 20 & 1023].map(nits);
+        brightest = brightest.max(r).max(g).max(b);
+        let usual = [
+            1.6605 * r - 0.5876 * g - 0.0728 * b,
+            -0.1246 * r + 1.1329 * g - 0.0083 * b,
+            -0.0182 * r - 0.1006 * g + 1.1187 * b,
+        ];
+        bytes.extend(usual.map(|c| ((c / 203.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8));
+        bytes.push(255);
+    }
+    (bytes, brightest)
+}
+
+fn looks() -> Settings {
+    let is_set = |name: &str| std::env::var_os(name).is_some();
+    let quality = if is_set("BOOMBOOM_LOW") { Quality::Low } else { Quality::High };
+    Settings { scene: !is_set("BOOMBOOM_CLASSIC"), quality, hdr: is_set("BOOMBOOM_HDR"), ..default() }
+}
+
+/// One instruction per line, in order of time:
+///
+/// ```text
+/// start LEVEL PLAYERS WIDTH HEIGHT SEED      a new round, from which times count
+/// SECONDS give PLAYER ITEM                   into the hand
+/// SECONDS lay X Y ITEM                       on the floor
+/// SECONDS hold PLAYER DIRECTION|-            keeps walking
+/// SECONDS bomb|use|angel|sick|kill PLAYER
+/// SECONDS health PLAYER HEALTH
+/// SECONDS bots                               everybody plays by themselves
+/// SECONDS look classic|3d
+/// SECONDS menu pause|main|play
+/// SECONDS shot NAME
+/// ```
+#[derive(Resource, Default)]
+struct Film {
+    lines: Vec<String>,
+    folder: String,
+    next: usize,
+    bots: Option<(Rng, [games::Pad; MAX_PLAYERS])>,
+    held: [Option<Dir>; MAX_PLAYERS],
+    /// Frames since the last line.
+    done: u32,
+}
+
+fn film(
+    mut commands: Commands,
+    mut film: ResMut<Film>,
+    mut input: ResMut<Input>,
+    mut round: ResMut<Round>,
+    mut menu: ResMut<Menu>,
+    mut settings: ResMut<Settings>,
+    warm: Res<crate::scene::Warm>,
+    time: Res<Time<Real>>,
+    busy: Query<(), (With<Screenshot>, Without<Captured>)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    // Shapes and the graphics card's programs come first.
+    if (settings.scene && film.next == 0 && !warm.is_ready(&settings)) || time.elapsed_secs() < 1.0 {
+        return;
+    }
+    input.presses.clear();
+    let film = &mut *film;
+    if let Some((dice, bots)) = &mut film.bots {
+        for (bot, player) in bots.iter_mut().zip(&mut input.players) {
+            games::script(dice, bot);
+            *player = bot.input;
+        }
+    } else {
+        for (held, player) in film.held.iter().zip(&mut input.players) {
+            *player = default();
+            if let Some(dir) = held {
+                player.held[*dir as usize] = true;
+            }
+        }
+    }
+    while let Some(line) = film.lines.get(film.next).cloned() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let number = |i: usize| words[i].parse::<i32>().expect("a number");
+        let item = |i: usize| *ItemKind::ALL.iter().find(|k| format!("{k:?}") == words[i]).expect("an item");
+        if words.is_empty() || words[0].starts_with('#') {
+            film.next += 1;
+            continue;
+        }
+        if words[0] == "start" {
+            let config = Config {
+                level: Level::ALL[number(1) as usize],
+                players: number(2) as usize,
+                width: number(3),
+                height: number(4),
+                veteran: false,
+                smooth: true,
+            };
+            let number = round.number + 1;
+            let rules = Rules::new(config, words[5].parse().expect("a number"));
+            *round = Round::default();
+            (round.slots, round.rules, round.number) = ((0..config.players).collect(), Some(rules), number);
+            (film.bots, film.held) = (None, default());
+            menu.open(Screen::Playing);
+            film.next += 1;
+            continue;
+        }
+        let Some(rules) = &mut round.rules else { break };
+        // A paused game would never get on.
+        if !matches!(words[1], "menu" | "shot" | "look") && (rules.now as f32) < words[0].parse::<f32>().expect("seconds") * 1000.0 {
+            break;
+        }
+        if matches!(words[1], "menu" | "shot" | "look") {
+            let paused = !menu.is_playing();
+            film.done += 1;
+            if paused && film.done < 20 || !paused && (rules.now as f32) < words[0].parse::<f32>().expect("seconds") * 1000.0 {
+                break;
+            }
+            film.done = 0;
+        }
+        film.next += 1;
+        let who = || number(2) as usize;
+        let now = rules.now;
+        match words[1] {
+            "give" => rules.players[who()].item = Item::new(item(3), now),
+            "lay" => rules.place_item(Pos::new(number(2), number(3)), item(4)),
+            "hold" => film.held[who()] = Dir::ALL.into_iter().find(|d| format!("{d:?}") == words[3]),
+            "bomb" => input.players[who()].bomb = true,
+            "use" => (input.players[who()].use_item, input.players[who()].use_held) = (true, true),
+            "angel" => rules.players[who()].has_angel = true,
+            "sick" => rules.players[who()].sick_since = Some(now),
+            "kill" => rules.players[who()].health = 0,
+            "health" => rules.players[who()].health = number(3),
+            "bots" => film.bots = Some((Rng::new(7), default())),
+            "look" => settings.scene = words[2] == "3d",
+            "menu" => menu.open(match words[2] {
+                "pause" => Screen::Pause,
+                "main" => Screen::Main,
+                _ => Screen::Playing,
+            }),
+            "shot" => {
+                let file = format!("{}/{}.png", film.folder, words[2]);
+                commands.spawn(Screenshot::primary_window()).observe(save(file));
+                // The next line waits for the next frame, as the picture is of this one.
+                return;
+            }
+            other => panic!("no such instruction: {other}"),
+        }
+    }
+    if film.next == film.lines.len() && busy.is_empty() {
+        film.done += 1;
+        if film.done > 30 {
+            exit.write(AppExit::Success);
+        }
     }
 }

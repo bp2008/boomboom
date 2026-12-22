@@ -1,6 +1,9 @@
 //! The shapes and materials things are made of.
 
-use super::make::{self, traceable};
+use super::{
+    make::{self, traceable},
+    theme::{self, Coat, Draft, Ground, Lamp, Model, Part, Prop, RawModel, Rubble, Scenery, Skin, Theme},
+};
 use crate::{
     canvas::{Atlas, data},
     classic::{PLAYER_COLOURS, item_frame},
@@ -14,8 +17,9 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use boomboom_rules::{ItemKind, MAX_PLAYERS};
+use boomboom_rules::{ItemKind, Level, MAX_PLAYERS};
 use std::{
+    collections::HashMap,
     f32::consts::PI,
     sync::{Mutex, mpsc},
 };
@@ -32,6 +36,9 @@ pub struct Wet {
     /// Time, how much is under water, strength of the ripples, and glow.
     #[uniform(100)]
     pub params: Vec4,
+    /// What else the ground is, and how strongly.
+    #[uniform(100)]
+    pub look: Vec4,
 }
 
 impl MaterialExtension for Wet {
@@ -53,21 +60,14 @@ pub struct Clothes {
 
 #[derive(Resource)]
 pub struct Kit {
-    pub sky: Handle<Image>,
-    // Stone and water.
-    pub floor: Handle<Water>,
-    pub sea: Handle<Water>,
+    /// One for each level.
+    pub themes: Vec<Theme>,
+    // The temple.
     pub pool: Handle<Water>,
     pub marble: Metal,
-    pub mosaic: Metal,
     pub gold: Metal,
-    pub stone: [Metal; 3],
-    pub masonry: Metal,
-    pub block: Handle<Mesh>,
     pub chunk: Handle<Mesh>,
     pub kerb: Handle<Mesh>,
-    pub rim: Handle<Mesh>,
-    pub pool_water: Handle<Mesh>,
     pub column: [Handle<Mesh>; 3],
     pub bowl: Handle<Mesh>,
     // Things.
@@ -118,11 +118,13 @@ impl Kit {
 
 /// The slow part of the work, done in the background while the menu is already there.
 struct Made {
-    floor: make::TextureSet,
+    themes: Vec<Draft>,
+    ground: Vec<make::TextureSet>,
+    chart: [Image; 2],
+    brick: make::TextureSet,
     block: make::TextureSet,
     mosaic: make::TextureSet,
     gold: make::TextureSet,
-    sky: Image,
     art: Image,
     items: Vec<Mesh>,
     peel: Mesh,
@@ -156,11 +158,13 @@ fn make_all() -> Made {
     let items = (0..29).map(|i| make::relief(pixels, size, part("Items", i), true)).collect();
     let peel = make::relief(pixels, size, part("BananaPeel", 0), false);
     Made {
-        floor: make::floor_texture(),
+        themes: Level::ALL.map(theme::draft).into(),
+        ground: theme::ground_textures(),
+        chart: super::shape::chart(),
+        brick: make::brick_texture(),
         block: make::block_texture(),
         mosaic: make::mosaic_texture(),
         gold: make::gold_texture(),
-        sky: make::night_sky(MOON.normalize()),
         items,
         peel,
         art,
@@ -183,7 +187,7 @@ pub fn unpack(
     mut images: ResMut<Assets<Image>>,
 ) {
     let Some(made) = making.0.lock().ok().and_then(|m| m.try_recv().ok()) else { return };
-    let floor = made.floor.material(&mut images);
+    let grounds: Vec<StandardMaterial> = made.ground.into_iter().map(|t| t.material(&mut images)).collect();
     let block = made.block.material(&mut images);
     let art = images.add(made.art);
 
@@ -220,8 +224,8 @@ pub fn unpack(
     let blink = glowing(1.0, 0.04, 0.02, 3000.0);
 
     // The same marble without puddles, for everything but the floor.
-    let marble = mats.add(floor.clone());
-    let mut wet = |base: StandardMaterial, params: Vec4| water.add(Water { base, extension: Wet { params } });
+    let marble = mats.add(grounds[0].clone());
+    let mut wet = |base: StandardMaterial, params: Vec4| water.add(Water { base, extension: Wet { params, look: Vec4::ZERO } });
     let dark_water = StandardMaterial {
         base_color: Color::linear_rgb(0.006, 0.030, 0.036),
         perceptual_roughness: 0.03,
@@ -235,22 +239,109 @@ pub fn unpack(
         traceable(Torus { minor_radius: minor, major_radius: major }.mesh().minor_resolution(12).major_resolution(40))
     };
 
+    let pool = wet(dark_water, Vec4::new(0.0, 2.0, 1.2, POOL_GLOW));
+    let [colours, surfaces] = made.chart.map(|image| images.add(image));
+    let mut skins: HashMap<Skin, Metal> = HashMap::new();
+    let mut coated = |skin: Skin, material: StandardMaterial| _ = skins.insert(skin, mats.add(material));
+    coated(Skin::Painted, StandardMaterial {
+        base_color_texture: Some(colours.clone()),
+        metallic_roughness_texture: Some(surfaces),
+        perceptual_roughness: 1.0,
+        metallic: 1.0,
+        ..default()
+    });
+    coated(Skin::Brick, made.brick.material(&mut images));
+    coated(Skin::Ice, StandardMaterial {
+        // Lighter and darker sides, as painted.
+        base_color: Color::linear_rgb(0.06, 0.62, 0.78),
+        base_color_texture: Some(colours.clone()),
+        emissive: LinearRgba::rgb(0.0, 0.34, 0.50) * 70.0,
+        emissive_texture: Some(colours.clone()),
+        emissive_exposure_weight: 1.0,
+        perceptual_roughness: 0.07,
+        reflectance: 0.9,
+        ..default()
+    });
+    let glow = |colour: Vec3, strength: f32| StandardMaterial {
+        base_color: Color::BLACK,
+        emissive: LinearRgba::rgb(colour.x, colour.y, colour.z) * strength,
+        emissive_exposure_weight: 1.0,
+        ..default()
+    };
+    coated(Skin::Ember, glow(Vec3::new(1.0, 0.40, 0.06), 420.0));
+    coated(Skin::Lamp, glow(Vec3::new(1.0, 0.62, 0.22), 900.0));
+    for (i, colour) in theme::NEON.into_iter().enumerate() {
+        coated(Skin::Neon(i), glow(colour, 480.0));
+    }
+    for (i, (r, g, b)) in [(0.92, 0.72, 0.86), (1.06, 0.74, 0.74), (0.78, 0.72, 0.98)].into_iter().enumerate() {
+        coated(Skin::Block(i), StandardMaterial { base_color: Color::linear_rgb(r, g, b), ..block.clone() });
+    }
+    coated(Skin::Masonry, StandardMaterial { base_color: Color::linear_rgb(3.4, 2.4, 1.1), ..block });
+    coated(Skin::Mosaic, made.mosaic.material(&mut images));
+    for (i, ([r, g, b], rough, metallic)) in theme::PLAIN.into_iter().enumerate() {
+        coated(Skin::Plain(i), StandardMaterial { base_color: Color::srgb(r, g, b), perceptual_roughness: rough, metallic, ..default() });
+    }
+    let coat = |skin: Skin| if skin == Skin::Pool { Coat::Wet(pool.clone()) } else { Coat::Solid(skins[&skin].clone()) };
+    let mut ground = |g: Ground<usize>| {
+        let mut base = g.texture.map_or_else(StandardMaterial::default, |t| grounds[t].clone());
+        base.base_color = Color::linear_rgb(g.tint.x, g.tint.y, g.tint.z);
+        base.reflectance = g.shine;
+        // Its glow is set in the shader.
+        base.emissive_exposure_weight = 1.0;
+        if g.texture.is_none() {
+            base.perceptual_roughness = if g.look.x == 1.0 { 0.16 } else { 0.03 };
+        }
+        water.add(Water { base, extension: Wet { params: g.params, look: g.look } })
+    };
+    let themes = made
+        .themes
+        .into_iter()
+        .map(|draft| {
+            let mut model = |raw: RawModel| Model {
+                parts: raw
+                    .parts
+                    .into_iter()
+                    .map(|p| Part { mesh: meshes.add(p.mesh), skin: coat(p.skin), at: p.at, motion: p.motion })
+                    .collect(),
+            };
+            let scenery = draft.scenery.map(|s| Scenery {
+                border: s.border.into_iter().map(&mut model).collect(),
+                gap: s.gap,
+                carpet: s.carpet.map(|kinds| kinds.into_iter().map(&mut model).collect()),
+                props: s.props.into_iter().map(|p| Prop { model: model(p.model), high: p.high, wide: p.wide, share: p.share }).collect(),
+                fullness: s.fullness,
+                passing: s.passing.into_iter().map(&mut model).collect(),
+                lamp: s.lamp.map(|l| Lamp { model: model(l.model), at: l.at, colour: l.colour, strength: l.strength, flame: l.flame }),
+                back: s.back.into_iter().map(&mut model).collect(),
+                drop: s.drop,
+            });
+            let air = &draft.air;
+            let colour = |c: Vec3| Color::linear_rgb(c.x, c.y, c.z);
+            let gradient =
+                EnvironmentMapLight::hemispherical_gradient(&mut images, colour(air.above), colour(air.around), colour(air.below));
+            Theme {
+                blocks: draft.blocks.map(&mut model),
+                barriers: draft.barriers.map(&mut model),
+                hammered: model(draft.hammered),
+                facing: draft.facing,
+                rubble: draft.rubble.map(|r| Rubble { skins: r.skins.iter().map(|s| skins[s].clone()).collect(), flat: r.flat }),
+                floor: ground(draft.floor),
+                ground: ground(draft.ground),
+                sky: EnvironmentMapLight { specular_map: images.add(draft.sky), ..gradient.with_intensity(air.strength) },
+                air: draft.air,
+                weather: draft.weather,
+                scenery,
+            }
+        })
+        .collect();
+
     let kit = Kit {
-        sky: images.add(made.sky),
-        floor: wet(floor, Vec4::new(0.0, 0.455, 1.0, 0.0)),
-        sea: wet(dark_water.clone(), Vec4::new(0.0, 2.0, 1.6, 0.0)),
-        pool: wet(dark_water, Vec4::new(0.0, 2.0, 1.2, POOL_GLOW)),
+        themes,
+        pool,
         marble,
-        mosaic: mats.add(made.mosaic.material(&mut images)),
         gold: mats.add(made.gold.material(&mut images)),
-        stone: [(0.92, 0.72, 0.86), (1.06, 0.74, 0.74), (0.78, 0.72, 0.98)]
-            .map(|(r, g, b)| mats.add(StandardMaterial { base_color: Color::linear_rgb(r, g, b), ..block.clone() })),
-        masonry: mats.add(StandardMaterial { base_color: Color::linear_rgb(3.4, 2.4, 1.1), ..block }),
-        block: meshes.add(make::rounded_box(Vec3::new(0.95, stage_height(), 0.95), 0.055)),
         chunk: meshes.add(make::rounded_box(Vec3::ONE, 0.12)),
         kerb: meshes.add(make::rounded_box(Vec3::new(1.0, 0.5, 0.35), 0.05)),
-        rim: meshes.add(make::pool_rim(0.47, 0.33, 0.36)),
-        pool_water: meshes.add(make::ground(Vec2::splat(0.34), 1.0)),
         column: [
             meshes.add(make::lathe(
                 &[(0.0, 0.0), (0.56, 0.0), (0.58, 0.06), (0.56, 0.14), (0.47, 0.18), (0.49, 0.26), (0.42, 0.30), (0.0, 0.30)],
@@ -360,7 +451,8 @@ pub const fn stage_height() -> f32 {
 }
 
 pub fn ripple(stage: Res<super::Stage>, settings: Res<Settings>, kit: Res<Kit>, mut water: ResMut<Assets<Water>>) {
-    for handle in [&kit.floor, &kit.sea, &kit.pool] {
+    let theme = &kit.themes[stage.level];
+    for handle in [&theme.floor, &theme.ground, &kit.pool] {
         if let Some(mut m) = water.get_mut(handle) {
             let params = &mut m.extension.params;
             params.x = stage.clock;

@@ -28,7 +28,9 @@ A gamepad joins with its first button press.  Without any choices made, gamepads
 
 The size of the grid is under "Options", with a few to pick from and any odd width and height from 5 to 99.  Grids too small for everybody get wider.  The game runs in a window of any size, in a fullscreen window or fullscreen.  F11 or Alt+Enter switches between a window and the last of the other two.
 
-F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  So far the 3D look has one theme, the temple, which it uses for every level.
+F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  Each of the seven levels has its own scenery, light and weather in 3D, modelled on its classic pictures:
+
+![six of the levels in 3D: forest, desert, wasteland, retro, snow and BoomBoom](docs/3d-levels.jpg)
 
 Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`.  On its first start the game copies them from the Java version's `settings.txt`, if that is in the current folder or next to the program.
 

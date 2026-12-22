@@ -4,6 +4,7 @@
 use super::{
     Belongs, make,
     kit::{Kit, Metal},
+    scenery,
     stage::solid,
 };
 use crate::settings::{Quality, Settings};
@@ -77,9 +78,7 @@ pub fn warm_up(
         };
         let (ball, chunk) = (&kit.ball, &kit.chunk);
         for (mesh, material) in [
-            (&kit.block, &kit.stone[0]),
             (&kit.kerb, &kit.marble),
-            (&kit.rim, &kit.mosaic),
             (&kit.bowl, &kit.gold),
             (&kit.bowl, &kit.marble),
             (ball, &kit.gold),
@@ -88,7 +87,6 @@ pub fn warm_up(
             (&kit.ring, &kit.halo_gold),
             (&kit.rod, &kit.beam),
             (&kit.hull, &kit.steel),
-            (chunk, &kit.stone[0]),
             (chunk, &kit.ice),
             (&kit.items[0], &kit.art_lit),
             (&kit.peel, &kit.art),
@@ -96,15 +94,27 @@ pub fn warm_up(
             put(mesh, material);
         }
         let ground = meshes.add(make::ground(Vec2::ONE, 4.0));
-        for water in [&kit.floor, &kit.sea, &kit.pool] {
-            commands.spawn((
-                Mesh3d(ground.clone()),
-                MeshMaterial3d(water.clone()),
-                Transform::from_rotation(Quat::from_rotation_x(0.8)),
-                ChildOf(root),
-            ));
+        for theme in &kit.themes {
+            for model in [&theme.blocks[0], &theme.barriers[0], &theme.hammered] {
+                scenery::put(&mut commands, root, model, Transform::default(), false);
+            }
+            if let Some(s) = &theme.scenery {
+                for model in s.border.iter().take(1).chain(s.lamp.iter().map(|l| &l.model)).chain(s.back.iter().take(1)) {
+                    scenery::put(&mut commands, root, model, Transform::default(), false);
+                }
+            }
+            for water in [&theme.floor, &theme.ground] {
+                commands.spawn((
+                    Mesh3d(ground.clone()),
+                    MeshMaterial3d(water.clone()),
+                    Transform::from_rotation(Quat::from_rotation_x(0.8)),
+                    ChildOf(root),
+                ));
+            }
+            for rubble in &theme.rubble {
+                commands.spawn((solid(chunk, &rubble.skins[0], Transform::default()), NotShadowCaster, ChildOf(root)));
+            }
         }
-        commands.spawn((solid(chunk, &kit.masonry, Transform::default()), NotShadowCaster, ChildOf(root)));
         commands.spawn((PointLight::default(), Transform::from_xyz(0.0, 1.0, 1.0), ChildOf(root)));
         return;
     }

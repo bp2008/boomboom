@@ -3,6 +3,7 @@
 use super::{
     Belongs, Stage,
     kit::{Kit, MOON},
+    theme::Theme,
     warm::Warm,
 };
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
     settings::{Quality, Settings},
 };
 use bevy::{
-    anti_alias::{fxaa::Fxaa, taa::TemporalAntiAliasing},
+    anti_alias::{fxaa::{Fxaa, fxaa}, taa::TemporalAntiAliasing},
     camera::{Exposure, Hdr},
     core_pipeline::{
         Core3dSystems,
@@ -54,7 +55,8 @@ impl FullscreenMaterial for DisplayMap {
         "embedded://boomboom/scene/shaders/display.wesl".into()
     }
     fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
-        system.in_set(Core3dSystems::PostProcess).after(tonemapping)
+        // Both this and FXAA swap the picture's two buffers. Without an order between them, some frames are black.
+        system.in_set(Core3dSystems::PostProcess).after(tonemapping).before(fxaa)
     }
 }
 
@@ -78,33 +80,41 @@ pub fn switch(
     round: Res<Round>,
     kit: Option<Res<Kit>>,
     warm: Res<Warm>,
-    mut images: ResMut<Assets<Image>>,
     mut cameras: Query<(Entity, &mut DisplayMap), With<Camera3d>>,
+    mut moon: Single<(&mut DirectionalLight, &mut Transform), With<Moon>>,
     flat: Single<(&mut Camera, &mut ToLight), Without<Camera3d>>,
     mut parts: Query<&mut Visibility, With<Belongs>>,
     window: Single<(&mut DisplayTarget, Option<&WindowSurfaceColorSpaces>), With<Window>>,
-    mut sky: Local<Option<EnvironmentMapLight>>,
-    mut built: Local<Option<Quality>>,
+    mut built: Local<Option<(Quality, usize)>>,
     mut told: Local<Option<bool>>,
 ) {
     let ready = warm.is_ready(&settings);
     let shown = settings.scene && round.rules.is_some() && ready;
     let drawn = shown || (settings.scene && kit.is_some() && !ready);
-    let wanted = drawn.then_some(settings.quality);
+    // Behind the menu, any will do.
+    let level = round.rules.as_ref().map_or(0, |r| r.level as usize);
+    let wanted = drawn.then_some((settings.quality, level));
     if *built != wanted {
+        let same_camera = built.zip(wanted).is_some_and(|(old, new)| old.0 == new.0);
         *built = wanted;
-        cameras.iter().for_each(|(e, _)| commands.entity(e).despawn());
-        if let (Some(quality), Some(kit)) = (wanted, &kit) {
-            let sky = sky.get_or_insert_with(|| {
-                let gradient = EnvironmentMapLight::hemispherical_gradient(
-                    &mut images,
-                    Color::linear_rgb(0.16, 0.21, 0.40),
-                    Color::linear_rgb(0.24, 0.21, 0.30),
-                    Color::linear_rgb(0.05, 0.05, 0.06),
-                );
-                EnvironmentMapLight { specular_map: kit.sky.clone(), ..gradient.with_intensity(95.0) }
-            });
-            spawn_camera(&mut commands, quality, sky.clone());
+        if !same_camera {
+            cameras.iter().for_each(|(e, _)| commands.entity(e).despawn());
+        }
+        if let (Some((quality, level)), Some(kit)) = (wanted, &kit) {
+            let theme = &kit.themes[level];
+            let (light, place) = &mut *moon;
+            let c = theme.air.sunlight;
+            light.color = Color::srgb(c.x, c.y, c.z);
+            light.illuminance = theme.air.lux;
+            **place = Transform::from_translation(theme.air.sun).looking_at(Vec3::ZERO, Vec3::Y);
+            if same_camera {
+                for (camera, mut map) in &mut cameras {
+                    commands.entity(camera).insert(theme.sky.clone());
+                    *map = display(theme);
+                }
+            } else {
+                spawn_camera(&mut commands, quality, theme);
+            }
         }
     }
     // The bar and the menus are drawn on top, and see-through where there is nothing.
@@ -133,7 +143,12 @@ pub fn switch(
     }
 }
 
-fn spawn_camera(commands: &mut Commands, quality: Quality, sky: EnvironmentMapLight) {
+fn display(theme: &Theme) -> DisplayMap {
+    let air = &theme.air;
+    DisplayMap { peak: 1.0, exposure: air.exposure, saturation: air.saturation, vignette: air.vignette }
+}
+
+fn spawn_camera(commands: &mut Commands, quality: Quality, theme: &Theme) {
     let mut camera = commands.spawn((
         Camera3d::default(),
         Camera { order: -1, ..default() },
@@ -143,9 +158,9 @@ fn spawn_camera(commands: &mut Commands, quality: Quality, sky: EnvironmentMapLi
         Exposure::INDOOR,
         (Tonemapping::None, DebandDither::Disabled),
         Bloom { intensity: 0.09, ..Bloom::NATURAL },
-        DisplayMap { peak: 1.0, exposure: 1.0, saturation: 1.08, vignette: 0.35 },
+        display(theme),
         DepthPrepass,
-        sky,
+        theme.sky.clone(),
     ));
     match quality {
         Quality::Low => _ = camera.insert((Fxaa::default(), ShadowFilteringMethod::Hardware2x2)),

@@ -46,7 +46,7 @@ fn fire_color(t: f32) -> vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let seed = in.uv_b.x;
-    let heat = in.uv_b.y;     // 0: smoke, up to 1: fire, 2 and above: spark
+    let heat = in.uv_b.y;     // 0: smoke, up to 1: fire, 1.2: flake, 2 and above: spark
     // Fire has no light on it, so its colour says which kind it is: red for ordinary, green for holy.
     let holy = in.color.g * smoothstep(0.1, 0.7, heat);
     let p = in.uv * 2.0 - 1.0;
@@ -63,6 +63,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if heat >= 1.5 {
         let core = exp(-r * r * 9.0) * in.color.a;
         return vec4(in.color.rgb * core, 0.0);
+    }
+
+    if heat >= 1.1 {
+        let cover = smoothstep(1.0, 0.55, r) * in.color.a * fade;
+        return vec4(in.color.rgb * cover, cover);
     }
 
     let t = params.x;

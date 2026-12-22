@@ -262,9 +262,176 @@ pub fn gold_texture() -> TextureSet {
     })
 }
 
-/// A cloudy night sky with a glow round the moon, as a cube map. It gives wet surfaces something to
-/// reflect. Soft on purpose: it doubles as the ambient light in conventional mode.
+/// Distance to the nearest of many scattered points, and to the second nearest. Tiles.
+fn cells(u: f32, v: f32, n: i32, seed: u32) -> (f32, f32, f32) {
+    let (x, y) = (u * n as f32, v * n as f32);
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (mut first, mut second, mut which) = (9.0f32, 9.0f32, 0.0);
+    for j in yi - 1..=yi + 1 {
+        for i in xi - 1..=xi + 1 {
+            let (a, b) = (i.rem_euclid(n), j.rem_euclid(n));
+            let d = Vec2::new(i as f32 + hash(a, b, seed) - x, j as f32 + hash(a, b, seed + 1) - y).length();
+            if d < first {
+                (second, first, which) = (first, d, hash(a, b, seed + 2));
+            } else {
+                second = second.min(d);
+            }
+        }
+    }
+    (first, second, which)
+}
+
+/// Every other tile, of the four by four that a floor texture covers.
+fn chequer(u: f32, v: f32) -> f32 {
+    if ((u * 4.0) as i32 + (v * 4.0) as i32) % 2 == 0 { 0.0 } else { 1.0 }
+}
+
+/// The ground under the grass of the forest.
+pub fn grass_texture() -> TextureSet {
+    bake(1024, 0.02, |u, v| {
+        let cloud = fbm(u, v, 8, 4, 300);
+        let blades = fbm(u, v, 128, 2, 301);
+        let mut color = Vec3::new(0.035, 0.105, 0.010).lerp(Vec3::new(0.135, 0.255, 0.025), blades * 0.7 + cloud * 0.3);
+        color = color.lerp(Vec3::new(0.15, 0.10, 0.03), smooth(0.62, 0.78, fbm(u, v, 14, 3, 302)) * 0.35);
+        color *= 0.86 + 0.24 * chequer(u, v);
+        Texel { color, height: blades * 0.5 + cloud * 0.3, roughness: 0.92, metallic: 0.0 }
+    })
+}
+
+/// Sand with the marks of the wind.
+pub fn sand_texture() -> TextureSet {
+    bake(1024, 0.010, |u, v| {
+        let warp = fbm(u, v, 4, 4, 310) - 0.5;
+        let along = (v * 22.0 + u * 6.0 + warp * 9.0) * std::f32::consts::TAU;
+        // Steep on the side away from the wind.
+        let ripple = 0.5 + 0.5 * (along + 0.6 * along.sin()).sin();
+        let strength = smooth(0.25, 0.7, fbm(u, v, 6, 3, 311));
+        let grain = fbm(u, v, 256, 1, 312);
+        let mut color = Vec3::new(0.56, 0.41, 0.17).lerp(Vec3::new(0.82, 0.66, 0.33), 0.35 * ripple * strength + 0.65 * grain);
+        color *= 0.95 + 0.08 * chequer(u, v);
+        Texel { color, height: ripple * strength * 0.8 + grain * 0.12, roughness: 0.88, metallic: 0.0 }
+    })
+}
+
+/// Earth that has not seen rain for years.
+pub fn dirt_texture() -> TextureSet {
+    bake(1024, 0.016, |u, v| {
+        let (wu, wv) = (u + (fbm(u, v, 9, 3, 320) - 0.5) * 0.05, v + (fbm(u, v, 9, 3, 321) - 0.5) * 0.05);
+        let (a, b, which) = cells(wu.rem_euclid(1.0), wv.rem_euclid(1.0), 13, 322);
+        // Only some places are dry enough to break up.
+        let dry = smooth(0.40, 0.60, fbm(u, v, 5, 3, 325));
+        let crack = (1.0 - smooth(0.02, 0.09, b - a)) * dry;
+        let grain = fbm(u, v, 160, 2, 326);
+        let cloud = fbm(u, v, 6, 4, 327);
+        let mut color = Vec3::new(0.20, 0.090, 0.042).lerp(Vec3::new(0.40, 0.205, 0.105), 0.5 * grain + 0.4 * cloud + 0.18 * which * dry);
+        color *= (1.0 - 0.72 * crack) * (0.93 + 0.11 * chequer(u, v));
+        Texel {
+            color,
+            height: grain * 0.18 + cloud * 0.3 + dry * 0.2 * (1.0 - a) - crack * 0.6,
+            roughness: 0.93,
+            metallic: 0.0,
+        }
+    })
+}
+
+/// Snow that people have walked over a little.
+pub fn snow_texture() -> TextureSet {
+    bake(1024, 0.012, |u, v| {
+        let soft = fbm(u, v, 9, 3, 330);
+        let grain = fbm(u, v, 200, 2, 331);
+        let trodden = smooth(0.58, 0.72, fbm(u, v, 22, 3, 332));
+        let mut color = Vec3::new(0.66, 0.74, 0.86).lerp(Vec3::new(0.86, 0.90, 0.95), 0.5 * soft + 0.5 * grain);
+        color *= (1.0 - 0.10 * trodden) * (0.945 + 0.065 * chequer(u, v));
+        Texel { color, height: soft * 1.4 + grain * 0.12 - trodden * 0.35, roughness: 0.62 + 0.2 * grain, metallic: 0.0 }
+    })
+}
+
+/// Pixels as large as those of the original: twenty to a tile.
+const PIXELS: f32 = 20.0;
+
+pub fn retro_floor_texture() -> TextureSet {
+    bake(1024, 0.0, |u, v| {
+        let (x, y) = ((u * 4.0 * PIXELS) as i32, (v * 4.0 * PIXELS) as i32);
+        let r = hash(x, y, 340);
+        let mut color = Vec3::new(0.0, 0.155, 0.0) * (0.84 + 0.32 * r);
+        color *= 0.88 + 0.24 * chequer(u, v);
+        // A blade of pixels here and there.
+        if hash(x, y / 2, 341) > 0.975 {
+            color = Vec3::new(0.05, 0.36, 0.02);
+        }
+        Texel { color, height: 0.0, roughness: 0.85, metallic: 0.0 }
+    })
+}
+
+/// The bricks of the original, pixel by pixel.
+pub fn brick_texture() -> TextureSet {
+    bake(512, 0.05, |u, v| {
+        let (x, y) = ((u * PIXELS) as i32, (v * PIXELS) as i32);
+        let course = (y / 7).min(2);
+        let (row, first) = (y - course * 7, [2, 10, 6][course as usize]);
+        let tall = if course == 2 { 5 } else { 6 };
+        let along = (x - first).rem_euclid(11);
+        let (joint, top, end) = (row >= tall || along == 10, row == 0, row == tall - 1 || along == 9);
+        let r = hash((x - first).div_euclid(11), course, 350);
+        let grey = if joint { 0.030 } else if top { 0.42 } else if end { 0.13 } else { 0.23 + 0.05 * r };
+        Texel { color: Vec3::splat(grey), height: if joint { 0.0 } else { 0.5 }, roughness: 0.75, metallic: 0.0 }
+    })
+}
+
+/// A cloudy night sky with a glow round the moon. It gives wet surfaces something to reflect. Soft on
+/// purpose: it doubles as the ambient light.
 pub fn night_sky(moon: Vec3) -> Image {
+    sky(|d| {
+        if d.y < 0.0 {
+            return Vec3::new(0.012, 0.014, 0.02);
+        }
+        let cloud = clouds(d);
+        let glow = d.dot(moon).max(0.0);
+        let mut col = Vec3::new(0.16, 0.15, 0.27).lerp(Vec3::new(0.035, 0.06, 0.17), smooth(0.0, 0.7, d.y));
+        col += Vec3::new(0.34, 0.42, 0.62) * cloud * (0.35 + 2.2 * glow.powi(6));
+        col + Vec3::new(0.7, 0.8, 1.0) * glow.powi(60) * 1.5
+    })
+}
+
+/// A sky by day: from the horizon to the top, with the sun and some clouds.
+pub fn day_sky(top: Vec3, horizon: Vec3, ground: Vec3, sun: Vec3, sunlight: Vec3) -> Image {
+    sky(|d| {
+        if d.y < 0.0 {
+            return ground;
+        }
+        let glow = d.dot(sun).max(0.0);
+        let col = horizon.lerp(top, smooth(0.0, 0.6, d.y)).lerp(horizon * 1.5, 0.7 * clouds(d));
+        col + sunlight * (0.3 * glow.powi(8) + 3.0 * glow.powi(80))
+    })
+}
+
+/// The ceiling of a club: dark, with lamps of all colours.
+pub fn club_sky() -> Image {
+    let lamps: Vec<(Vec3, Vec3)> = (0..14)
+        .map(|k| {
+            let (turn, up) = (k as f32 * 2.4, 0.25 + 0.7 * hash(k, 1, 360));
+            let colour = [Vec3::new(1.0, 0.1, 0.7), Vec3::new(0.1, 0.5, 1.0), Vec3::new(0.5, 0.15, 1.0), Vec3::new(0.1, 1.0, 0.7), Vec3::new(1.0, 0.6, 0.1)];
+            (Vec3::new(turn.cos(), up, turn.sin()).normalize(), colour[k as usize % 5])
+        })
+        .collect();
+    sky(|d| {
+        let base = Vec3::new(0.05, 0.03, 0.12) * (0.4 + 0.6 * d.y.max(0.0));
+        lamps.iter().fold(base, |sum, (at, colour)| {
+            let near = d.dot(*at).max(0.0);
+            sum + *colour * (0.35 * near.powi(12) + 5.0 * near.powi(220))
+        })
+    })
+}
+
+/// On a plane overhead, fading out towards the horizon.
+fn clouds(d: Vec3) -> f32 {
+    let q = Vec2::new(d.x, d.z) / (d.y.max(0.0) + 0.25);
+    let c = fbm((q.x * 0.11).rem_euclid(1.0), (q.y * 0.11).rem_euclid(1.0), 8, 5, 200);
+    smooth(0.42, 0.72, c) * smooth(0.0, 0.25, d.y)
+}
+
+/// A cube map from the colour in each direction.
+fn sky(colour: impl Fn(Vec3) -> Vec3) -> Image {
     const S: usize = 128;
     let mut data = Vec::with_capacity(S * S * 6 * 16);
     for face in 0..6 {
@@ -280,17 +447,7 @@ pub fn night_sky(moon: Vec3) -> Image {
                     _ => Vec3::new(-u, -v, -1.0),
                 }
                 .normalize();
-                // Clouds on a plane overhead, fading out towards the horizon.
-                let q = Vec2::new(d.x, d.z) / (d.y.max(0.0) + 0.25);
-                let c = fbm((q.x * 0.11).rem_euclid(1.0), (q.y * 0.11).rem_euclid(1.0), 8, 5, 200);
-                let cloud = smooth(0.42, 0.72, c) * smooth(0.0, 0.25, d.y);
-                let glow = d.dot(moon).max(0.0);
-                let mut col = Vec3::new(0.16, 0.15, 0.27).lerp(Vec3::new(0.035, 0.06, 0.17), smooth(0.0, 0.7, d.y));
-                col += Vec3::new(0.34, 0.42, 0.62) * cloud * (0.35 + 2.2 * glow.powi(6));
-                col += Vec3::new(0.7, 0.8, 1.0) * glow.powi(60) * 1.5;
-                if d.y < 0.0 {
-                    col = Vec3::new(0.012, 0.014, 0.02);
-                }
+                let col = colour(d);
                 data.extend([col.x, col.y, col.z, 1.0].iter().flat_map(|c| c.to_le_bytes()));
             }
         }

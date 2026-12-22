@@ -4,7 +4,9 @@ use super::{
     Belongs, Chance,
     fx::{EMBER, FROST, Fx, LASER},
     is_paused,
-    kit::{Kit, Metal, stage_height},
+    kit::{Kit, Metal},
+    scenery::{self, LARGE},
+    theme::{self, Theme},
 };
 use crate::{menu::Menu, round::Round, settings::{Quality, Settings}};
 use bevy::{light::NotShadowCaster, prelude::*};
@@ -21,8 +23,8 @@ const MOST_DEBRIS: usize = 400;
 enum Ground {
     Floor,
     Block(u8),
-    Masonry,
-    Pool,
+    Hammered,
+    Barrier(u8),
 }
 
 struct Spot {
@@ -55,11 +57,13 @@ pub struct Stage {
     /// Seconds that have passed in this frame and overall. They stand still while the game is paused.
     pub dt: f32,
     pub clock: f32,
+    /// Index into [`boomboom_rules::Level::ALL`].
+    pub level: usize,
     size: (i32, i32),
     spots: Vec<Spot>,
     shuffled: bool,
     glows: Vec<Glow>,
-    torches: Vec<Vec3>,
+    pub torches: Vec<Vec3>,
     debris: usize,
     /// How hard the ground shakes, from an earthquake and from explosions.
     quake: f32,
@@ -90,6 +94,10 @@ impl Stage {
     }
     pub fn place(&self, spot: Vec2) -> Vec3 {
         Vec3::new(spot.x - (self.size.0 - 1) as f32 / 2.0, 0.0, (self.size.1 - 1) as f32 / 2.0 - spot.y)
+    }
+    /// Half the size of the board.
+    pub fn half(&self) -> Vec2 {
+        Vec2::new(self.size.0 as f32, self.size.1 as f32) / 2.0
     }
     fn middle(&self, pos: Pos) -> Vec3 {
         self.place(Vec2::new(pos.x as f32, pos.y as f32))
@@ -132,6 +140,8 @@ pub fn solid(mesh: &Handle<Mesh>, material: &Metal, place: Transform) -> impl Bu
 /// Rises out of the ground.
 #[derive(Component)]
 pub struct Rises {
+    /// Where it starts, until it has.
+    from: Option<f32>,
     to: f32,
     speed: f32,
 }
@@ -147,7 +157,7 @@ pub struct Debris {
     velocity: Vec3,
     spin: Vec3,
     age: f32,
-    size: f32,
+    size: Vec3,
 }
 
 #[derive(Component)]
@@ -155,12 +165,12 @@ pub struct Lamp;
 
 fn ground_of(square: &boomboom_rules::Square) -> Ground {
     match square.tile {
-        Tile::Barrier => Ground::Pool,
+        Tile::Barrier => Ground::Barrier(square.barrier_look),
         // Blocks break as soon as fire reaches them, though the way is only free once it has gone.
         _ if square.is_burning() => Ground::Floor,
         Tile::Empty => Ground::Floor,
         Tile::Block => Ground::Block(square.block_look),
-        Tile::Hammered => Ground::Masonry,
+        Tile::Hammered => Ground::Hammered,
     }
 }
 
@@ -180,13 +190,15 @@ pub fn follow(
             commands.entity(root).despawn();
         }
         fx.clear();
-        *stage = Stage { round: Some(round.number), size, clock: stage.clock, dt: stage.dt, ..default() };
+        let level = rules.level as usize;
+        *stage = Stage { round: Some(round.number), level, size, clock: stage.clock, dt: stage.dt, ..default() };
         surround(&mut commands, stage, &kit, settings.quality);
+        let kit = &*kit;
         let empty = |_| Spot { ground: Ground::Floor, built: None, item: None, peel: None, fire: 0, beam: None };
         stage.spots = (0..size.0 * size.1).map(empty).collect();
         stage.shuffled = rules.quake.as_ref().is_some_and(|q| q.shuffled);
-        follow_tiles(&mut commands, stage, &mut fx, rules, &kit, Arrival::Standing);
-        follow_fire(&mut commands, stage, &mut fx, rules, &kit);
+        follow_tiles(&mut commands, stage, &mut fx, rules, kit, Arrival::Standing);
+        follow_fire(&mut commands, stage, &mut fx, rules, kit);
         return;
     }
 
@@ -220,6 +232,8 @@ enum Arrival {
 
 fn follow_tiles(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, rules: &Rules, kit: &Kit, arrival: Arrival) {
     let Some(root) = stage.root else { return };
+    let theme = &kit.themes[stage.level];
+    let moves = stage.spots.len() <= LARGE;
     for (i, (pos, square)) in rules.squares().enumerate() {
         let at = stage.middle(pos);
         let ground = ground_of(square);
@@ -229,16 +243,11 @@ fn follow_tiles(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, rules: 
                 commands.entity(built).despawn();
                 let burning = square.is_burning();
                 if arrival == Arrival::Built {
-                    let material = match old {
-                        Ground::Masonry => &kit.masonry,
-                        Ground::Pool => &kit.mosaic,
-                        _ => &kit.stone[0],
-                    };
-                    shatter(commands, stage, fx, kit, material, at, if burning { 1.0 } else { 0.4 });
+                    shatter(commands, stage, fx, kit, old, at, if burning { 1.0 } else { 0.4 });
                 }
             }
             stage.spots[i].ground = ground;
-            stage.spots[i].built = build(commands, root, kit, ground, at, pos, arrival);
+            stage.spots[i].built = build(commands, root, theme, ground, at, pos, arrival, moves);
             if arrival == Arrival::Built && ground != Ground::Floor {
                 for _ in 0..6 {
                     let away = fx.chance.direction() * Vec3::new(1.0, 0.2, 1.0);
@@ -277,46 +286,51 @@ fn follow_tiles(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, rules: 
     }
 }
 
+/// Everything on a tile comes from this far below.
+const DEPTH: f32 = 0.9;
+
+#[allow(clippy::too_many_arguments)]
 fn build(
     commands: &mut Commands,
     root: Entity,
-    kit: &Kit,
+    theme: &Theme,
     ground: Ground,
     at: Vec3,
     pos: Pos,
     arrival: Arrival,
+    moves: bool,
 ) -> Option<Entity> {
-    let half = stage_height() / 2.0;
-    let rises = |to: f32| Rises { to, speed: if arrival == Arrival::Built { 9.0 } else { 3.0 } };
-    // From below, unless it was always there.
-    let start = |to: f32| if arrival == Arrival::Standing { to } else { to - stage_height() };
-    match ground {
-        Ground::Floor => None,
-        Ground::Block(_) | Ground::Masonry => {
-            let material = if let Ground::Block(look) = ground { &kit.stone[look as usize % 3] } else { &kit.masonry };
-            // The same turn every time, whichever look was on before.
-            let turn = Quat::from_rotation_y((pos.x * 7 + pos.y * 3).rem_euclid(4) as f32 * PI / 2.0);
-            let place = Transform::from_translation(at + Vec3::Y * start(half)).with_rotation(turn);
-            Some(commands.spawn((solid(&kit.block, material, place), rises(half), ChildOf(root))).id())
-        }
-        Ground::Pool => {
-            let place = Transform::from_translation(at + Vec3::Y * start(0.0));
-            let water = (Mesh3d(kit.pool_water.clone()), MeshMaterial3d(kit.pool.clone()), Transform::from_xyz(0.0, 0.27, 0.0));
-            Some(commands.spawn((solid(&kit.rim, &kit.mosaic, place), rises(0.0), ChildOf(root), children![water])).id())
-        }
+    let model = match ground {
+        Ground::Floor => return None,
+        Ground::Block(look) => &theme.blocks[look as usize % 3],
+        Ground::Hammered => &theme.hammered,
+        Ground::Barrier(look) => &theme.barriers[look as usize % 3],
+    };
+    let turn = if matches!(ground, Ground::Barrier(_)) { Quat::IDENTITY } else { theme::turn(theme.facing, pos.x, pos.y) };
+    let built = scenery::put(commands, root, model, Transform::from_translation(at).with_rotation(turn), moves);
+    let to = model.parts[0].at.translation.y;
+    if arrival != Arrival::Standing {
+        commands.entity(built).insert(Rises { from: Some(to - DEPTH), to, speed: if arrival == Arrival::Built { 9.0 } else { 3.0 } });
     }
+    Some(built)
 }
 
-fn shatter(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, kit: &Kit, material: &Metal, at: Vec3, force: f32) {
+fn shatter(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, kit: &Kit, what: Ground, at: Vec3, force: f32) {
     let Some(root) = stage.root else { return };
+    let rubble = &kit.themes[stage.level].rubble[match what {
+        Ground::Block(look) => look as usize % 3,
+        Ground::Hammered => 3,
+        _ => 4,
+    }];
     let room = 1.0 - stage.debris as f32 / MOST_DEBRIS as f32;
     let c: &mut Chance = &mut fx.chance;
-    for _ in 0..(16.0 * room) as i32 {
-        let size = c.range(0.07, 0.23);
+    for k in 0..(16.0 * room) as usize {
+        let size = c.range(0.07, 0.23) * Vec3::new(1.0, rubble.flat, 0.5 + 0.5 * rubble.flat);
         let from = at + Vec3::new(c.range(-0.35, 0.35), c.range(0.1, 0.6), c.range(-0.35, 0.35));
         let velocity = (c.direction() * 2.6 + Vec3::Y * c.range(1.5, 4.5)) * force;
         let debris = Debris { velocity, spin: c.direction() * c.range(3.0, 14.0), age: 0.0, size };
-        let place = Transform::from_translation(from).with_scale(Vec3::splat(size));
+        let place = Transform::from_translation(from).with_scale(size);
+        let material = &rubble.skins[k % rubble.skins.len()];
         commands.spawn((debris, solid(&kit.chunk, material, place), NotShadowCaster, ChildOf(root)));
         stage.debris += 1;
     }
@@ -386,10 +400,13 @@ fn follow_fire(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, rules: &
 /// New blocks and pools come up, and items float.
 pub fn move_blocks(
     stage: Res<Stage>,
-    mut rising: Query<(&Rises, &mut Transform), Without<Hovers>>,
+    mut rising: Query<(&mut Rises, &mut Transform), Without<Hovers>>,
     mut hovering: Query<(&Hovers, &mut Transform), Without<Rises>>,
 ) {
-    for (rises, mut place) in &mut rising {
+    for (mut rises, mut place) in &mut rising {
+        if let Some(from) = rises.from.take() {
+            place.translation.y = from;
+        }
         if place.translation.y < rises.to {
             place.translation.y = (place.translation.y + stage.dt * rises.speed).min(rises.to);
         }
@@ -413,14 +430,14 @@ pub fn tumble(mut commands: Commands, mut stage: ResMut<Stage>, mut debris: Quer
         d.velocity.y -= 13.0 * dt;
         place.translation += d.velocity * dt;
         place.rotate(Quat::from_scaled_axis(d.spin * dt));
-        let r = d.size * 0.5;
+        let r = d.size.y * 0.5;
         if place.translation.y < r && d.velocity.y < 0.0 {
             place.translation.y = r;
             d.velocity *= Vec3::new(0.55, -0.32, 0.55);
             d.spin *= 0.5;
         }
         // Gone soon, because it hides what lies there.
-        place.scale = Vec3::splat(d.size * (1.0 - (d.age - 0.8) / 0.4).clamp(0.001, 1.0));
+        place.scale = d.size * (1.0 - (d.age - 0.8) / 0.4).clamp(0.001, 1.0);
         if d.age > 1.2 {
             commands.entity(entity).despawn();
             stage.debris = stage.debris.saturating_sub(1);
@@ -429,13 +446,24 @@ pub fn tumble(mut commands: Commands, mut stage: ResMut<Stage>, mut debris: Quer
 }
 
 /// Gives the strongest glows of this frame a light each.
-pub fn light(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, mut lamps: Query<(&mut PointLight, &mut Transform), With<Lamp>>) {
+pub fn light(
+    mut stage: ResMut<Stage>,
+    mut fx: ResMut<Fx>,
+    kit: Res<Kit>,
+    mut lamps: Query<(&mut PointLight, &mut Transform), With<Lamp>>,
+) {
     let stage = &mut *stage;
     let (dt, t) = (stage.dt, stage.clock);
+    let lamp = kit.themes[stage.level].scenery.as_ref().and_then(|s| s.lamp.as_ref());
+    let (colour, strength, is_flame) = lamp.map_or((FIRE, 60_000.0, true), |l| (l.colour, l.strength, l.flame));
     for (i, at) in stage.torches.iter().enumerate() {
+        if !is_flame {
+            stage.glows.push(Glow { at: *at, colour, strength, fades: None });
+            continue;
+        }
         let k = i as f32 * 1.7;
         let flicker = 0.85 + 0.13 * (t * 9.0 + k).sin() * (t * 5.3 + k * 2.0).cos() + 0.07 * (t * 23.0 + k).sin();
-        stage.glows.push(Glow { at: *at + Vec3::Y * 0.35, colour: FIRE, strength: 60_000.0 * flicker, fades: None });
+        stage.glows.push(Glow { at: *at + Vec3::Y * 0.35, colour, strength: strength * flicker, fades: None });
         fx.flame(*at, Vec3::Y * 0.9, 0.2, dt);
     }
     stage.glows.sort_unstable_by(|a, b| b.strength.total_cmp(&a.strength));
@@ -458,23 +486,34 @@ pub fn light(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, mut lamps: Query<(&mu
     });
 }
 
-/// The terrace, the water around it, columns and braziers.
+/// Everything around the board, and the ground.
 fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, quality: Quality) {
     let root = commands.spawn((Belongs, Transform::default())).id();
     stage.root = Some(root);
-    let (width, height) = (stage.size.0 as f32, stage.size.1 as f32);
-    // Whole slabs all around.
-    let terrace = Vec2::new(width, height) / 2.0 + 1.5;
+    let theme = &kit.themes[stage.level];
+    // The temple has whole slabs all around.
+    let (floor, drop) = theme.scenery.as_ref().map_or((stage.half() + 1.5, 0.32), |s| (stage.half() + s.gap, s.drop));
+    let (on, off) = (theme.floor.clone(), theme.ground.clone());
     commands.queue(move |world: &mut World| {
         // Of the size of the board, so made for each round.
-        let floor = world.resource_mut::<Assets<Mesh>>().add(super::make::ground(terrace, 4.0));
-        let sea = world.resource_mut::<Assets<Mesh>>().add(super::make::ground(terrace * 4.0 + 40.0, 4.0));
-        let kit = world.resource::<Kit>();
-        let (marble, water) = (kit.floor.clone(), kit.sea.clone());
-        world.spawn((Mesh3d(floor), MeshMaterial3d(marble), Transform::default(), ChildOf(root)));
-        world.spawn((Mesh3d(sea), MeshMaterial3d(water), Transform::from_xyz(0.0, -0.32, 0.0), ChildOf(root)));
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let near = meshes.add(super::make::ground(floor, 4.0));
+        let far = meshes.add(super::make::ground(floor * 4.0 + 40.0, 4.0));
+        world.spawn((Mesh3d(near), MeshMaterial3d(on), Transform::default(), ChildOf(root)));
+        world.spawn((Mesh3d(far), MeshMaterial3d(off), Transform::from_xyz(0.0, -drop, 0.0), ChildOf(root)));
     });
+    match &theme.scenery {
+        Some(s) => scenery::surround(commands, stage, root, s, stage.round.unwrap_or(0), quality),
+        None => terrace(commands, stage, kit, root, floor),
+    }
+    for _ in 0..LIGHTS[quality as usize] {
+        commands.spawn((Lamp, PointLight { intensity: 0.0, range: 9.0, radius: 0.0, ..default() }, ChildOf(root)));
+    }
+}
 
+/// The edge of the temple, with columns and braziers.
+fn terrace(commands: &mut Commands, stage: &mut Stage, kit: &Kit, root: Entity, terrace: Vec2) {
+    let (width, height) = (stage.size.0 as f32, stage.size.1 as f32);
     let mut put = |mesh: &Handle<Mesh>, material: &Metal, place: Transform| {
         commands.spawn((solid(mesh, material, place), ChildOf(root)));
     };
@@ -512,10 +551,6 @@ fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, quality: Qual
         put(&kit.bowl, &kit.gold, Transform::from_translation(*at));
     }
     stage.torches = torches.into_iter().map(|at| at + Vec3::Y * 0.9).collect();
-
-    for _ in 0..LIGHTS[quality as usize] {
-        commands.spawn((Lamp, PointLight { intensity: 0.0, range: 9.0, radius: 0.0, ..default() }, ChildOf(root)));
-    }
 }
 
 /// Which way "forward" is, on the ground.

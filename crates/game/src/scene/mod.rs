@@ -4,13 +4,20 @@
 //! [`stage`] follows the round and owns what belongs to a tile, [`people`] the players, [`things`]
 //! bombs, missiles and the angel, and [`fx`] fire and smoke. [`kit`] has the shapes and materials, and
 //! [`warm`] gets everything ready behind the menu.
+//!
+//! [`theme`] says what each level looks like, [`models`] has the things in it, made with [`shape`], and
+//! [`scenery`] puts them around the board and moves them.
 //! One tile is one unit; x points right, y up and z towards the viewer.
 
 mod fx;
 mod kit;
 mod make;
+mod models;
 mod people;
+mod scenery;
+mod shape;
 mod stage;
+mod theme;
 mod things;
 mod view;
 mod warm;
@@ -21,7 +28,8 @@ pub use warm::Warm;
 
 use crate::{menu::Menu, round::Round, settings::Settings};
 use bevy::{
-    asset::embedded_asset, core_pipeline::fullscreen_material::FullscreenMaterialPlugin, light::DirectionalLightShadowMap,
+    asset::embedded_asset, core_pipeline::fullscreen_material::FullscreenMaterialPlugin,
+    light::{DirectionalLightShadowMap, cluster::GlobalClusterSettings},
     prelude::*,
 };
 use std::f32::consts::TAU;
@@ -41,6 +49,12 @@ impl Default for Chance {
 }
 
 impl Chance {
+    pub fn new(seed: u32) -> Self {
+        // Neighbouring seeds should not start alike.
+        let mut chance = Chance(seed.wrapping_mul(0x9E37_79B1) | 1);
+        (0..4).for_each(|_| _ = chance.unit());
+        chance
+    }
     /// From 0 up to 1.
     pub fn unit(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
@@ -86,8 +100,15 @@ impl Plugin for ScenePlugin {
         .insert_resource(kit::Making::start())
         .init_resource::<Stage>()
         .init_resource::<fx::Fx>()
-        .add_systems(Startup, (fx::set_up, view::set_up))
+        .add_systems(Startup, (fx::set_up, view::set_up, make_room_for_lights))
         .add_systems(Update, kit::unpack.run_if(not(is_ready)));
+    }
+}
+
+/// For all of them at once. Bevy starts with less, and then has a few frames with wrong lighting.
+fn make_room_for_lights(settings: Option<ResMut<GlobalClusterSettings>>) {
+    if let Some(gpu) = settings.and_then(|s| s.into_inner().gpu_clustering.as_mut()) {
+        gpu.initial_index_list_capacity = gpu.initial_index_list_capacity.max(1 << 18);
     }
 }
 
@@ -96,7 +117,7 @@ pub fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sche
     (
         warm::warm_up,
         stage::leave.run_if(not(is_shown)),
-        (stage::keep_time, stage::follow, stage::move_blocks, stage::tumble, people::follow, people::pose, things::follow, stage::light)
+        (stage::keep_time, stage::follow, stage::move_blocks, scenery::animate, scenery::weather, stage::tumble, people::follow, people::pose, things::follow, stage::light)
             .chain()
             .run_if(is_shown),
         view::switch,

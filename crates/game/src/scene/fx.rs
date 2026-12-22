@@ -41,6 +41,8 @@ enum Kind {
     Holy,
     /// A streak of this colour.
     Spark(Vec3),
+    /// Something light that falls: snow, or leaves, which tumble.
+    Flake(Vec3, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +92,8 @@ pub struct Fx {
     live: Vec<Particle>,
     /// Where light comes from this frame, and how strong it is, for shading smoke.
     pub lights: Vec<(Vec3, f32)>,
+    /// The light that reaches smoke from the sky.
+    pub sky: Vec3,
     pub chance: Chance,
 }
 
@@ -149,6 +153,8 @@ impl Fx {
             };
             self.add(particle);
         }
+        // By day smoke is bright, and would hide more.
+        let opacity = if self.sky.y > 0.2 { 0.27 } else { 0.42 };
         for _ in 0..many(if holy { 0.0 } else { 4.0 }) {
             let c = &mut self.chance;
             let d = c.direction();
@@ -162,7 +168,7 @@ impl Fx {
                 life: c.range(0.6, 1.3),
                 seed: c.range(0.0, 60.0),
                 roll: c.range(0.0, 6.28),
-                opacity: 0.42,
+                opacity,
                 ..PUFF
             };
             self.add(particle);
@@ -212,6 +218,13 @@ impl Fx {
         }
     }
 
+    /// Falls at a steady speed.
+    pub fn flake(&mut self, pos: Vec3, vel: Vec3, size: f32, life: f32, colour: Vec3, tumbles: bool) {
+        let roll = self.chance.range(0.0, 6.28);
+        let kind = Kind::Flake(colour, tumbles);
+        self.add(Particle { kind, pos, vel, size, growth: 0.0, life, roll, drag: 0.0, lift: 0.0, opacity: 1.0, ..PUFF });
+    }
+
     /// Smoke or dust.
     pub fn puff(&mut self, at: Vec3, vel: Vec3, size: f32, life: f32, opacity: f32) {
         let (seed, roll) = (self.chance.range(0.0, 60.0), self.chance.range(0.0, 6.28));
@@ -224,7 +237,7 @@ pub struct FxMesh;
 
 pub fn set_up(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<FxMaterial>>) {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    fill(&mut mesh, &[], &[], Vec3::X, Vec3::Y, Vec3::Z);
+    fill(&mut mesh, &Fx::default(), Vec3::X, Vec3::Y, Vec3::Z);
     commands.spawn((
         FxMesh,
         Mesh3d(meshes.add(mesh)),
@@ -265,14 +278,15 @@ pub fn update(
     let fx = &mut *fx;
     fx.live.sort_unstable_by(|a, b| b.pos.dot(forward).total_cmp(&a.pos.dot(forward)));
     if let Some(mut mesh) = meshes.get_mut(&drawn.0.0) {
-        fill(&mut mesh, &fx.live, &fx.lights, *camera.right(), *camera.up(), forward);
+        fill(&mut mesh, fx, *camera.right(), *camera.up(), forward);
     }
     if let Some(mut m) = materials.get_mut(&drawn.1.0) {
         m.params = Vec4::new(stage.clock, 5.5, 0.0, 0.0);
     }
 }
 
-fn fill(mesh: &mut Mesh, live: &[Particle], lights: &[(Vec3, f32)], right: Vec3, up: Vec3, forward: Vec3) {
+fn fill(mesh: &mut Mesh, fx: &Fx, right: Vec3, up: Vec3, forward: Vec3) {
+    let Fx { live, lights, sky, .. } = fx;
     let n = live.len() * 4 + 4;
     let (mut pos, mut uv, mut uv1, mut col) =
         (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
@@ -300,6 +314,21 @@ fn fill(mesh: &mut Mesh, live: &[Particle], lights: &[(Vec3, f32)], right: Vec3,
             quad(p.pos, side * p.size, along * (p.size + v.length() * 0.012), 0.0, 2.0, [c.x, c.y, c.z, 1.0]);
             continue;
         }
+        if let Kind::Flake(colour, tumbles) = p.kind {
+            let (s, c) = (p.roll + p.age * 2.0).sin_cos();
+            let (x, mut y) = ((right * c + up * s) * p.size, (up * c - right * s) * p.size);
+            let mut shade = 1.0;
+            if tumbles {
+                let flip = (p.age * 4.0 + p.roll).cos();
+                y *= 0.15 + 0.45 * flip.abs();
+                shade = 0.75 + 0.25 * flip;
+            }
+            // Comes and goes gently.
+            let a = (p.age * 3.0).min((p.life - p.age) * 3.0).clamp(0.0, 1.0);
+            let colour = colour * shade;
+            quad(p.pos, x, y, 0.0, 1.2, [colour.x, colour.y, colour.z, a]);
+            continue;
+        }
         let (s, c) = (p.roll + p.age * 0.35).sin_cos();
         let (x, y) = ((right * c + up * s) * p.size, (up * c - right * s) * p.size);
         let a = p.opacity * (1.0 - k).powf(0.7) * (p.age * 14.0).min(1.0);
@@ -307,8 +336,8 @@ fn fill(mesh: &mut Mesh, live: &[Particle], lights: &[(Vec3, f32)], right: Vec3,
             Kind::Holy => Vec3::Y,
             Kind::Fire => Vec3::X,
             _ => {
-                // Lit by the moon and whatever burns nearby.
-                lights.iter().fold(Vec3::new(0.10, 0.11, 0.14), |lit, (at, strength)| {
+                // Lit by the sky and whatever burns nearby.
+                lights.iter().fold(*sky, |lit, (at, strength)| {
                     lit + Vec3::new(1.0, 0.42, 0.13) * (0.055 * strength / (at.distance_squared(p.pos) + 0.6))
                 })
             }

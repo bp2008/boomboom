@@ -1,7 +1,8 @@
 //! Plays the rounds in java_games.txt and compares every step with the original Java game.
 //!
 //! Each line is "seed level players veteran extras width height ticks | checksums", one checksum per
-//! 1000 steps, each covering everything before it. tools/java-oracle writes the checksums.
+//! 1000 steps, each covering everything before it. The checksums come from the original
+//! itself. The program that wrote them is in tools/java-oracle of commit eee4095.
 //! "extras" keeps players alive and scatters items, so that every item gets used.
 
 use boomboom_rules::{Event, ItemKind, Sound};
@@ -14,7 +15,7 @@ fn every_step_matches_the_java_game() {
     std::thread::scope(|s| {
         for (number, line) in GAMES.lines().enumerate() {
             s.spawn(move || {
-                let expected: Vec<&str> = line.split(" | ").nth(1).expect("run tools/java-oracle/run.ps1").split(' ').collect();
+                let expected: Vec<&str> = line.split(" | ").nth(1).expect("checksums").split(' ').collect();
                 play(line, |tick, sum, _| {
                     if tick % 1000 == 0 {
                         let want = expected[tick / 1000 - 1];
@@ -57,7 +58,7 @@ fn the_games_cover_every_item_and_sound() {
 }
 
 /// For finding the first difference: `BB_LINE=3 BB_TICK=-1 cargo test ... -- --ignored --nocapture`
-/// prints the same as `Oracle java_games.txt 3 -1`; a positive tick prints the state at that step.
+/// prints the same as `Oracle java_games.txt 3 -1` in that commit; a positive tick prints the state at that step.
 #[test]
 #[ignore]
 fn dump() {

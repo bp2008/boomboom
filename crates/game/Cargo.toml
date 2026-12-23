@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-# `--capture`: draws fixed scenes to files, to compare with the original. See tools/java-oracle.
+# `--capture`: draws fixed scenes to files, among other things for tests. See src/capture.rs.
 capture = []
 
 [dependencies]
@@ -36,7 +36,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dependencies.bevy]
-# The same development commit as prototype-3d. HDR display output, wanted for the 3D mode, came after 0.20.
+# A development commit, as HDR display output came after 0.20.
 git = "https://github.com/bevyengine/bevy"
 rev = "10bb7712cb5ccf16070f49fc0795b0def5e97d86"
 default-features = false

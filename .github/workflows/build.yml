@@ -1,5 +1,5 @@
-# Tests everything that needs no screen, and builds the game for Windows and the relay server for
-# Windows and Linux.
+# Tests everything that needs no screen, builds the game and the relay server with the same scripts
+# as at home, and installs the Linux server for a try.
 name: Build
 on:
   push:
@@ -15,38 +15,45 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --locked -p boomboom-rules -p boomboom-net -p boomboom-relay -p boomboom-replay -p boomboom-symbols
-      - run: ./tools/package-windows.ps1
-      - run: ./tools/package-relay-windows.ps1
+      - run: ./tools/build-relay-windows.ps1
+      - run: ./tools/build-relay-linux.ps1
+      - run: ./tools/build-relay-linux.ps1 -Arm
+      - run: ./tools/build-game.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: BoomBoom-windows
-          path: target/windows/*.zip
+          name: BoomBoom
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
           if-no-files-found: error
 
-  relay-linux:
+  linux:
+    needs: windows
     strategy:
       matrix:
-        # The second one for small ARM servers.
+        # The second one is like small ARM servers.
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --locked -p boomboom-rules -p boomboom-net -p boomboom-relay -p boomboom-replay
-      - run: ./tools/package-relay-linux.sh
-      # As on a real server: installed as a service, asked for its status, updated and removed.
+      - uses: actions/download-artifact@v4
+        with:
+          name: BoomBoom
+          path: built-on-windows
+      # As on a real server: installed as a service, asked for its status, updated and removed. The
+      # update is the version built here, so both scripts get a try.
       - run: |
-          cd target/linux/boomboom-relay-linux-*/
-          sudo ./install.sh -i
+          set -eu
+          name=boomboom-relay-linux-$(uname -m)
+          (cd built-on-windows && sha256sum -c $name.tar.gz.sha256 && tar -xzf $name.tar.gz)
+          sudo built-on-windows/$name/install.sh -i
           /opt/boomboom-relay/boomboom-relay status
-          sudo ./install.sh -i
+          ./tools/build-relay-linux.sh
+          tar -xzf dist/$name.tar.gz
+          sudo $name/install.sh -i
           /opt/boomboom-relay/boomboom-relay status
           systemd-analyze security boomboom-relay --no-pager | tail -1
-          sudo ./install.sh -u
+          sudo $name/install.sh -u
           test ! -e /opt/boomboom-relay && test -e /etc/boomboom-relay.conf
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.runner }}-relay
-          path: |
-            target/linux/*.tar.gz
-            target/linux/*.sha256
-          if-no-files-found: error

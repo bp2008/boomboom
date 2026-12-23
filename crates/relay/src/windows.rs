@@ -474,7 +474,7 @@ pub fn show_window(settings: &Path) -> Result<(), String> {
         let class = wide("BoomBoomRelayWindow");
         let icon = {
             // The second and largest picture in the file.
-            let file = include_bytes!("icon.ico");
+            let file = include_bytes!("../../../assets/icon.ico");
             let number = |at: usize| u32::from_le_bytes([file[at], file[at + 1], file[at + 2], file[at + 3]]) as usize;
             let entry = 6 + 16;
             let picture = &file[number(entry + 12)..][..number(entry + 8)];

@@ -1,6 +1,6 @@
 //! Sounds and music.
 
-use crate::{canvas::data, round::Dice, round::Round};
+use crate::{canvas::asset, round::Dice, round::Round};
 use bevy::prelude::*;
 use boomboom_rules::{Event, Level, Sound};
 use rodio::{Decoder, DeviceSinkBuilder, Player, cpal, mixer::Mixer};
@@ -21,46 +21,46 @@ const SPACING: Duration = Duration::from_millis(200);
 
 macro_rules! files {
     ($folder:literal: $($file:literal),+ $(,)?) => {
-        &[$(include_bytes!(data!("Sounds/", $folder, $file)) as &[u8]),+]
+        &[$(include_bytes!(asset!("sounds/", $folder, $file)) as &[u8]),+]
     };
 }
 
 /// The recordings to choose from.
 fn recordings(sound: Sound) -> &'static [&'static [u8]] {
     match sound {
-        Sound::FootstepsTile => files!["Footsteps/Tile/": "32639__carrigsound__Step_2.ogg", "32641__carrigsound__Step_4.ogg", "32642__carrigsound__Step_5.ogg", "32643__carrigsound__Step_6.ogg", "32644__carrigsound__Step_7.ogg"],
-        Sound::FootstepsSnow => files!["Footsteps/Snow/": "9913__Snoman__snow1.ogg", "9914__Snoman__snow2.ogg", "9915__Snoman__snow3.ogg", "9916__Snoman__snow4.ogg"],
-        Sound::FootstepsGravel => files!["Footsteps/Gravel/": "9908__Snoman__gravel1.ogg", "9909__Snoman__gravel2.ogg", "9910__Snoman__gravel3.ogg", "9911__Snoman__gravel4.ogg"],
-        Sound::FootstepsGrass => files!["Footsteps/Grass/": "9904__Snoman__grass1.ogg", "9905__Snoman__grass2.ogg", "9906__Snoman__grass3.ogg", "9907__Snoman__grass4.ogg", "9912__Snoman__grass5.ogg"],
-        Sound::Bomb => files!["Bomb/": "110115__ryansnook__Small_Explosion.ogg", "31874__HardPCM__Chip037.ogg", "51464__smcameron__bombexplosion.ogg", "51466__smcameron__flak_hit.ogg"],
-        Sound::Firecracker => files!["Firecracker/": "111164__NoiseCollector__firecracker_eggnog.ogg"],
-        Sound::HammerCreate => files!["Hammer/": "96132__BMacZero__Bing1.ogg"],
-        Sound::HammerDestroy => files!["Hammer/": "19015__l0calh05t__anvil_strike_3.ogg", "19020__l0calh05t__anvil_strike_8.ogg"],
-        Sound::HammerDestroyBlock => files!["Hammer/": "103630__Benboncan__Large_Anvil_Steel_Hammer_2.ogg", "103632__Benboncan__Large_Anvil_Steel_Hammer_4.ogg"],
-        Sound::Hurt => files!["Hurt/": "104697__grunz__grunz_ow.ogg", "44428__thecheeseman__hurt1.ogg", "44429__thecheeseman__hurt2.ogg", "44430__thecheeseman__hurt3.ogg"],
-        Sound::ItemHeal => files!["Item Pickup/": "39026__wildweasel__KeyPickup.ogg"],
-        Sound::UseHeal => files!["Item Pickup/": "39041__wildweasel__itemup2.wav"],
-        Sound::ItemOther => files!["Item Pickup/": "49966__simon.rue__studs_moln_v4.ogg"],
-        Sound::Zap => files!["Zap/": "117740__Donalfonso__Kurzschluss.ogg"],
-        Sound::AngelArrive => files!["Angel/": "8067__annannienann__Low_D_Arh.ogg"],
-        Sound::AngelFire => files!["Angel/": "25073__FreqMan__whoosh04.ogg"],
-        Sound::Freeze => files!["": "Freeze.ogg"],
-        Sound::Slip => files!["": "Slip.ogg"],
-        Sound::Earthquake => files!["": "Earthquake.ogg"],
+        Sound::FootstepsTile => files!["footsteps/tile/": "32639__carrigsound__Step_2.ogg", "32641__carrigsound__Step_4.ogg", "32642__carrigsound__Step_5.ogg", "32643__carrigsound__Step_6.ogg", "32644__carrigsound__Step_7.ogg"],
+        Sound::FootstepsSnow => files!["footsteps/snow/": "9913__Snoman__snow1.ogg", "9914__Snoman__snow2.ogg", "9915__Snoman__snow3.ogg", "9916__Snoman__snow4.ogg"],
+        Sound::FootstepsGravel => files!["footsteps/gravel/": "9908__Snoman__gravel1.ogg", "9909__Snoman__gravel2.ogg", "9910__Snoman__gravel3.ogg", "9911__Snoman__gravel4.ogg"],
+        Sound::FootstepsGrass => files!["footsteps/grass/": "9904__Snoman__grass1.ogg", "9905__Snoman__grass2.ogg", "9906__Snoman__grass3.ogg", "9907__Snoman__grass4.ogg", "9912__Snoman__grass5.ogg"],
+        Sound::Bomb => files!["bomb/": "110115__ryansnook__Small_Explosion.ogg", "31874__HardPCM__Chip037.ogg", "51464__smcameron__bombexplosion.ogg", "51466__smcameron__flak_hit.ogg"],
+        Sound::Firecracker => files!["firecracker/": "111164__NoiseCollector__firecracker_eggnog.ogg"],
+        Sound::HammerCreate => files!["hammer/": "96132__BMacZero__Bing1.ogg"],
+        Sound::HammerDestroy => files!["hammer/": "19015__l0calh05t__anvil_strike_3.ogg", "19020__l0calh05t__anvil_strike_8.ogg"],
+        Sound::HammerDestroyBlock => files!["hammer/": "103630__Benboncan__Large_Anvil_Steel_Hammer_2.ogg", "103632__Benboncan__Large_Anvil_Steel_Hammer_4.ogg"],
+        Sound::Hurt => files!["hurt/": "104697__grunz__grunz_ow.ogg", "44428__thecheeseman__hurt1.ogg", "44429__thecheeseman__hurt2.ogg", "44430__thecheeseman__hurt3.ogg"],
+        Sound::ItemHeal => files!["pickup/": "39026__wildweasel__KeyPickup.ogg"],
+        Sound::UseHeal => files!["pickup/": "39041__wildweasel__itemup2.wav"],
+        Sound::ItemOther => files!["pickup/": "49966__simon.rue__studs_moln_v4.ogg"],
+        Sound::Zap => files!["zap/": "117740__Donalfonso__Kurzschluss.ogg"],
+        Sound::AngelArrive => files!["angel/": "8067__annannienann__Low_D_Arh.ogg"],
+        Sound::AngelFire => files!["angel/": "25073__FreqMan__whoosh04.ogg"],
+        Sound::Freeze => files!["": "freeze.ogg"],
+        Sound::Slip => files!["": "slip.ogg"],
+        Sound::Earthquake => files!["": "earthquake.ogg"],
     }
 }
 
-const FUSE: &[u8] = include_bytes!(data!("Sounds/Fuse/8320__Ned_Bouhalassa__Sparkler.ogg"));
+const FUSE: &[u8] = include_bytes!(asset!("sounds/fuse/8320__Ned_Bouhalassa__Sparkler.ogg"));
 
 fn song(level: Level) -> &'static [u8] {
     match level {
-        Level::Forest => include_bytes!(data!("Music/Eric_Skiff_-_03_-_Chibi_Ninja.mp3")),
-        Level::Desert => include_bytes!(data!("Music/Eric_Skiff_-_02_-_Underclocked_underunderclocked_mix.mp3")),
-        Level::Wasteland => include_bytes!(data!("Music/Eric_Skiff_-_08_-_Ascending.mp3")),
-        Level::Temple => include_bytes!(data!("Music/Eric_Skiff_-_05_-_Come_and_Find_Me.mp3")),
-        Level::Retro => include_bytes!(data!("Music/souleye_-_drawn.ogg")),
-        Level::Snow => include_bytes!(data!("Music/Eric_Skiff_-_01_-_A_Night_Of_Dizzy_Spells.mp3")),
-        Level::BoomBoom => include_bytes!(data!("Music/souleye_-_inzane-loop.ogg")),
+        Level::Forest => include_bytes!(asset!("music/Eric_Skiff_-_03_-_Chibi_Ninja.mp3")),
+        Level::Desert => include_bytes!(asset!("music/Eric_Skiff_-_02_-_Underclocked_underunderclocked_mix.mp3")),
+        Level::Wasteland => include_bytes!(asset!("music/Eric_Skiff_-_08_-_Ascending.mp3")),
+        Level::Temple => include_bytes!(asset!("music/Eric_Skiff_-_05_-_Come_and_Find_Me.mp3")),
+        Level::Retro => include_bytes!(asset!("music/souleye_-_drawn.ogg")),
+        Level::Snow => include_bytes!(asset!("music/Eric_Skiff_-_01_-_A_Night_Of_Dizzy_Spells.mp3")),
+        Level::BoomBoom => include_bytes!(asset!("music/souleye_-_inzane-loop.ogg")),
     }
 }
 

@@ -1,3 +1,5 @@
 # Linux doesn't run them otherwise, not even when they were packed on Windows.
 *.sh text eol=lf
 *.service text eol=lf
+# And Windows is only sure to run these with its own line ends.
+*.cmd text eol=crlf

@@ -1,4 +1,4 @@
-//! `boomboom-symbols MAP PROGRAM`: used by tools/package-windows.ps1.
+//! `boomboom-symbols MAP PROGRAM`: used by tools/build-game.ps1.
 use boomboom_symbols::{Symbols, attach};
 use std::process::ExitCode;
 

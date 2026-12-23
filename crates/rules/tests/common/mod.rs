@@ -17,7 +17,7 @@ pub struct Pad {
     ticks_left: i32,
 }
 
-/// Mashes buttons at random. Oracle.java makes the same choices.
+/// Mashes buttons at random. The original was played with the same choices.
 pub fn script(bot: &mut Rng, p: &mut Pad) {
     p.input.tapped = None;
     p.ticks_left -= 1;

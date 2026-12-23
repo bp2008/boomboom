@@ -931,7 +931,7 @@ impl World {
         hash
     }
 
-    /// Feeds everything that matters to `out`. tools/java-oracle writes the same list for the original.
+    /// Feeds everything that matters to `out`. The checksums in tests/java_games.txt are of the same list from the original.
     pub fn write_state(&self, out: &mut impl FnMut(i64)) {
         out(self.now);
         out(self.rng.state() as i64);

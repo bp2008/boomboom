@@ -13,13 +13,15 @@ A host can remove people: open "Players", and press the bomb button twice on one
 
 ## Running it on Windows
 
-Start `boomboom-relay.exe`.  "Start" runs the server for as long as the window is open.  "Install Service" makes it run all the time, also when nobody is logged in, and lets it through the Windows firewall.  It then runs from Program Files with an account that has few rights.  "Settings" opens the settings file.  They count from the next start.
+Start `BoomBoom-Relay.exe`, which `build-relay-windows.cmd` makes.  "Start" runs the server for as long as the window is open.  "Install Service" makes it run all the time, also when nobody is logged in, and lets it through the Windows firewall.  It then runs from Program Files with an account that has few rights.  "Settings" opens the settings file.  They count from the next start.
 
 ## Running it on Linux
 
-For Debian, Ubuntu and others with systemd.  Unpack `boomboom-relay-linux-x86_64.tar.gz`, or `aarch64` for ARM, and run:
+For Debian, Ubuntu and others with systemd.  `build-relay-linux.cmd` makes `boomboom-relay-linux-x86_64.tar.gz` on Windows, or the one for `aarch64` with `-Arm`.  Copy it to the server, and there:
 
 ```
+tar -xzf boomboom-relay-linux-x86_64.tar.gz
+cd boomboom-relay-linux-x86_64
 sudo ./install.sh
 ```
 
@@ -71,4 +73,4 @@ It takes about 1 ms to pass on a message.  Traffic is what to look at when choos
 
 ## Not tried yet
 
-The server has run on Windows with real copies of the game on the same computer, and with simulated delay.  It has not run over the real internet.  The Linux version is built and installed by the automatic build on GitHub, and has not run anywhere else.
+The server has run on Windows with real copies of the game on the same computer, and with simulated delay.  It has not run over the real internet.  The Linux version builds, but has not run yet.  The automatic build on GitHub installs it for a try with every push.

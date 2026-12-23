@@ -1,6 +1,6 @@
 //! For tests, and only built with the "capture" feature. Never saves scores.
 //!
-//! `boomboom --capture SCENES FOLDER` draws the scenes in tools/java-oracle/scenes.txt to files.
+//! `boomboom --capture SCENES FOLDER` draws the scenes in crates/game/tests/scenes.txt to files.
 //! `boomboom --demo SECONDS PLAYERS WIDTH HEIGHT` plays by itself on every level and reports how smoothly it ran.
 //! `boomboom --resize` changes the size of its window and saves a picture of the last one.
 //! `boomboom --swap SECONDS window|fullscreen_window|fullscreen` swaps the look again and again, in menus and rounds.

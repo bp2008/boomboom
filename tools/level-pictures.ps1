@@ -1,4 +1,4 @@
-# Makes crates\game\src\levels.jpg, the pictures of the levels to choose from, after their looks have changed.
+# Makes assets\pictures\levels.jpg, the pictures of the levels to choose from, after their looks have changed.
 # Needs a build with pictures: cargo build --release -p boomboom --features capture
 $ErrorActionPreference = 'Stop'
 Set-Location (Resolve-Path "$PSScriptRoot\..")
@@ -25,5 +25,5 @@ foreach ($i in 0..6) {
 $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
 $quality = New-Object Drawing.Imaging.EncoderParameters 1
 $quality.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), 88L
-$sheet.Save("$PWD\crates\game\src\levels.jpg", $jpeg, $quality)
-'{0:N0} KB' -f ((Get-Item crates\game\src\levels.jpg).Length / 1KB)
+$sheet.Save("$PWD\assets\pictures\levels.jpg", $jpeg, $quality)
+'{0:N0} KB' -f ((Get-Item assets\pictures\levels.jpg).Length / 1KB)

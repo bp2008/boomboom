@@ -5,7 +5,7 @@ use super::{
     theme::{self, Coat, Draft, Ground, Lamp, Model, Part, Prop, RawModel, Rubble, Scenery, Skin, Theme},
 };
 use crate::{
-    canvas::{Atlas, data},
+    canvas::{Atlas, asset},
     classic::{PLAYER_COLOURS, item_frame},
     settings::{Quality, Settings},
 };
@@ -144,9 +144,9 @@ impl Making {
 }
 
 fn make_all() -> Made {
-    let atlas = Atlas::parse(include_str!(data!("BBTex1.pack")));
+    let atlas = Atlas::parse(include_str!(asset!("pictures/sprites.pack")));
     let art = Image::from_buffer(
-        include_bytes!(data!("BBTex1.png")),
+        include_bytes!(asset!("pictures/sprites.png")),
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
         true,

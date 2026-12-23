@@ -132,12 +132,13 @@ impl Canvas {
 
 // --- The picture files ---------------------------------------------------------------------------
 
-macro_rules! data {
+/// The path of a file in the folder `assets`, all of which end up inside the program.
+macro_rules! asset {
     ($($path:expr),+) => {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../android/assets/data/", $($path),+)
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/", $($path),+)
     };
 }
-pub(crate) use data;
+pub(crate) use asset;
 
 /// For comparisons with the original, which had hard pixel edges everywhere.
 pub fn exact() -> bool {
@@ -289,8 +290,8 @@ impl Font {
 pub struct Pictures([Handle<Image>; 10]);
 
 fn load(app: &mut App) {
-    app.insert_resource(Atlas::parse(include_str!(data!("BBTex1.pack"))));
-    app.insert_resource(Font::parse(include_str!(data!("Andy.fnt"))));
+    app.insert_resource(Atlas::parse(include_str!(asset!("pictures/sprites.pack"))));
+    app.insert_resource(Font::parse(include_str!(asset!("fonts/Andy.fnt"))));
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let [edge, inside] = crate::pointers::pictures();
     let (edge, inside) = (images.add(edge), images.add(inside));
@@ -304,18 +305,18 @@ fn load(app: &mut App) {
         let image = Image::from_buffer(png, kind, formats, false, sampler, RenderAssetUsages::RENDER_WORLD);
         images.add(image.expect("the built-in pictures are valid"))
     };
-    let atlas = include_bytes!(data!("BBTex1.png"));
+    let atlas = include_bytes!(asset!("pictures/sprites.png"));
     let handles = [
         Handle::default(),
         add(atlas, ImageFilterMode::Nearest),
         add(atlas, ImageFilterMode::Linear),
-        add(include_bytes!(data!("Andy.png")), ImageFilterMode::Linear),
-        add(include_bytes!(data!("BoomBoomBg.png")), ImageFilterMode::Linear),
-        add(include_bytes!(data!("BoomBoomLogoTex.png")), ImageFilterMode::Linear),
-        add(include_bytes!(data!("Light2.png")), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("fonts/Andy.png")), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("pictures/background.png")), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("pictures/logo.png")), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("pictures/light.png")), ImageFilterMode::Linear),
         inside,
         edge,
-        add(include_bytes!("levels.jpg"), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("pictures/levels.jpg")), ImageFilterMode::Linear),
     ];
     app.insert_resource(Pictures(handles));
 }
@@ -428,7 +429,7 @@ mod tests {
 
     #[test]
     fn reads_the_atlas() {
-        let atlas = Atlas::parse(include_str!(data!("BBTex1.pack")));
+        let atlas = Atlas::parse(include_str!(asset!("pictures/sprites.pack")));
         for world in 0..7 {
             assert_eq!(atlas.0[format!("World{world}").as_str()].len(), 9);
         }

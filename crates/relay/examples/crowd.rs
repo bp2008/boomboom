@@ -1,14 +1,14 @@
-//! Many games at once on a relay on this computer, to see what they cost it. Messages are as long and
-//! as frequent as real ones.
+//! Many games at once on a relay, to see what they cost it and how long messages take. They are as long
+//! and as frequent as real ones. Only for your own servers.
 //!
-//! `cargo run --release -p boomboom-relay --example crowd -- PORT GAMES GUESTS SECONDS`
+//! `cargo run --release -p boomboom-relay --example crowd -- PORT|ADDRESS:PORT GAMES GUESTS SECONDS`
 
 use boomboom_net::{
     relay::{Client, Status, the_host},
     version,
 };
 use std::{
-    net::{Ipv4Addr, UdpSocket},
+    net::{Ipv4Addr, ToSocketAddrs, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -22,13 +22,18 @@ struct Peer {
 }
 
 fn main() {
-    let args: Vec<usize> = std::env::args().skip(1).map(|a| a.parse().expect("a number")).collect();
-    let [port, games, guests, seconds] = args[..] else { panic!("PORT GAMES GUESTS SECONDS") };
+    let mut args = std::env::args().skip(1);
+    let relay = args.next().expect("PORT or ADDRESS:PORT");
+    let relay = if relay.contains(':') { relay } else { format!("127.0.0.1:{relay}") };
+    let relay = relay.to_socket_addrs().expect("an address").find(|a| a.is_ipv4()).expect("an IPv4 address");
+    let own = if relay.ip().is_loopback() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
+    let args: Vec<usize> = args.map(|a| a.parse().expect("a number")).collect();
+    let [games, guests, seconds] = args[..] else { panic!("PORT|ADDRESS:PORT GAMES GUESTS SECONDS") };
     version();
     let start = Instant::now();
     let new = |i: usize, is_host| {
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
-        socket.connect((Ipv4Addr::LOCALHOST, port as u16)).expect("the relay");
+        let socket = UdpSocket::bind((own, 0)).expect("a socket");
+        socket.connect(relay).expect("the relay");
         socket.set_nonblocking(true).expect("a socket");
         let mut client = Client::new(0.0);
         if is_host {

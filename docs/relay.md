@@ -25,7 +25,11 @@ cd boomboom-relay-linux-x86_64
 sudo ./install.sh
 ```
 
-It asks whether to install, update or remove the server.  `-i` and `-u` do that without asking.  Then open UDP port 26270, for example with `sudo ufw allow 26270/udp`.
+It asks whether to install, update or remove the server.  `-i` and `-u` do that without asking.  Then open UDP port 26270:
+
+* With ufw: `sudo ufw allow 26270/udp`
+* With iptables, as on Ubuntu servers from Oracle Cloud: add `-A INPUT -p udp -m udp --dport 26270 -j ACCEPT` to `/etc/iptables/rules.v4`, above the line with `REJECT`, and the same as a command with `sudo iptables -I INPUT 1 -p udp --dport 26270 -j ACCEPT` to have it at once
+* Many hosting companies have a firewall of their own in front of the server, which needs the same port
 
 * Program: `/opt/boomboom-relay/boomboom-relay`, with `status` to see what it is doing
 * Settings: `/etc/boomboom-relay.conf`
@@ -71,6 +75,8 @@ It takes about 1 ms to pass on a message.  Traffic is what to look at when choos
 * The code that handles messages is entirely safe Rust, and messages of any content are tested.
 * Messages are **not encrypted**.  Whoever runs the server, or listens on the way, could see and change what players press.  There is nothing else in them.
 
-## Not tried yet
+## What was tried
 
-The server has run on Windows with real copies of the game on the same computer, and with simulated delay.  It has not run over the real internet.  The Linux version builds, but has not run yet.  The automatic build on GitHub installs it for a try with every push.
+The server has run on Windows with real copies of the game on the same computer, and with simulated delay.  The Linux version runs on a small ARM server with Ubuntu 24.04.  Nine simulated players in three games, and then two real copies of the game, played through it over the internet from one computer.  With 80 ms to the server and back, a guest had a ping of about 180 ms, as every message takes that way twice.  The automatic build on GitHub installs it for a try with every push.
+
+Not tried yet are players in different places, and the service on Windows.

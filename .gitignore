@@ -2,18 +2,10 @@
 /dist/
 /target/
 
-# Settings of the game and of editors
-settings.txt
+# Settings of editors
 .idea/
 .vs/
 .vscode/
 
-# Left on disk by the Java version, which is on the master branch
-/.gradle/
+# Old releases of the Java version, kept on disk only
 /Releases/
-/android/
-/build/
-/core/
-/desktop/
-/local.properties
-/prototype-3d/

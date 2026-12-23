@@ -7,6 +7,7 @@ mod windows;
 
 use boomboom_relay::{Server, Settings, ask_stats, describe};
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -17,6 +18,7 @@ Lists games of BoomBoom, and connects players who cannot reach each other.
 boomboom-relay run        runs the server until it is stopped
 boomboom-relay status     shows what the server on this computer is doing
 boomboom-relay settings   prints the settings in use, in the form of a settings file
+boomboom-relay licences   prints the licences of the server and of everything in it
 boomboom-relay help       shows this
 
 --settings FILE           uses another settings file than usual
@@ -44,6 +46,15 @@ fn data_folder() -> PathBuf {
 #[cfg(not(windows))]
 fn usual_settings() -> PathBuf {
     "/etc/boomboom-relay.conf".into()
+}
+
+/// The licences are inside the program, as it is handed around alone. `crates/notices` makes the first file.
+fn licences() {
+    let notices = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../licences/BoomBoom-Relay.txt"));
+    let ours = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../LICENSE"));
+    let line = "=".repeat(100);
+    // Whoever reads only the start of it may close the pipe, which is no error.
+    _ = write!(std::io::stdout(), "{notices}\n{line}\nThe licence of BoomBoom-Relay itself\n\n{}", ours.replace("\r\n", "\n"));
 }
 
 /// Runs in the foreground.
@@ -91,6 +102,10 @@ fn main() -> ExitCode {
         Some("run") => run(&settings),
         Some("status") => status(&settings),
         Some("settings") => Settings::load(&settings).map(|s| print!("{}", s.write())),
+        Some("licences" | "licenses") => {
+            licences();
+            Ok(())
+        }
         Some("help" | "--help" | "-h") => {
             print!("{HELP}{MORE_HELP}");
             Ok(())

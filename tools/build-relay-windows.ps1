@@ -3,6 +3,7 @@
 Invoke-Build {
     # No Visual C++ runtime needed.
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    Test-Notices 'BoomBoom-Relay'
     Invoke-Program cargo @('build', '--profile', 'dist', '--locked', '-p', 'boomboom-relay', '--bin', 'boomboom-relay')
     Publish-Windows 'target\dist\boomboom-relay.exe' 'BoomBoom-Relay'
 }

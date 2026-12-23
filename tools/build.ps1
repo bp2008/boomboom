@@ -36,14 +36,20 @@ function Invoke-Build([scriptblock]$Work) {
     exit $result
 }
 
-# Copies a finished program to dist, and packs it with the licence.
+# Stops if the licences in a program are not those of what is in it.
+function Test-Notices([string]$Name) {
+    Invoke-Program cargo @('run', '--release', '--locked', '-p', 'boomboom-notices', '--', 'check', $Name)
+}
+
+# Copies a finished program to dist, and packs it with the licences.
 function Publish-Windows([string]$From, [string]$Name) {
     try { Copy-Item $From "dist\$Name.exe" -Force } catch { throw "dist\$Name.exe can't be replaced. Is it still running?" }
     $folder = "target\package\$Name"
     New-Item -ItemType Directory -Force $folder | Out-Null
     Copy-Item $From "$folder\$Name.exe" -Force
     Copy-Item LICENSE "$folder\LICENSE.txt" -Force
+    Copy-Item "licences\$Name.txt" "$folder\NOTICES.txt" -Force
     Compress-Archive -Path $folder -DestinationPath "dist\$Name-windows.zip" -Force
     "`ndist\$Name.exe is all that is needed to run it ({0:N1} MB)." -f ((Get-Item "dist\$Name.exe").Length / 1MB)
-    "dist\$Name-windows.zip is the same with the licence, for downloads ({0:N1} MB)." -f ((Get-Item "dist\$Name-windows.zip").Length / 1MB)
+    "dist\$Name-windows.zip is the same with the licences, for downloads ({0:N1} MB)." -f ((Get-Item "dist\$Name-windows.zip").Length / 1MB)
 }

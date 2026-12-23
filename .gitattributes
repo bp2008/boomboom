@@ -3,3 +3,6 @@
 *.service text eol=lf
 # And Windows is only sure to run these with its own line ends.
 *.cmd text eol=crlf
+# The same everywhere, as a test compares them.
+licences/*.txt text eol=lf
+crates/notices/texts/*.txt text eol=lf

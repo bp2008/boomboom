@@ -5,6 +5,7 @@ use crate::{
     classic::{BAR, Look, draw_person, item_frame},
     input::{Input, Press, Reach},
     levels::{self, CHOICES, Hold, Selector, Show},
+    licences,
     online::{self, Online, Party, parse_address, show_address},
     players::{Hand, Verdict},
     pointers::{Points, Roster, colour, draw_hand},
@@ -99,6 +100,8 @@ enum Act {
     MoreGames,
     About(ItemKind),
     Visit(&'static str),
+    /// Shows the licences of everything in the game.
+    Licences,
 }
 
 impl Act {
@@ -487,6 +490,7 @@ impl Menu {
                 vec![text("Other Levels Music by")],
                 vec![choice("Eric Skiff <ericskiff.com>", Act::Visit("http://www.ericskiff.com/"))],
                 vec![Blank],
+                vec![choice("Open-Source Licences", Act::Licences)],
                 vec![back()],
             ],
             Screen::Scores => {
@@ -597,6 +601,7 @@ fn type_address(menu: &mut Menu, c: char) {
     }
 }
 
+/// Opens a website or a file with whatever is usual for it.
 fn visit(address: &str) {
     let (program, first): (_, &[&str]) = if cfg!(windows) {
         ("rundll32", &["url.dll,FileProtocolHandler"])
@@ -1110,6 +1115,10 @@ pub fn control(
                     settings.save();
                 }
                 Act::Visit(address) => visit(address),
+                Act::Licences => match licences::save(&std::env::temp_dir()) {
+                    Ok(path) => visit(&path.to_string_lossy()),
+                    Err(e) => warn!("Could not write the licences to a file: {e}"),
+                },
                 _ => {}
             },
         }

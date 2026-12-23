@@ -1687,6 +1687,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "boomboom-notices"
+version = "2.0.0"
+
+[[package]]
 name = "boomboom-relay"
 version = "2.0.0"
 dependencies = [

@@ -1,0 +1,8 @@
+Some shaders of Bevy have parts from elsewhere, as their comments say:
+
+* Temporal anti-aliasing: three functions by Playdead, under the MIT licence.
+  https://github.com/playdeadgames/temporal
+* Mip generation: ported from FidelityFX SPD by Advanced Micro Devices, Inc.
+  https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+* Tone mapping: adapted from the Khronos Group, under the Apache License 2.0.
+  https://github.com/KhronosGroup/ToneMapping

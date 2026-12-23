@@ -9,6 +9,7 @@ mod clock;
 mod crash;
 mod input;
 mod levels;
+mod licences;
 mod line;
 mod menu;
 mod online;

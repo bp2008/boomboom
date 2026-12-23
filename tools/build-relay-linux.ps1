@@ -12,6 +12,7 @@ Invoke-Build {
     # Rust brings a linker and everything else for this, so nothing for Linux has to be installed.
     Set-Item "env:CARGO_TARGET_$($target.ToUpper().Replace('-', '_'))_LINKER" 'rust-lld'
     $env:RUSTFLAGS = $null
+    Test-Notices 'BoomBoom-Relay'
     Invoke-Program cargo @('build', '--profile', 'dist', '--locked', '-p', 'boomboom-relay', '--bin', 'boomboom-relay', '--target', $target)
 
     $name = "boomboom-relay-linux-$arch"
@@ -23,7 +24,8 @@ Invoke-Build {
             @('boomboom-relay', "target/$target/dist/boomboom-relay", '0755'),
             @('install.sh', 'crates/relay/linux/install.sh', '0755'),
             @('boomboom-relay.service', 'crates/relay/linux/boomboom-relay.service', '0644'),
-            @('LICENSE.txt', 'LICENSE', '0644'))) {
+            @('LICENSE.txt', 'LICENSE', '0644'),
+            @('NOTICES.txt', 'licences/BoomBoom-Relay.txt', '0644'))) {
         $to = "$folder/$($file[0])"
         if ($file[0] -eq 'boomboom-relay') {
             Copy-Item $file[1] $to -Force

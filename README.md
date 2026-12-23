@@ -26,6 +26,8 @@ The menus also work with the arrow keys, Enter and Escape, and with the mouse: c
 
 Gamepads and the parts of the keyboard join with their first button press, and get the first free player.  To change that, open "Players".  There, everybody has a pointer with the name of their controller or keys on it, moved by walking.  Point at a free player and press the bomb button to become them, or the item button to not play.  The bomb button also frees the place of a controller that nobody has touched for 4 seconds.  IJKL is for keyboards without a numpad.
 
+Press the bomb button on your own place, or click "Name" there, to say who you are.  Wins, losses and ties then count for your name, whatever you play with.
+
 Only one player at a time works the other menus, and a hand in their color shows who.  Whoever does something first gets them, and keeps them until they do nothing for 4 seconds or press the item button.
 
 Before every round comes the choice of a level.  Hold the bomb or item button on one to start.  "Random" picks another level every round.  After a round, the winner chooses first.

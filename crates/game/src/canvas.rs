@@ -280,6 +280,10 @@ impl Font {
     pub fn width(&self, text: &str) -> f32 {
         text.lines().map(|l| self.lay_out(l, |_, _| {})).fold(0.0, f32::max)
     }
+    /// Whether it can show this one. Others are left out.
+    pub fn has(&self, c: char) -> bool {
+        self.glyphs.contains_key(&(c as u32))
+    }
     /// The scale for a text that must not be wider than this.
     pub fn fit(&self, text: &str, width: f32, scale: f32) -> f32 {
         scale.min(width / self.width(text).max(1.0))

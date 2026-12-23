@@ -1,8 +1,8 @@
 //! The computer whose round is the real one.
 
 use crate::{
-    COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, WAITING_EVERY, add_presses, secret, version, without_presses,
-    wire::{Device, FromGuest, FromHost, NOBODY, Pick, RoundNews, Seat, THE_HOST, ToGuest, ToHost},
+    COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, PlayerName, WAITING_EVERY, add_presses, has_names, secret, version, without_presses,
+    wire::{Device, FromGuest, FromHost, NOBODY, Names, Pick, RoundNews, Seat, THE_HOST, ToGuest, ToHost},
 };
 use boomboom_rules::{Config, MAX_PLAYERS, PlayerInput, World};
 use std::{
@@ -41,6 +41,7 @@ struct Guest {
     ping: u16,
     people: u8,
     gamepads: u8,
+    names: Names,
     next: (u32, u8),
     pick: Option<Pick>,
     // --- In the current round ---
@@ -74,6 +75,9 @@ pub struct Host {
     rounds: u32,
     /// What the people at this computer have, by slot.
     devices: [Device; MAX_PLAYERS],
+    own_names: Names,
+    /// Of everybody who has a seat, by slot.
+    names: Names,
     /// Who chooses the next round.
     pick: Option<Pick>,
     /// To be sent.
@@ -83,6 +87,10 @@ pub struct Host {
 impl Host {
     pub fn seats(&self) -> &[Seat; MAX_PLAYERS] {
         &self.seats
+    }
+    /// By slot. No two are the same.
+    pub fn names(&self) -> &Names {
+        &self.names
     }
     pub fn players(&self) -> usize {
         self.seats.iter().filter(|s| s.owner != NOBODY).count()
@@ -155,6 +163,7 @@ impl Host {
             ping: 0,
             people,
             gamepads: 0,
+            names: Default::default(),
             next: (0, 0),
             pick: None,
             yours: [None; MAX_PLAYERS],
@@ -186,6 +195,23 @@ impl Host {
                         self.seats[i] = Seat { owner: guest.id, index, device: if guest.gamepads >> index & 1 == 1 { Device::Gamepad } else { Device::Keyboard }, ping: guest.ping };
                     }
                 }
+            }
+        }
+        self.name_everybody();
+    }
+
+    /// The people here come first, so it is others who get a number behind theirs.
+    fn name_everybody(&mut self) {
+        self.names = Names::default();
+        for is_here in [true, false] {
+            for i in (0..MAX_PLAYERS).filter(|i| (self.seats[*i].owner == THE_HOST) == is_here) {
+                let Seat { owner, index, .. } = self.seats[i];
+                let own = if is_here {
+                    self.own_names[i]
+                } else {
+                    self.guests.iter().find(|g| g.id == owner).map_or(PlayerName::default(), |g| g.names[index as usize])
+                };
+                self.names[i] = own.apart_from(&self.names);
             }
         }
     }
@@ -224,6 +250,10 @@ impl Host {
     /// What the people at this computer have, by slot. Counts from the next [`Host::arrange`] on.
     pub fn set_devices(&mut self, devices: [Device; MAX_PLAYERS]) {
         self.devices = devices;
+    }
+    /// The same for their names.
+    pub fn set_names(&mut self, names: Names) {
+        self.own_names = names;
     }
 
     /// Guests who are choosing the next round, or would like to.
@@ -293,6 +323,7 @@ impl Host {
                 kept: ((now - guest.time.1) * 1000.0) as u16,
                 you: guest.id,
                 seats: self.seats,
+                names: has_names(guest.written, self.round.is_some()).then_some(self.names),
                 wins: *wins,
                 ties,
                 pick: self.pick,
@@ -356,6 +387,7 @@ impl Guest {
         self.read = m.number;
         self.time = (m.time, now);
         (self.ping, self.people, self.gamepads, self.next, self.pick) = (m.ping, m.people, m.gamepads, (m.next_after, m.next_choice), m.pick);
+        self.names = m.names.unwrap_or(self.names);
         let Some((_, step)) = round.filter(|r| r.0 == m.round) else { return };
         self.have = self.have.max(m.have.min(step));
         let before = self.got;

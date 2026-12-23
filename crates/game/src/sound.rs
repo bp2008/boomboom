@@ -359,7 +359,7 @@ mod tests {
         sender.send(Some(second)).unwrap();
         let mut dice = Dice(boomboom_rules::Rng::new(1));
         let mut round = Round::default();
-        round.start(&default(), &std::array::from_fn(|i| (i < MAX_PLAYERS).then_some(crate::players::Source::Pad(i))), &mut dice);
+        round.start(&default(), &std::array::from_fn(|i| (i < MAX_PLAYERS).then_some(crate::players::Source::Pad(i))), default(), &mut dice);
         round.events = vec![Event::FuseLit(7), Event::Sound(Sound::Hurt)];
         app.insert_resource(round);
         app.update();

@@ -1,8 +1,8 @@
 //! A computer that plays along.
 
 use crate::{
-    COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, Reason, WAITING_EVERY, add_presses, secret, version, without_presses,
-    wire::{FromGuest, FromHost, Pick, RoundNews, Seat, Steps, ToGuest, ToHost},
+    COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, Reason, WAITING_EVERY, add_presses, secret, version, without_presses, has_names,
+    wire::{FromGuest, FromHost, Names, Pick, RoundNews, Seat, Steps, ToGuest, ToHost},
 };
 use boomboom_rules::{Config, Event, MAX_PLAYERS, TICK_MS, World};
 use std::{
@@ -47,6 +47,9 @@ pub struct Guest {
     /// Seconds to the host and back, evened out.
     ping: Option<f64>,
     seats: [Seat; MAX_PLAYERS],
+    names: Names,
+    /// Of the people here.
+    own_names: Names,
     you: u8,
     wins: [u32; MAX_PLAYERS],
     ties: u32,
@@ -121,6 +124,8 @@ impl Guest {
             written: 0,
             ping: None,
             seats: Default::default(),
+            names: Default::default(),
+            own_names: Default::default(),
             you: 0,
             wins: Default::default(),
             ties: 0,
@@ -144,6 +149,14 @@ impl Guest {
     }
     pub fn seats(&self) -> &[Seat; MAX_PLAYERS] {
         &self.seats
+    }
+    /// Of everybody, by slot. The host sees to it that no two are the same.
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+    /// By person.
+    pub fn set_names(&mut self, names: Names) {
+        self.own_names = names;
     }
     /// The owner of the seats of this computer.
     pub fn you(&self) -> u8 {
@@ -220,6 +233,7 @@ impl Guest {
             self.ping = Some(self.ping.map_or(took, |before| before + (took - before) * 0.05));
         }
         (self.you, self.seats, self.wins, self.ties) = (news.you, news.seats, news.wins, news.ties);
+        self.names = news.names.unwrap_or(self.names);
         self.pick = news.pick;
         let Some(round) = news.round else {
             self.game = None;
@@ -271,6 +285,7 @@ impl Guest {
                         ping: self.ping(),
                         people: self.people,
                         gamepads: self.gamepads,
+                        names: has_names(self.written, game.is_some()).then_some(self.own_names),
                         next_after: self.next.0,
                         next_choice: self.next.1,
                         pick: self.own_pick,

@@ -5,7 +5,8 @@ use crate::{
     players::{Control, Hand, Keys, Source, Sources, sit_down, slot_of, stand_up},
     round::Round,
 };
-use bevy::{input::keyboard::Key, prelude::*};
+use bevy::{input::keyboard::{Key, KeyboardInput}, prelude::*};
+use boomboom_net::{Names, PlayerName, is_allowed};
 use boomboom_rules::{Dir, MAX_PLAYERS, PlayerInput};
 
 /// Sticks rarely rest at exactly zero.
@@ -89,6 +90,8 @@ pub enum Press {
     Digit(u8),
     /// The dot or colon of an address, or a letter.
     Mark(char),
+    /// Of a name, just as it was typed.
+    Text(char),
     Erase,
     /// The mouse, on the selected line.
     Click,
@@ -120,6 +123,8 @@ pub struct Input {
     pub reaches: Vec<Reach>,
     /// Who sits where. Changes at any time.
     pub seats: Sources,
+    /// What those who hold something are called. Without an entry they have not said.
+    names: Vec<(Source, PlayerName)>,
     /// Slots of players at other computers.
     pub guests: [bool; MAX_PLAYERS],
     /// Who plays the current round. Stays the same until that is over.
@@ -147,6 +152,22 @@ impl Input {
     pub fn known(&self) -> impl Iterator<Item = Source> {
         let pads = (0..MAX_PLAYERS).filter(|i| self.connected[*i]).map(Source::Pad);
         self.keys.iter().map(|k| Source::Keys(*k)).chain(pads)
+    }
+    /// Starts with those who were at the keyboard last time.
+    pub fn with_names(keyboard: [PlayerName; 3]) -> Self {
+        Input { names: Keys::ALL.map(Source::Keys).into_iter().zip(keyboard).collect(), ..default() }
+    }
+    /// Empty if they have none.
+    pub fn name(&self, source: Source) -> PlayerName {
+        self.names.iter().find(|n| n.0 == source).map_or(PlayerName::default(), |n| n.1)
+    }
+    pub fn set_name(&mut self, source: Source, name: PlayerName) {
+        self.names.retain(|n| n.0 != source);
+        self.names.push((source, name));
+    }
+    /// By slot, of those here.
+    pub fn names(&self) -> Names {
+        self.seats.map(|s| s.map_or(PlayerName::default(), |s| self.name(s)))
     }
     pub fn seated(&self) -> usize {
         self.seats.iter().flatten().count()
@@ -261,6 +282,7 @@ pub fn read(
     mut input: ResMut<Input>,
     keys: Res<ButtonInput<KeyCode>>,
     letters: Res<ButtonInput<Key>>,
+    mut texts: MessageReader<KeyboardInput>,
     pads: Query<(Entity, &Gamepad)>,
     round: Res<Round>,
     menu: Res<Menu>,
@@ -293,7 +315,15 @@ pub fn read(
     let typing = menu.is_typing();
     let mut held: Vec<(Hand, Dir)> = vec![];
 
-    desk(input, &keys, &letters, typing, &mut held);
+    desk(input, &keys, &letters, typing, menu.is_naming(), &mut held);
+    // These come as often as a key repeats, and put together, if it takes two for a letter.
+    for typed in texts.read().filter(|t| menu.is_naming() && t.state.is_pressed()) {
+        if typed.logical_key == Key::Backspace {
+            input.presses.push((Hand::Desk, Press::Erase));
+        } else if let Some(text) = &typed.text {
+            input.presses.extend(text.chars().filter(|c| is_allowed(*c)).map(|c| (Hand::Desk, Press::Text(c))));
+        }
+    }
 
     let mut uses: Vec<(Source, Use, bool)> = vec![];
     for part in Keys::ALL {
@@ -375,14 +405,15 @@ pub fn read(
 }
 
 /// Keys that belong to no player.
-fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>, typing: bool, held: &mut Vec<(Hand, Dir)>) {
+fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>, typing: bool, naming: bool, held: &mut Vec<(Hand, Dir)>) {
     let mut press = |press| input.presses.push((Hand::Desk, press));
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     const ENTER: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
     if keys.just_pressed(KeyCode::Escape) {
         press(Press::Menu);
     }
-    if keys.any_just_pressed(ENTER) && !alt {
+    let enter = if naming { &ENTER[..2] } else { &ENTER }.iter().copied();
+    if keys.any_just_pressed(enter) && !alt {
         press(Press::Enter);
     }
     for (key, dir) in ARROWS.into_iter().zip(Dir::ALL) {
@@ -393,7 +424,7 @@ fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Ke
             held.push((Hand::Desk, dir));
         }
     }
-    if typing {
+    if typing && !naming {
         for (digit, either) in DIGITS.into_iter().enumerate() {
             if keys.any_just_pressed(either) {
                 press(Press::Digit(digit as u8));

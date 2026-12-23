@@ -11,7 +11,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use boomboom_net::{
-    Device, Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found,
+    Names, Device, Found, Guest, Host, NOBODY, PORT, PORTS, Reason, THE_HOST, ask, found,
     relay::{Listed, Status, is_behind, random_name, show_name, the_host},
     secret,
 };
@@ -107,6 +107,8 @@ pub struct Party {
     pub address: String,
     /// Who has which slot.
     pub seats: [Option<String>; MAX_PLAYERS],
+    /// And what they are called.
+    pub names: Names,
     /// At a guest, the slots that the host has given to those here, by the slot they have here.
     pub own: [Option<usize>; MAX_PLAYERS],
     /// Has no player in the current round.
@@ -436,9 +438,11 @@ pub fn listen(
             }
             if round.rules.is_none() {
                 host.set_devices(devices(&input.seats));
+                host.set_names(input.names());
                 host.arrange(&people);
             }
             menu.party.seats = labels(host.seats(), THE_HOST);
+            menu.party.names = *host.names();
             input.guests = host.seats().each_ref().map(|s| s.owner != NOBODY && s.owner != THE_HOST);
         }
         Role::Guest(way, guest) => {
@@ -460,11 +464,14 @@ pub fn listen(
             guest.set_people(people.iter().filter(|p| **p).count());
             let pads = input.seats.iter().flatten().enumerate();
             guest.set_gamepads(pads.fold(0, |bits, (person, source)| bits | (source.is_pad() as u8) << person));
+            let mut names = input.seats.iter().flatten().map(|s| input.name(*s));
+            guest.set_names(std::array::from_fn(|_| names.next().unwrap_or_default()));
             let (wins, ties) = guest.wins();
             (session.wins, session.ties) = (*wins, ties);
             let party = &mut menu.party;
             party.is_in = guest.is_in();
             party.seats = labels(guest.seats(), guest.you());
+            party.names = *guest.names();
             let mut person = 0u8;
             party.own = people.map(|is_here| {
                 let slot = guest.seats().iter().position(|s| is_here && s.owner == guest.you() && s.index == person);
@@ -502,7 +509,8 @@ pub fn tell(mut online: ResMut<Online>, round: Res<Round>, session: Res<Scores>,
     match &mut online.role {
         Role::Alone => {}
         Role::Host(wire, host, line) => {
-            host.tell(now, round.paused, &session.wins, session.ties);
+            let wins = std::array::from_fn(|slot| session.wins_of(slot, &host.names()[slot]));
+            host.tell(now, round.paused, &wins, session.ties);
             send_as_host(wire, line, host);
             if let Some(line) = line {
                 let players = host.players();
@@ -537,6 +545,7 @@ pub fn quit(mut exit: MessageReader<AppExit>, mut online: ResMut<Online>, mut me
 pub fn arrange(host: &mut Host, input: &mut Input) -> usize {
     input.sources = input.seats;
     host.set_devices(devices(&input.seats));
+    host.set_names(input.names());
     host.arrange(&input.sources.map(|s| s.is_some()));
     host.players()
 }

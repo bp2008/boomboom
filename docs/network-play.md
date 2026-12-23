@@ -28,7 +28,7 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 **11. Without the host the game ends** for everybody.  Nobody takes over.
 
-**12. Scores** of network rounds last until you close the game.  They are not added to the saved ones, since the same slot may be somebody else next time.
+**12. Scores** of network rounds are saved for those who have a name, at every computer.  For others they last until you close the game, since the same slot may be somebody else next time.
 
 ## Players
 
@@ -38,7 +38,7 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 ## Connections
 
-**15. Finding games:** the "Network Game" menu asks the local network once a second, and only while it is open.  The answer holds the number of players and whether they are playing.  No names of computers or people are sent.
+**15. Finding games:** the "Network Game" menu asks the local network once a second, and only while it is open.  The answer holds the number of players and whether they are playing.  No names of computers or people are in it.  What people call themselves is only sent to those in the same game, and never leaves the computer if they have not typed a name.
 
 **16. Addresses** are IPv4.  The host uses UDP port 26260, or one of the three after it if that is taken.
 

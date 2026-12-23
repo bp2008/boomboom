@@ -1,7 +1,7 @@
 //! The original look: flat pixel art and a bar of health meters.
 
 use crate::{
-    canvas::{Atlas, Canvas, Font, Fonts, Rgba, WHITE, exact, rgb},
+    canvas::{Atlas, Canvas, Fonts, Rgba, WHITE, exact, rgb},
     round::{Dice, Round},
     settings::{Scores, Settings},
 };
@@ -230,7 +230,7 @@ pub fn draw_sample(canvas: &mut Canvas, atlas: &Atlas, rules: &Rules, columns: R
     }
 }
 
-fn draw_bar(canvas: &mut Canvas, font: &Font, round: &Round, rules: &Rules, settings: &Settings, session: &Scores) {
+fn draw_bar(canvas: &mut Canvas, fonts: &Fonts, round: &Round, rules: &Rules, settings: &Settings, session: &Scores) {
     let Vec2 { x: width, y: height } = canvas.size;
     let (edge, rim, face) = (rgb(66, 70, 132), rgb(88, 90, 154), rgb(99, 101, 165));
     canvas.fill(0.0, height - BAR + 8.0, width, BAR - 16.0, face);
@@ -248,16 +248,23 @@ fn draw_bar(canvas: &mut Canvas, font: &Font, round: &Round, rules: &Rules, sett
         let slot = round.slots[i];
         let left = room * i as f32;
         let x = left + before;
+        let name = &round.names[slot];
+        // The name goes below the meter, which makes room for it.
+        let y = if name.is_empty() { y } else { y + 11.0 };
+        if !name.is_empty() {
+            let (font, name) = (&fonts.plain, name.to_string());
+            font.draw_scaled(canvas, &name, x, y - 5.0, font.fit(&name, meter + 8.0, 0.36), WHITE);
+        }
         canvas.fill(x, y + 20.0, meter + 4.0, 4.0, edge);
         canvas.fill(x + meter + 4.0, y + 4.0, 4.0, 20.0, rgb(44, 50, 110));
         canvas.fill(x + 4.0, y, meter + 4.0, 4.0, rgb(150, 155, 210));
         canvas.fill(x + 4.0, y + 4.0, player.health as f32 / 100.0 * meter, 16.0, METER_COLOURS[slot]);
         if settings.show_scores {
-            font.draw(canvas, &session.wins[slot].to_string(), left + 6.0, height - 12.0, METER_COLOURS[slot]);
+            fonts.fancy.draw(canvas, &round.wins(session, slot).to_string(), left + 6.0, height - 12.0, METER_COLOURS[slot]);
         }
     }
     if settings.show_scores {
-        font.draw(canvas, &session.ties.to_string(), width - 120.0, height - 12.0, [0.25, 0.25, 0.25, 1.0]);
+        fonts.fancy.draw(canvas, &session.ties.to_string(), width - 120.0, height - 12.0, [0.25, 0.25, 0.25, 1.0]);
     }
 }
 
@@ -283,7 +290,7 @@ pub fn draw(
     let Some(rules) = &round.rules else { return };
     if scene.is_some_and(|stage| stage.is_shown()) {
         // The 3D look shows everything but this.
-        return draw_bar(&mut canvas, &fonts.fancy, &round, rules, &settings, &session);
+        return draw_bar(&mut canvas, &fonts, &round, rules, &settings, &session);
     }
     if rules.level == Level::BoomBoom {
         canvas.backdrop();
@@ -324,7 +331,7 @@ pub fn draw(
     for explosion in &rules.explosions {
         board.explosion(explosion);
     }
-    draw_bar(&mut canvas, &fonts.fancy, &round, rules, &settings, &session);
+    draw_bar(&mut canvas, &fonts, &round, rules, &settings, &session);
 }
 
 #[cfg(test)]

@@ -320,6 +320,37 @@ fn latecomers_watch_and_play_the_next_round() {
     assert_eq!(p.friends[1].guest.wins(), (&[3; MAX_PLAYERS], 4));
 }
 
+fn names_at(p: &Party) -> [boomboom_net::Names; 2] {
+    [0, 1].map(|i| *p.friends[i].guest.names())
+}
+
+#[test]
+fn everybody_knows_all_names() {
+    use boomboom_net::{Names, PlayerName};
+    let names = |list: &[&str]| -> Names { std::array::from_fn(|i| PlayerName::new(list.get(i).copied().unwrap_or(""))) };
+    let mut p = Party::new(23, 2, &[(NEARBY, 2), (FAR, 1)]);
+    p.friends[1].next = 0.5;
+    p.host.set_names(names(&["Brian", ""]));
+    p.friends[0].guest.set_names(names(&["brian", "Zoë"]));
+    p.friends[1].guest.set_names(names(&["Дмитро"]));
+    p.run(1.5);
+    let all = names(&["Brian", "", "brian 2", "Zoë", "Дмитро"]);
+    p.host.arrange(&std::array::from_fn(|i| i < 2));
+    p.run(1.0);
+    assert_eq!(names_at(&p), [all, all]);
+    // Just before a round, so that the news of it comes during the round.
+    p.friends[1].guest.set_names(names(&["Dmytro"]));
+    p.run(0.3);
+    p.start(true);
+    p.run(1.0);
+    let all = names(&["Brian", "", "brian 2", "Zoë", "Dmytro"]);
+    assert_eq!((*p.host.names(), names_at(&p)), (all, [all, all]));
+    // Who comes later sees them as well.
+    p.friends[1].guest = Guest::new(host_address(), 1, p.now);
+    p.run(8.5);
+    assert_eq!(names_at(&p), [all, all]);
+}
+
 #[test]
 fn seats_stay_and_get_free() {
     // In this order.

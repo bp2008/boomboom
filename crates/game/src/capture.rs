@@ -126,7 +126,7 @@ pub fn set_up(app: &mut App) {
                         0 => {
                             let sources = std::array::from_fn(|i| (i < 3).then_some(Source::Pad(i)));
                             settings.level = None;
-                            round.start(&settings, &sources, &mut dice);
+                            round.start(&settings, &sources, default(), &mut dice);
                             menu.open(Screen::Playing);
                         }
                         1 => {
@@ -303,7 +303,7 @@ fn demo(
         settings.level = Some(demo.rounds % Level::ALL.len());
         demo.rounds += 1;
         let sources = std::array::from_fn(|i| (i < demo.players).then_some(Source::Pad(i)));
-        round.start(&settings, &sources, &mut dice);
+        round.start(&settings, &sources, default(), &mut dice);
         menu.open(Screen::Playing);
     }
     input.presses.clear();
@@ -395,6 +395,7 @@ fn together(
     let now = time.elapsed_secs();
     input.presses.clear();
     let t = &mut *t;
+    input.set_name(Source::Keys(crate::players::Keys::Wasd), boomboom_net::PlayerName::new(if t.is_host { "Zoë" } else { "Дмитро" }));
     let mut picture = |t: &mut Together, name: String| {
         t.pictures += 1;
         commands.spawn(Screenshot::primary_window()).observe(save(format!("{}/{name}.png", t.folder)));
@@ -583,6 +584,8 @@ fn looks() -> Settings {
 /// let GAMEPAD BUTTON
 /// stick GAMEPAD X Y                          in percent
 /// screen NAME LINE                           without a round
+/// name GAMEPAD NAME                          who that is
+/// won NAME WINS LOSSES TIES                  in all rounds before
 /// wait FRAMES
 /// look classic|3d
 /// shot NAME
@@ -611,6 +614,7 @@ fn act_out(
     time: Res<Time<Real>>,
     mut events: MessageWriter<RawGamepadEvent>,
     mut connections: MessageWriter<GamepadConnectionEvent>,
+    mut input: ResMut<Input>,
 ) {
     if (settings.scene && film.next == 0 && !warm.is_ready(&settings)) || time.elapsed_secs() < 1.0 {
         return;
@@ -654,6 +658,14 @@ fn act_out(
                 *round = Round::default();
                 menu.open(screen(words[1]));
                 menu.selected = number(2) as usize;
+            }
+            Some("name") => {
+                let name = boomboom_net::PlayerName::new(&words[2..].join(" "));
+                crate::names::give(&mut input, &mut settings, Source::Pad(number(1) as usize), name);
+            }
+            Some("won") => {
+                let record = settings.scores.meet(boomboom_net::PlayerName::new(words[1]), true);
+                (record.wins, record.losses, record.tied) = (number(2) as u32, number(3) as u32, number(4) as u32);
             }
             Some("wait") => film.wait = number(1) as u32,
             Some("look") => settings.scene = words[1] == "3d",
@@ -727,7 +739,7 @@ fn film(
             film.next += 1;
             continue;
         }
-        if ["plug", "push", "let", "stick", "screen", "wait", "look", "shot"].contains(&words[0]) {
+        if ["plug", "push", "let", "stick", "screen", "name", "won", "wait", "look", "shot"].contains(&words[0]) {
             break; // see act_out
         }
         if words[0] == "start" {

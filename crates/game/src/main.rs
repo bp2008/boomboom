@@ -11,6 +11,7 @@ mod input;
 mod levels;
 mod line;
 mod menu;
+mod names;
 mod online;
 mod players;
 mod pointers;
@@ -53,6 +54,7 @@ fn main() {
     }
     record::begin();
     let settings = Settings::load();
+    let input = input::Input::with_names(settings.keyboard_names);
     #[allow(unused_mut)]
     let mut window = Window {
         title: "BoomBoom".into(),
@@ -77,7 +79,7 @@ fn main() {
         .insert_resource(round::Dice::from_clock())
         .insert_resource(sound::Sounds::connect())
         .init_resource::<settings::Scores>()
-        .init_resource::<input::Input>()
+        .insert_resource(input)
         .init_resource::<round::Round>()
         .init_resource::<menu::Menu>()
         .init_resource::<online::Online>()

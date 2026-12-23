@@ -5,11 +5,14 @@ use crate::{
     canvas::{Atlas, Canvas, Font, Fonts, Picture, Rgba, WHITE},
     classic::{Look, METER_COLOURS, draw_person},
     input::{Input, Press},
+    names::Naming,
     online::Party,
     players::{Hand, PATIENCE, Source, slot_of, stand_up},
+    round::call,
     settings::Settings,
 };
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
+use boomboom_net::PlayerName;
 use boomboom_rules::{MAX_PLAYERS, most_players, spawns};
 
 /// Per second, with a stick pushed all the way.
@@ -28,6 +31,8 @@ struct Pointer {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Slot(usize),
+    /// The head of a card, which leads to a name.
+    Name(usize),
     Bench,
     Done,
 }
@@ -42,6 +47,8 @@ pub struct Roster {
     doomed: Option<(usize, f32)>,
     /// That has happened, for somebody else to see to.
     pub removed: Option<usize>,
+    /// Somebody says who they are. Everything else waits meanwhile.
+    pub naming: Option<Naming>,
 }
 
 const CARD: Vec2 = Vec2::new(420.0, 322.0);
@@ -52,6 +59,10 @@ fn card(slot: usize) -> Rect {
     let left = (1920.0 - 4.0 * CARD.x - 3.0 * GAP) / 2.0 + column * (CARD.x + GAP);
     let top = 958.0 - row * (CARD.y + GAP);
     Rect::new(left, top - CARD.y, left + CARD.x, top)
+}
+fn head(slot: usize) -> Rect {
+    let card = card(slot);
+    Rect::new(card.min.x, card.max.y - 66.0, card.max.x, card.max.y)
 }
 fn bench() -> Rect {
     Rect::new(card(0).min.x, 96.0, card(6).max.x, 266.0)
@@ -66,7 +77,8 @@ fn spot(at: Vec2) -> Option<Spot> {
     } else if bench().contains(at) {
         Some(Spot::Bench)
     } else {
-        (0..MAX_PLAYERS).find(|i| card(*i).contains(at)).map(Spot::Slot)
+        let slot = (0..MAX_PLAYERS).find(|i| card(*i).contains(at))?;
+        Some(if head(slot).contains(at) { Spot::Name(slot) } else { Spot::Slot(slot) })
     }
 }
 
@@ -76,8 +88,12 @@ impl Roster {
         *self = Roster::default();
     }
     /// `at` counts from the corner of the 1920 x 1080 in the middle.
-    pub fn point(&mut self, at: Vec2) {
+    pub fn point(&mut self, at: Vec2, input: &Input, settings: &Settings) {
         self.mouse = Some(at);
+        if let Some(naming) = &mut self.naming {
+            let known = naming.count_known(input, settings);
+            naming.point(at, known);
+        }
     }
 
     fn is_idle(&self, source: Source, now: f32) -> bool {
@@ -97,7 +113,13 @@ impl Roster {
                 self.pointers.push(Pointer { source, at, used: None });
             }
         }
+        self.naming.take_if(|n| !input.known().any(|s| s == n.source));
         for pointer in &mut self.pointers {
+            if self.naming.is_some() {
+                // Nobody has gone away, they only wait.
+                pointer.used = pointer.used.map(|used| used + seconds);
+                continue;
+            }
             let Some(reach) = input.reaches.iter().find(|r| r.hand == Hand::Source(pointer.source)) else { continue };
             pointer.used = Some(now);
             pointer.at = (pointer.at + reach.push * SPEED * seconds).clamp(Vec2::ZERO, Vec2::new(1919.0, 1079.0));
@@ -107,11 +129,11 @@ impl Roster {
     }
 
     /// Does what was asked for. True to leave the screen.
-    pub fn press(&mut self, input: &mut Input, party: &Party, hand: Hand, press: Press, now: f32) -> bool {
+    pub fn press(&mut self, input: &mut Input, settings: &Settings, party: &Party, hand: Hand, press: Press, now: f32) -> bool {
         let Hand::Source(source) = hand else {
             return match press {
                 Press::Menu | Press::Enter => true,
-                Press::Click => self.mouse.and_then(spot).is_some_and(|spot| self.choose(input, party, None, spot, now)),
+                Press::Click => self.mouse.and_then(spot).is_some_and(|spot| self.choose(input, settings, party, None, spot, now)),
                 _ => false,
             };
         };
@@ -121,20 +143,24 @@ impl Roster {
         match press {
             Press::Menu => return true,
             Press::Item => stand_up(&mut input.seats, source),
-            Press::Bomb => return spot(at).is_some_and(|spot| self.choose(input, party, Some(source), spot, now)),
+            Press::Bomb => return spot(at).is_some_and(|spot| self.choose(input, settings, party, Some(source), spot, now)),
             _ => {}
         }
         false
     }
 
     /// `who` is `None` for the mouse, which has no slot of its own.
-    fn choose(&mut self, input: &mut Input, party: &Party, who: Option<Source>, spot: Spot, now: f32) -> bool {
+    fn choose(&mut self, input: &mut Input, settings: &Settings, party: &Party, who: Option<Source>, spot: Spot, now: f32) -> bool {
         match (spot, who) {
             (Spot::Done, _) => return true,
             (Spot::Bench, Some(who)) => stand_up(&mut input.seats, who),
             (Spot::Bench, None) => {}
-            (Spot::Slot(slot), _) => match (input.seats[slot], who) {
-                (Some(there), Some(who)) if there == who => {}
+            // Only the mouse may speak for others.
+            (Spot::Name(slot), None) if input.seats[slot].is_some() => {
+                self.naming = input.seats[slot].map(|source| Naming::new(source, input, settings, now));
+            }
+            (Spot::Slot(slot) | Spot::Name(slot), _) => match (input.seats[slot], who) {
+                (Some(there), Some(who)) if there == who => self.naming = Some(Naming::new(who, input, settings, now)),
                 (Some(there), _) if self.is_idle(there, now) => stand_up(&mut input.seats, there),
                 (Some(there), _) => self.note = Some((format!("{} is in use.", there.name()), now + NOTE_SECONDS)),
                 (None, _) if party.is_host && party.seats[slot].is_some() => {
@@ -169,10 +195,12 @@ impl Roster {
             .chain(self.mouse.and_then(spot).map(|s| (s, WHITE)))
             .collect();
         let frame = |canvas: &mut Canvas, area: Rect, spot: Spot, is_dim: bool| {
-            let edge = hovered.iter().find(|h| h.0 == spot).map_or([0.35, 0.36, 0.5, 1.0], |h| if h.1[..3].iter().sum::<f32>() < 0.3 { WHITE } else { h.1 });
+            let is_on = |s: Spot| s == spot || matches!((s, spot), (Spot::Name(a), Spot::Slot(b)) if a == b);
+            let edge = hovered.iter().find(|h| is_on(h.0)).map_or([0.35, 0.36, 0.5, 1.0], |h| if h.1[..3].iter().sum::<f32>() < 0.3 { WHITE } else { h.1 });
             let face = if is_dim { [0.03, 0.03, 0.06, 1.0] } else { [0.1, 0.11, 0.2, 1.0] };
             boxed(canvas, area, edge, face);
         };
+        let (own_names, nobody) = (input.names(), PlayerName::default());
         for slot in 0..MAX_PLAYERS {
             let area = card(slot);
             let area = Rect::from_corners(area.min + corner, area.max + corner);
@@ -186,8 +214,19 @@ impl Roster {
             frame(canvas, area, Spot::Slot(slot), is_free);
             let light = if is_free { 0.35 } else { 1.0 };
             canvas.fill(area.min.x + 4.0, area.max.y - 62.0, CARD.x - 8.0, 58.0, fade(METER_COLOURS[slot], light));
-            let name = format!("Player {}", slot + 1);
-            font.draw_scaled(canvas, &name, area.min.x + 20.0, area.max.y - 20.0, 0.52, fade(WHITE, light.max(0.6)));
+            let is_here = input.seats[slot].is_some();
+            let name = call(slot, if is_here { &own_names[slot] } else if remote.is_some() { &party.names[slot] } else { &nobody });
+            let middle_of_head = area.max.y - 33.0;
+            let scale = font.fit(&name, if is_here { 262.0 } else { 380.0 }, 0.52);
+            font.draw_scaled(canvas, &name, area.min.x + 20.0, middle_of_head + font.cap * scale / 2.0, scale, fade(WHITE, light.max(0.6)));
+            if is_here {
+                let is_on = hovered.iter().any(|h| h.0 == Spot::Name(slot));
+                let button = Rect::new(area.max.x - 122.0, area.max.y - 54.0, area.max.x - 12.0, area.max.y - 12.0);
+                let size = button.size();
+                canvas.fill(button.min.x, button.min.y, size.x, size.y, if is_on { WHITE } else { [0.0, 0.0, 0.0, 0.45] });
+                let at = button.center() + Vec2::new(-font.width("Name"), font.cap) * 0.4 / 2.0;
+                font.draw_scaled(canvas, "Name", at.x, at.y, 0.4, if is_on { [0.0, 0.0, 0.0, 1.0] } else { WHITE });
+            }
             let person = Vec2::new(area.min.x + 14.0, area.min.y + 64.0);
             if is_free {
                 // As a shadow, so that everybody sees who is still to be had.
@@ -219,9 +258,13 @@ impl Roster {
             Some((note, _)) => note.as_str(),
             None if party.is_guest => "The host decides who gets which character.",
             None if input.known().next().is_none() => "Press any button of a controller, or a key such as W, A, S or D.",
-            None => "Move your pointer.  Bomb button: take a place, or free that of an idle device.  Item button: leave.",
+            None => "Bomb button: take a place, name yourself there, or free that of an idle device.  Item button: leave.",
         };
         font.draw_scaled(canvas, help, middle - font.width(help) * 0.22, corner.y + 60.0, 0.44, WHITE);
+
+        if let Some(naming) = &self.naming {
+            return naming.draw(canvas, fonts, input, settings);
+        }
 
         // Idle ones first, so that the others are on top.
         let mut pointers: Vec<&Pointer> = self.pointers.iter().collect();
@@ -397,7 +440,7 @@ mod tests {
     fn devices_choose_for_themselves() {
         let (mut input, mut roster) = two();
         let party = Party::default();
-        let press = |input: &mut Input, roster: &mut Roster, source, what, now| roster.press(input, &party, Hand::Source(source), what, now);
+        let press = |input: &mut Input, roster: &mut Roster, source, what, now| roster.press(input, &Settings::default(), &party, Hand::Source(source), what, now);
         go(&mut roster, PAD, card(5).center());
         assert!(!press(&mut input, &mut roster, PAD, Press::Bomb, 1.0));
         assert_eq!((input.seats[1], input.seats[5]), (None, Some(PAD)));
@@ -424,7 +467,7 @@ mod tests {
         let mut press = |roster: &mut Roster, slot: usize, now| {
             go(roster, PAD, card(slot).center());
             roster.update(&input, now, 0.0);
-            roster.press(&mut input, &party, Hand::Source(PAD), Press::Bomb, now);
+            roster.press(&mut input, &Settings::default(), &party, Hand::Source(PAD), Press::Bomb, now);
             roster.removed.take()
         };
         assert_eq!(press(&mut roster, 4, 1.0), None);
@@ -453,10 +496,10 @@ mod tests {
     #[test]
     fn the_mouse_frees_places_too() {
         let (mut input, mut roster) = two();
-        roster.point(card(1).center());
-        assert!(!roster.press(&mut input, &Party::default(), Hand::Desk, Press::Click, 9.0));
+        roster.point(card(1).center(), &input, &Settings::default());
+        assert!(!roster.press(&mut input, &Settings::default(), &Party::default(), Hand::Desk, Press::Click, 9.0));
         assert_eq!(input.seats[1], None);
-        roster.point(done().center());
-        assert!(roster.press(&mut input, &Party::default(), Hand::Desk, Press::Click, 9.0));
+        roster.point(done().center(), &input, &Settings::default());
+        assert!(roster.press(&mut input, &Settings::default(), &Party::default(), Hand::Desk, Press::Click, 9.0));
     }
 }

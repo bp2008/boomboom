@@ -180,7 +180,7 @@ mod tests {
             let players = 2 + i % (MAX_PLAYERS - 1);
             let settings = Settings { level: Some(i), smooth, width: 13, height: 9, ..default() };
             let sources = std::array::from_fn(|s| (s < players).then_some(crate::players::Source::Pad(s)));
-            app.world_mut().resource_mut::<Round>().start(&settings, &sources, &mut dice);
+            app.world_mut().resource_mut::<Round>().start(&settings, &sources, default(), &mut dice);
             let mut bots: [games::Pad; MAX_PLAYERS] = default();
             for frame in 0..1200 {
                 let passed = std::time::Duration::from_millis(16);

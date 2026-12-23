@@ -1,11 +1,11 @@
 //! The messages, and how they look as bytes. Whatever arrives may come from anybody, so reading
 //! checks everything and never trusts a length.
 
-use crate::{Inputs, version};
+use crate::{Inputs, PlayerName, version};
 use boomboom_rules::{Config, Dir, Level, MAX_PLAYERS, PlayerInput, most_players};
 
 /// Part of [`version`]. Goes up when messages change.
-pub const PROTOCOL: u64 = 3;
+pub const PROTOCOL: u64 = 4;
 const MAGIC: [u8; 4] = *b"BOOM";
 /// Small enough to get everywhere in one piece.
 pub const LONGEST: usize = 1200;
@@ -54,6 +54,9 @@ pub struct Seat {
     pub ping: u16,
 }
 
+/// By slot or by person.
+pub type Names = [PlayerName; MAX_PLAYERS];
+
 /// What a number of steps in a row were played with.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Steps {
@@ -73,6 +76,8 @@ pub struct FromGuest {
     pub people: u8,
     /// Which of them have a gamepad, a bit each. The others have a keyboard.
     pub gamepads: u8,
+    /// How they call themselves. Only now and then, as it hardly ever changes.
+    pub names: Option<Names>,
     /// Wants the round after this one to begin, with this choice.
     pub next_after: u32,
     pub next_choice: u8,
@@ -95,6 +100,8 @@ pub struct FromHost {
     /// The guest's own number.
     pub you: u8,
     pub seats: [Seat; MAX_PLAYERS],
+    /// Of those who have them, now and then.
+    pub names: Option<Names>,
     pub wins: [u32; MAX_PLAYERS],
     pub ties: u32,
     /// Who chooses the next round.
@@ -229,6 +236,14 @@ impl Writer {
         let pick = pick.unwrap_or(Pick { slot: Pick::NOBODY, ..Default::default() });
         self.0.extend([pick.slot, pick.choice, pick.hold]);
     }
+    fn names(&mut self, names: &Option<Names>) {
+        self.u8(names.is_some() as u8);
+        for name in names.iter().flatten() {
+            let text = name.to_string();
+            self.u8(text.len() as u8);
+            self.0.extend(text.as_bytes());
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -239,6 +254,24 @@ impl Reader<'_> {
             Pick::HOST => Some(Some(Pick { slot, choice, hold })),
             _ => ((slot as usize) < MAX_PLAYERS).then_some(Some(Pick { slot, choice, hold })),
         }
+    }
+    /// Refuses names that nobody could have given themselves.
+    fn names(&mut self) -> Option<Option<Names>> {
+        if !self.bool()? {
+            return Some(None);
+        }
+        let mut names = Names::default();
+        for name in &mut names {
+            let length = self.u8()? as usize;
+            let (text, rest) = self.0.split_at_checked(length)?;
+            self.0 = rest;
+            let text = std::str::from_utf8(text).ok()?;
+            *name = PlayerName::new(text);
+            if name.to_string() != text {
+                return None;
+            }
+        }
+        Some(Some(names))
     }
     fn device(&mut self) -> Option<Device> {
         [Device::Unknown, Device::Keyboard, Device::Gamepad].get(self.u8()? as usize).copied()
@@ -335,6 +368,7 @@ impl ToHost {
                 w.u16(m.ping);
                 w.u8(m.people);
                 w.u8(m.gamepads);
+                w.names(&m.names);
                 w.u32(m.next_after);
                 w.u8(m.next_choice);
                 w.pick(m.pick);
@@ -364,6 +398,7 @@ impl ToHost {
                 ping: r.u16()?,
                 people: people(&mut r)?,
                 gamepads: r.u8()?,
+                names: r.names()?,
                 next_after: r.u32()?,
                 next_choice: r.u8()?,
                 pick: r.pick()?,
@@ -443,6 +478,7 @@ impl FromHost {
             w.u8(seat.device as u8);
             w.u16(seat.ping);
         }
+        w.names(&self.names);
         for wins in self.wins {
             w.u32(wins);
         }
@@ -481,6 +517,7 @@ impl FromHost {
             kept: r.u16()?,
             you: r.u8()?,
             seats: Default::default(),
+            names: None,
             wins: Default::default(),
             ties: 0,
             pick: None,
@@ -489,6 +526,7 @@ impl FromHost {
         for seat in &mut m.seats {
             *seat = Seat { owner: r.u8()?, index: r.u8()?, device: r.device()?, ping: r.u16()? };
         }
+        m.names = r.names()?;
         for wins in &mut m.wins {
             *wins = r.u32()?;
         }
@@ -574,7 +612,7 @@ pub mod tests {
     fn examples(rng: &mut Rng) -> (Vec<ToHost>, Vec<ToGuest>) {
         let token = (rng.next_u32() as u64) << 32 | rng.next_u32() as u64;
         let from_guest = FromGuest {
-            token, number: 5, time: 77, ping: 31, people: 2, gamepads: 0b10, next_after: 1, next_choice: 4,
+            token, number: 5, time: 77, ping: 31, people: 2, gamepads: 0b10, names: Some(["Zoë", "Дмитро", "", "Nguyễn", "", "", "", "ỹỹỹỹỹỹỹỹỹỹỹỹ"].map(PlayerName::new)), next_after: 1, next_choice: 4,
             pick: Some(Pick { slot: 3, choice: 7, hold: 200 }), round: 2, have: 900, steps: any_steps(rng, 40),
         };
         let round = RoundNews {
@@ -590,9 +628,9 @@ pub mod tests {
             compare: (1200, token),
             steps: any_steps(rng, 150),
         };
-        let from_host = |round| {
+        let from_host = |round: Option<RoundNews>| {
             let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, device: Device::Gamepad, ping: 300 });
-            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, round }
+            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, names: round.is_none().then(|| ["ỹỹỹỹỹỹỹỹỹỹỹỹ"; 8].map(PlayerName::new)), wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, round }
         };
         (
             vec![ToHost::Ask { nonce: token }, ToHost::Hello { nonce: token, version: 5, people: 8 }, ToHost::Update(from_guest), ToHost::Bye { token }],
@@ -619,6 +657,23 @@ pub mod tests {
                 assert_eq!(ToGuest::read(&m.write()), Some(m));
             }
         }
+    }
+
+    #[test]
+    fn names_from_others_are_checked() {
+        let read = |text: &[u8]| {
+            let mut bytes = vec![1, text.len() as u8];
+            bytes.extend(text);
+            bytes.extend([0; 7]);
+            Reader(&bytes).names()
+        };
+        assert_eq!(read("Zoë".as_bytes()).unwrap().unwrap()[0].to_string(), "Zoë");
+        for bad in ["\u{202e}abc", "a\nb", " a", "a  b", "abcdefghijklm", "\0"] {
+            assert_eq!(read(bad.as_bytes()), None, "{bad:?}");
+        }
+        assert_eq!(read(&[0xff, 0xfe]), None);
+        assert_eq!(Reader(&[1, 200, b'a']).names(), None, "longer than it is");
+        assert_eq!(Reader(&[0]).names(), Some(None));
     }
 
     #[test]

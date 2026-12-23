@@ -17,12 +17,14 @@
 
 mod guest;
 mod host;
+mod name;
 pub mod relay;
 mod wire;
 
 pub use guest::{Game, Guest};
 pub use host::Host;
-pub use wire::{Device, Found, NOBODY, Pick, Seat, THE_HOST, ask, found};
+pub use name::{LONGEST_NAME, PlayerName, is_allowed};
+pub use wire::{Device, Found, NOBODY, Names, Pick, Seat, THE_HOST, ask, found};
 
 use boomboom_rules::{Config, Level, MAX_PLAYERS, PlayerInput, Rng, World};
 use std::{
@@ -69,6 +71,12 @@ fn add_presses(to: &mut PlayerInput, from: &PlayerInput) {
     to.tapped = from.tapped.or(to.tapped);
     to.bomb |= from.bomb;
     to.use_item |= from.use_item;
+}
+
+/// Whether the message with this number says what everybody is called. During a round that does not
+/// change, so it is enough if it arrives soon.
+fn has_names(number: u32, is_playing: bool) -> bool {
+    !is_playing || number % 16 == 0
 }
 
 /// Only computers with the same rules can play together. Rather than trusting a number that somebody

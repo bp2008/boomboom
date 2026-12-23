@@ -87,7 +87,7 @@ fn describe(round: &Round, input: &Input, online: &mut Online) -> Option<Meta> {
         let seat = seats.map(|s| s[*slot]);
         Player {
             slot: *slot as u8,
-            name: String::new(), // nobody has one yet
+            name: round.names[*slot].to_string(),
             mind: Mind::Human,
             device: seat.map_or_else(
                 || own(*slot),

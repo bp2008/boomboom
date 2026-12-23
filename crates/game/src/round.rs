@@ -7,7 +7,7 @@ use crate::{
     settings::{Scores, Settings},
 };
 use bevy::prelude::*;
-use boomboom_net::{Game, Guest, Host, Inputs};
+use boomboom_net::{Game, Guest, Host, Inputs, Names};
 use boomboom_rules::{Config, Event, Level, MAX_PLAYERS, Offset, PlayerInput, Pos, Rng, TICK_MS, TILE, World as Rules};
 
 /// After a hiccup longer than this the game slows down instead of leaping ahead.
@@ -121,6 +121,10 @@ pub struct Round {
     pub rules: Option<Rules>,
     /// The slot of each player in the round. Players are counted without gaps, slots may have some.
     pub slots: Vec<usize>,
+    /// By slot. Those of a guest come from the host.
+    pub names: Names,
+    /// Who plays at this computer, by slot.
+    pub is_local: [bool; MAX_PLAYERS],
     /// Goes up with every round, to tell them apart.
     pub number: u32,
     /// What happened this frame.
@@ -150,10 +154,10 @@ pub struct Round {
 }
 
 impl Round {
-    pub fn start(&mut self, settings: &Settings, sources: &Sources, dice: &mut Dice) {
+    pub fn start(&mut self, settings: &Settings, sources: &Sources, names: Names, dice: &mut Dice) {
         let slots: Vec<usize> = (0..MAX_PLAYERS).filter(|i| sources[*i].is_some()).collect();
         let plan = self.plan(settings, slots.len(), dice);
-        self.begin(plan, slots);
+        self.begin(plan, slots, names, sources.map(|s| s.is_some()));
     }
 
     /// What the next round will be like.
@@ -171,11 +175,13 @@ impl Round {
         Plan { config, seed, is_random: settings.level.is_none() }
     }
 
-    pub fn begin(&mut self, plan: Plan, slots: Vec<usize>) {
+    pub fn begin(&mut self, plan: Plan, slots: Vec<usize>, names: Names, is_local: [bool; MAX_PLAYERS]) {
         *self = Round {
             rules: Some(Rules::new(plan.config, plan.seed)),
             plan: Some(plan),
             slots,
+            names,
+            is_local,
             number: self.number + 1,
             last_level: Some(plan.config.level),
             ..default()
@@ -228,16 +234,33 @@ impl Round {
         self.rules.as_ref().and_then(Rules::winner).map(|i| self.slots[i])
     }
 
-    /// Counts the result, once. Rounds with other computers only count for now, as the same slot may be
-    /// somebody else next time.
+    /// What to call somebody in this slot.
+    pub fn name(&self, slot: usize) -> String {
+        call(slot, &self.names[slot])
+    }
+
+    /// How often they have won since the game was started. A guest hears that from the host.
+    pub fn wins(&self, session: &Scores, slot: usize) -> u32 {
+        if self.followed.is_some() { session.wins[slot] } else { session.wins_of(slot, &self.names[slot]) }
+    }
+
+    /// Counts the result, once.
+    ///
+    /// With other computers, a slot may be somebody else next time. So only those with a name count for
+    /// longer than this session.
     pub fn settle(&mut self, settings: &mut Settings, session: &mut Scores, is_online: bool) {
         if self.is_settled || !self.is_over() {
             return;
         }
         self.is_settled = true;
-        session.count(&self.slots, self.winner());
-        if !is_online {
-            settings.scores.count(&self.slots, self.winner());
+        let winner = self.winner();
+        // Whoever only watches a round has nothing to do with it.
+        let is_there = self.slots.iter().any(|s| self.is_local[*s]);
+        if self.followed.is_none() {
+            session.count(&self.slots, &self.names, &self.is_local, winner, false);
+        }
+        if is_there {
+            settings.scores.count(&self.slots, &self.names, &self.is_local, winner, is_online);
             settings.save();
         }
     }
@@ -295,6 +318,11 @@ impl Round {
     }
 }
 
+/// Their name, or the number of their slot.
+pub fn call(slot: usize, name: &boomboom_net::PlayerName) -> String {
+    if name.is_empty() { format!("Player {}", slot + 1) } else { name.to_string() }
+}
+
 pub fn play(
     mut round: ResMut<Round>,
     input: Res<Input>,
@@ -332,7 +360,13 @@ fn follow(round: &mut Round, guest: &mut Guest, input: &Input, is_playing: bool,
     round.events = match guest.game() {
         Some(game) => {
             round.follow(game, &slips, seconds as f32);
+            round.is_local = std::array::from_fn(|slot| {
+                let player = round.slots.iter().position(|s| *s == slot);
+                player.is_some_and(|player| (0..MAX_PLAYERS).any(|person| game.yours(person) == Some(player)))
+            });
             round.steps = guest.take_record();
+            // These may come a moment later than the round.
+            round.names = *guest.names();
             guest.take_events()
         }
         None => {
@@ -349,7 +383,7 @@ mod tests {
 
     fn started(settings: &Settings) -> Round {
         let mut round = Round::default();
-        round.start(settings, &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), &mut Dice(Rng::new(1)));
+        round.start(settings, &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), default(), &mut Dice(Rng::new(1)));
         round
     }
 
@@ -359,7 +393,7 @@ mod tests {
         let mut seen = [0; Level::ALL.len()];
         let mut last = None;
         for _ in 0..700 {
-            round.start(&Settings::default(), &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), &mut dice);
+            round.start(&Settings::default(), &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), default(), &mut dice);
             let level = round.rules.as_ref().unwrap().level;
             assert_ne!(last.replace(level), Some(level));
             seen[level as usize] += 1;
@@ -372,7 +406,7 @@ mod tests {
         let (mut settings, mut session) = (Settings::default(), Scores::default());
         let mut round = Round::default();
         for (alive, online) in [(vec![1], false), (vec![], false), (vec![0], true)] {
-            round.start(&settings, &std::array::from_fn(|i| (i % 3 == 2).then_some(Source::Pad(i))), &mut Dice(Rng::new(1)));
+            round.start(&settings, &std::array::from_fn(|i| (i % 3 == 2).then_some(Source::Pad(i))), default(), &mut Dice(Rng::new(1)));
             for (i, player) in round.rules.as_mut().unwrap().players.iter_mut().enumerate() {
                 player.health = if alive.contains(&i) { 100 } else { 0 };
             }

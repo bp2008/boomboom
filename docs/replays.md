@@ -78,6 +78,6 @@ The numbers of items and levels are those of the lists in `crates/rules`.  New o
 1. Presses instead of positions, since they are far smaller and lose nothing.  The price is that they need the same rules.
 2. A format and coder of our own, a few hundred lines, instead of a database or a general compression library.  Those would be larger than the recordings of years, and general compression does worse on such short data.
 3. One file per round, so they can be copied, shared and deleted by hand.
-4. Names of people have a place but are empty, as nobody can give one yet.  Computer players have one as well.
-5. No names of computers, addresses or anything else about people is recorded.
+4. Names are what people have typed in "Players", and empty for those who have not.  Computer players have one as well.
+5. No names of computers, addresses or anything else about people is recorded.  Think of the names before you give a recording to others.
 6. If a recording can't be written, for example because the disk is full, the game goes on and says so in its log.

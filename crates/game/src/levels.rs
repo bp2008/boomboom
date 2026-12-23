@@ -109,7 +109,7 @@ pub struct Show<'a> {
     /// For the selection while nobody has the menu.
     pub idle: Rgba,
     /// After a round: who won, or `None` for a tie.
-    pub result: Option<Option<usize>>,
+    pub result: Option<Option<(usize, String)>>,
     pub now: f32,
     /// Below the bar with the health meters.
     pub top: f32,
@@ -128,20 +128,22 @@ pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, fonts: 
         font.draw_scaled(canvas, text, middle - font.width(text) * scale / 2.0, top, scale, colour);
     };
 
-    let headline = |canvas: &mut Canvas, text: &str, top: f32| title.draw(canvas, text, middle - title.width(text) / 2.0, top, WHITE);
-
     let top = corner.y + 1080.0 - show.top - 26.0;
-    match show.result {
-        Some(Some(winner)) => {
-            let text = format!("Player {} wins!", winner + 1);
-            headline(canvas, &text, top);
-            let half = title.width(&text) / 2.0;
+    // Not all names can be written with the other font.
+    let headline = |canvas: &mut Canvas, text: &str| {
+        let (font, scale) = if text.chars().all(|c| title.has(c)) { (title, 1.0) } else { (font, title.cap / font.cap) };
+        font.draw_scaled(canvas, text, middle - font.width(text) * scale / 2.0, top, scale, WHITE);
+        font.width(text) * scale / 2.0
+    };
+    match &show.result {
+        Some(Some((winner, name))) => {
+            let half = headline(canvas, &format!("{name} wins!"));
             for x in [middle - half - 120.0, middle + half + 30.0] {
-                draw_person(canvas, atlas, Look::posing(winner), Vec2::new(x, top - 72.0), Vec2::splat(90.0));
+                draw_person(canvas, atlas, Look::posing(*winner), Vec2::new(x, top - 72.0), Vec2::splat(90.0));
             }
         }
-        Some(None) => headline(canvas, "Nobody wins!", top),
-        None => headline(canvas, "Choose a Level", top),
+        Some(None) => _ = headline(canvas, "Nobody wins!"),
+        None => _ = headline(canvas, "Choose a Level"),
     }
     let task = match (&show.who, selector.is_asked) {
         (_, true) => "Starting...".into(),

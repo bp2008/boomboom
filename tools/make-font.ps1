@@ -70,7 +70,7 @@ public static class FontMaker {
     public static string Make(string file, double em, string letters, string png, string fnt) {
         d = File.ReadAllBytes(file);
         var face = new GlyphTypeface(new Uri(file));
-        const int width = 1024, gap = 8;
+        const int width = 2048, gap = 4;
         int x = gap, y = gap, row = 0, line = (int)Math.Ceiling(face.Height * em), top = (int)Math.Round(face.Baseline * em);
         var text = new StringBuilder();
         var visual = new DrawingVisual();
@@ -97,7 +97,9 @@ public static class FontMaker {
         }
         int height = 64; while (height < y + row + gap) height *= 2;
         var pairs = Pairs(); int kernings = 0;
+        // Only for what every keyboard has, or there would be a hundred thousand.
         foreach (char a in letters) foreach (char b in letters) {
+            if (a > '~' || b > '~') continue;
             int k = Kerning(pairs, face.CharacterToGlyphMap[a], face.CharacterToGlyphMap[b]);
             if (k != 0) { text.AppendFormat(CultureInfo.InvariantCulture, "kerning first={0} second={1} amount={2:0.##}\n", (int)a, (int)b, k * em / units); kernings++; }
         }
@@ -117,6 +119,8 @@ public static class FontMaker {
 }
 '@
 $fonts = (Resolve-Path "$PSScriptRoot\..\assets\fonts").Path
-# What a keyboard has, and arrows, dashes and dots for the menus.
-$letters = -join ((32..126) + 0x2039, 0x203A, 0x2013, 0x2026, 0xD7, 0xB7 | ForEach-Object { [char]$_ })
+# What a keyboard has, arrows, dashes and dots for the menus, and for names what crates\net\src\name.rs allows.
+$letters = -join ((32..126) + 0x2039, 0x203A, 0x2013, 0x2026, 0xD7, 0xB7 +
+    (0xC0..0xD6) + (0xD8..0xF6) + (0xF8..0x148) + (0x14A..0x17E) + 0x1A0, 0x1A1, 0x1AF, 0x1B0 + (0x218..0x21B) + 0x1E9E + (0x1EA0..0x1EF9) +
+    0x386 + (0x388..0x38A) + 0x38C + (0x38E..0x3A1) + (0x3A3..0x3CE) + (0x400..0x45F) + 0x490, 0x491 | ForEach-Object { [char]$_ })
 [FontMaker]::Make((Resolve-Path $Font).Path, $Size, $letters, "$fonts\Menu.png", "$fonts\Menu.fnt")

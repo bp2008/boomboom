@@ -58,11 +58,11 @@ What was decided for joining, working the menus, choosing levels and counting re
 
 ## Results
 
-**25. Wins, losses and ties** are counted for every player slot, for this session and overall.  A tie counts as a tie for everybody who took part, not as a loss.  "Scores" shows them.
+**25. Wins, losses and ties** are counted for every name, or for the player slot of those without one, for this session and overall.  A tie counts as a tie for everybody who took part, not as a loss.  "Scores" shows them.
 
 **26. Rounds that are ended early** do not count.
 
-**27. Network rounds** only count for the session, as the same slot may be somebody else next time.  Once people have names this can count for them.
+**27. Network rounds** count for those who have a name, at every computer that takes part.  For those without one they only count for the session, as the same slot may be somebody else next time.
 
 **28. Losses start at zero,** as the Java version only counted wins and ties.  Those were kept.
 
@@ -89,3 +89,23 @@ What was decided for joining, working the menus, choosing levels and counting re
 ## Sounds
 
 **37. Every bomb is heard.**  As in the Java version, the same kind of sound started at most every 0.2 seconds, so a bomb shortly after another one, or after a gunshot, went off in silence.  Explosions and fuses now only share a sound within 0.04 seconds, when nobody could tell them apart.  So that many at once are not too loud, each one within 0.4 seconds of others is a little quieter.  Steps and other sounds keep the old limit.
+
+## Names
+
+**38. Giving a name:** in "Players", press the bomb button on your own place, or click "Name" on it with the mouse.  Type it and press Enter, or pick the letters with a controller.  Names that have played at this computer can be picked from a list, whoever played last first, and typing narrows it down.  Nobody has to have a name.
+
+**39. At most 12 letters.**  That is what fits below a health meter with eight players, and next to the hand.
+
+**40. Which letters:** Latin with all its accents, Greek and Cyrillic, digits, spaces and what is on every keyboard.  Other scripts and emoji are not in the font, so they are left out while typing.  So is everything that is invisible, piles up or changes the direction of a text, as that could be used to mess up the screens of others.  Names from other computers go through the same check, and a message with one that fails it is ignored.
+
+**41. The same name** in capital letters is the same person.  Nobody at one computer can take a name that somebody else there plays under.  If two computers bring the same one, the later one gets a number: "Anna 2".  Its results count for that name.
+
+**42. No passwords.**  Anybody can take any name, so the results are for fun and prove nothing.
+
+**43. Old results stay** with "Player 1" and so on, as nobody knows whose they were.  They are listed with the names, whoever has won most first.
+
+**44. Kept for next time:** the names of the three parts of the keyboard.  Controllers are only numbered by who presses first, so theirs last until the game is closed, and can then be picked from the list.
+
+**45. The 200 names** that played last are kept.  A name without a finished round is not, as it may be a typing mistake.  Others can only be removed in `settings.txt`.
+
+**46. Where names show:** below the health meters, in the lobby, beside the hands, when somebody wins, in "Scores" and in recordings.

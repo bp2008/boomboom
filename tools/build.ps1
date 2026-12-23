@@ -43,6 +43,7 @@ function Publish-Windows([string]$From, [string]$Name) {
     New-Item -ItemType Directory -Force $folder | Out-Null
     Copy-Item $From "$folder\$Name.exe" -Force
     Copy-Item LICENSE "$folder\LICENSE.txt" -Force
+    if ($Name -eq "BoomBoom") { Copy-Item assets\fonts\Menu-LICENSE.txt "$folder\LICENSE of the font Fira Sans.txt" -Force }
     Compress-Archive -Path $folder -DestinationPath "dist\$Name-windows.zip" -Force
     "`ndist\$Name.exe is all that is needed to run it ({0:N1} MB)." -f ((Get-Item "dist\$Name.exe").Length / 1MB)
     "dist\$Name-windows.zip is the same with the licence, for downloads ({0:N1} MB)." -f ((Get-Item "dist\$Name-windows.zip").Length / 1MB)

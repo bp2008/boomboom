@@ -1,7 +1,11 @@
-//! The menus, laid out as in the original.
+//! The menus.
+//!
+//! Every screen has a list of lines and below it a panel with help. Where everything is depends on
+//! the screen alone, and never on what is selected, typed or found on the network: a mouse that lies
+//! still must stay on its line.
 
 use crate::{
-    canvas::{Atlas, Canvas, Font, Picture, Rgba, WHITE, rainbow},
+    canvas::{Atlas, Canvas, Font, Fonts, Picture, Rgba, WHITE, rainbow},
     classic::{BAR, Look, draw_person, item_frame},
     input::{Input, Press, Reach},
     levels::{self, CHOICES, Hold, Selector, Show},
@@ -93,8 +97,6 @@ enum Act {
     Width,
     Height,
     Back,
-    PreviousPage,
-    NextPage,
     /// The next ones on the server, and after the last ones the first again.
     MoreGames,
     About(ItemKind),
@@ -115,15 +117,17 @@ impl Act {
     }
 }
 
-enum Cell {
-    Blank,
-    /// Empty, but keeps its column at least this wide.
+/// Something in the list of a screen.
+enum Row {
+    /// Half a line of nothing.
     Gap,
-    Text(String),
-    Choice(String, Act),
-    Icon(ItemKind),
-    /// Everybody in the lobby. Takes up the row below as well.
-    People([Option<String>; MAX_PLAYERS]),
+    /// A place for something that is not there now, and what to say about that.
+    Free(&'static str),
+    Heading(String),
+    /// Can be chosen. The value has a column of its own.
+    Line(String, Option<String>, Act),
+    /// A line of a table.
+    Cells([String; 4]),
 }
 
 #[derive(Resource)]
@@ -154,16 +158,26 @@ impl Default for Menu {
     }
 }
 
-const GUIDE: [[ItemKind; 5]; 5] = {
+const GUIDE: [ItemKind; 25] = {
     use ItemKind::*;
     [
-        [Bomb, Power, Foot, Rollerskates, Pizza],
-        [Disease, AngelOfDeath, Hammer, AutoHammer, Detonator],
-        [Heatseeker, Flamethrower, Laser, Teleporter, HolyChalice],
-        [HealthMedicine, DoubleHealthMedicine, LineBomb, RandomFuse, ShortFuse],
-        [Popsicle, TwinPop, Banana, SwapPortal, Earthquake],
+        Bomb, Power, Foot, Rollerskates, Pizza, Disease, AngelOfDeath, Hammer, AutoHammer, Detonator, Heatseeker, Flamethrower,
+        Laser, Teleporter, HolyChalice, HealthMedicine, DoubleHealthMedicine, LineBomb, RandomFuse, ShortFuse, Popsicle,
+        TwinPop, Banana, SwapPortal, Earthquake,
     ]
 };
+/// The guide has as many lines in each of its columns.
+const GUIDE_LINES: usize = 9;
+
+/// Where left and right lead in the guide. "Back" is the last one of the last column.
+fn aside(from: usize, right: bool) -> usize {
+    const PLACES: usize = 3 * GUIDE_LINES;
+    let place = if from == GUIDE.len() { PLACES - 1 } else { from };
+    match (place + if right { GUIDE_LINES } else { PLACES - GUIDE_LINES }) % PLACES {
+        place if place == PLACES - 1 => GUIDE.len(),
+        place => place.min(GUIDE.len() - 1),
+    }
+}
 
 fn describe(kind: ItemKind) -> (&'static str, &'static str) {
     match kind {
@@ -213,20 +227,6 @@ fn describe(kind: ItemKind) -> (&'static str, &'static str) {
         ItemKind::SwapPortal => ("Portal", "You and a random living player swap positions on the map."),
         ItemKind::TwinPop => ("Twin Pop", "The next player you touch is frozen for a medium amount of time."),
     }
-}
-
-/// Breaks at the first space after 50 letters.
-fn wrap(text: &str) -> String {
-    let mut length = 0;
-    let wrapped = text.chars().map(|c| {
-        length += 1;
-        if length > 50 && c == ' ' {
-            length = 0;
-            return '\n';
-        }
-        c
-    });
-    wrapped.collect()
 }
 
 impl Menu {
@@ -295,90 +295,232 @@ impl Menu {
         }
     }
 
-    fn rows(&self, settings: &Settings, session: &Scores, input: &Input) -> Vec<Vec<Cell>> {
-        use Cell::*;
-        let text = |t: &str| Text(t.into());
-        let choice = |t: &str, act| Choice(t.into(), act);
-        let back = || Choice(if self.party.is_online() { "Back to Lobby" } else { "Back to Main Menu" }.into(), Act::Back);
+    fn rows(&self, settings: &Settings, session: &Scores, input: &Input) -> Vec<Row> {
+        use Row::{Free, Gap, Heading};
+        let line = |t: &str, act| Row::Line(t.into(), None, act);
+        let with = |t: &str, value: &str, act| Row::Line(t.into(), Some(value.into()), act);
+        let pick = |t: &str, yes: bool, a: &str, b: &str, act| with(t, if yes { a } else { b }, act);
+        let back = || line(if self.party.is_online() { "Back to Lobby" } else { "Back to Main Menu" }, Act::Back);
+        // What is being typed, or what was before.
+        let typed = |t: &str, kept: &str, act: Act| {
+            let is_typing = self.chosen_is(act) && (self.is_writing || !self.typed.is_empty());
+            let value = if is_typing { format!("{}_", self.typed) } else if kept.is_empty() { "...".into() } else { kept.into() };
+            Row::Line(t.into(), Some(value), act)
+        };
+        // As many places as there can be games, whether there are any or not.
+        let places = |games: Vec<Row>, none: &'static str| {
+            let free = (games.len()..LISTED).map(move |i| Free(if i == 0 { none } else { "" }));
+            games.into_iter().chain(free)
+        };
         match self.screen {
             Screen::Playing => vec![],
-            Screen::Main => {
-                let play = format!("Play ({})", players(input.seated()));
-                vec![
-                    vec![Blank],
-                    vec![Blank],
-                    vec![Choice(play, Act::Play)],
-                    vec![choice("Network Game", Act::Open(Screen::Network))],
-                    vec![choice("Players", Act::Open(Screen::Players))],
-                    vec![choice("Options", Act::Open(Screen::Options))],
-                    vec![choice("Item Guide", Act::Open(Screen::ItemGuide))],
-                    vec![choice("Credits", Act::Open(Screen::Credits))],
-                    vec![choice("Scores", Act::Open(Screen::Scores))],
-                    vec![choice("Exit", Act::Exit)],
-                ]
-            }
+            Screen::Main => vec![
+                with("Play", &players(input.seated()), Act::Play),
+                line("Network Game", Act::Open(Screen::Network)),
+                line("Players", Act::Open(Screen::Players)),
+                line("Options", Act::Open(Screen::Options)),
+                line("Item Guide", Act::Open(Screen::ItemGuide)),
+                line("Credits", Act::Open(Screen::Credits)),
+                line("Scores", Act::Open(Screen::Scores)),
+                line("Exit", Act::Exit),
+            ],
             Screen::Network => {
-                let mut rows = vec![vec![text("Network Game")], vec![Blank], vec![choice("Host a Game", Act::Host)]];
-                rows.extend(self.party.games.iter().enumerate().map(|(i, game)| {
+                let games = self.party.games.iter().take(LISTED).enumerate().map(|(i, game)| {
+                    let people = players(game.found.players as usize);
                     let state = match (game.found.same_version, game.found.playing) {
                         (false, _) => "has another version".into(),
-                        (true, true) => format!("{}, playing", players(game.found.players as usize)),
-                        (true, false) => format!("{}, waiting", players(game.found.players as usize)),
+                        (true, true) => format!("{people}, playing"),
+                        (true, false) => format!("{people}, waiting"),
                     };
-                    vec![Choice(format!("Join {}:   ", show_address(game.address)), Act::Join(i)), Text(state)]
-                }));
-                let is_typing = !self.typed.is_empty();
-                let address = match (is_typing, settings.address.is_empty()) {
-                    (true, _) => format!("{}_", self.typed),
-                    (false, true) => "...".into(),
-                    (false, false) => settings.address.clone(),
-                };
-                rows.push(vec![choice("Join Address:   ", Act::Address), Text(address)]);
-                rows.push(vec![choice("Online Games", Act::Open(Screen::Online))]);
-                rows.push(vec![Blank]);
-                rows.push(vec![back()]);
+                    with(&format!("Join {}", show_address(game.address)), &state, Act::Join(i))
+                });
+                let mut rows = vec![
+                    line("Host a Game", Act::Host),
+                    typed("Join Address", &settings.address, Act::Address),
+                    line("Online Games", Act::Open(Screen::Online)),
+                    Gap,
+                    Heading("Games on this network".into()),
+                ];
+                rows.extend(places(games.collect(), "Looking for games..."));
+                rows.extend([Gap, back()]);
                 rows
             }
             Screen::Online => {
-                let listed = if settings.is_public { "Everybody" } else { "Only with its number" };
-                let mut rows = vec![
-                    vec![text("Online Games")],
-                    vec![choice("Host a Game", Act::HostOnline)],
-                    vec![choice("Who Can Join:   ", Act::Public), text(listed)],
-                ];
-                let games = &self.party.listed;
-                rows.extend(games.iter().skip(self.page * LISTED).take(LISTED).map(|g| {
+                let all = &self.party.listed;
+                let games = all.iter().skip(self.page * LISTED).take(LISTED).map(|g| {
                     let state = match (g.status.is_playing, g.status.has_room) {
                         (_, false) => "full",
                         (true, _) => "playing",
                         (false, _) => "waiting",
                     };
-                    vec![
-                        Choice(format!("Join {}:   ", show_name(g.name)), Act::JoinOnline(g.id)),
-                        Text(format!("{}, {state}", players(g.status.players as usize))),
-                    ]
-                }));
-                // One line for both directions, as there is no room for more.
-                if games.len() > LISTED {
-                    rows.push(vec![choice("More Games", Act::MoreGames)]);
-                }
-                let shown = |act, kept: &str| {
-                    if self.chosen_online(act) && !self.typed.is_empty() || act == Act::Server && self.is_writing {
-                        format!("{}_", self.typed)
-                    } else if kept.is_empty() {
-                        "...".into()
-                    } else {
-                        kept.into()
-                    }
-                };
-                rows.push(vec![choice("Join Number:   ", Act::Number), Text(shown(Act::Number, &self.number))]);
-                rows.push(vec![choice("Server:   ", Act::Server), Text(shown(Act::Server, settings.relay()))]);
-                rows.push(vec![choice("Back", Act::Back)]);
+                    let state = format!("{}, {state}", players(g.status.players as usize));
+                    with(&format!("Join {}", show_name(g.name)), &state, Act::JoinOnline(g.id))
+                });
+                let mut rows = vec![
+                    line("Host a Game", Act::HostOnline),
+                    pick("Who Can Join", settings.is_public, "Everybody", "Only with its number", Act::Public),
+                    typed("Join Number", &self.number, Act::Number),
+                    typed("Server", settings.relay(), Act::Server),
+                    Heading("Games on the server".into()),
+                ];
+                rows.extend(places(games.collect(), "None"));
+                rows.push(if all.len() > LISTED {
+                    with("More Games", &format!("Page {} of {}", self.page + 1, all.len().div_ceil(LISTED)), Act::MoreGames)
+                } else {
+                    Free("")
+                });
+                rows.push(line("Back", Act::Back));
                 rows
             }
             Screen::Lobby => {
                 let party = &self.party;
-                let first = match (party.is_host, party.is_in, party.is_relayed) {
+                let mut rows = vec![
+                    if party.is_host {
+                        with("Play", &players(party.players()), Act::Play)
+                    } else {
+                        Free(if party.is_in { "The host starts the round." } else { "" })
+                    },
+                    line("Players", Act::Open(Screen::Players)),
+                    line("Options", Act::Open(Screen::Options)),
+                ];
+                if party.is_host && party.is_relayed {
+                    rows.push(pick("Who Can Join", settings.is_public, "Everybody", "Only with its number", Act::Public));
+                }
+                rows.push(line(if party.is_host { "Stop Hosting" } else { "Leave" }, Act::Leave));
+                rows
+            }
+            // Has pointers instead of lines. See pointers.rs.
+            Screen::Players => vec![line("Done", Act::Back)],
+            // Has pictures. See levels.rs.
+            Screen::Levels => {
+                let mut rows: Vec<_> = (0..CHOICES).map(|i| line(levels::name(i), Act::Pick(i))).collect();
+                if !self.party.is_guest {
+                    // Whatever else changes the next round belongs here.
+                    rows.push(pick("Veteran Mode", settings.veteran, "ON", "OFF", Act::Veteran));
+                    rows.push(line("Players", Act::Open(Screen::Players)));
+                }
+                rows.push(line("Menu", Act::Back));
+                rows
+            }
+            Screen::Grid => {
+                let mut rows: Vec<_> =
+                    GRIDS.iter().enumerate().map(|(i, (name, w, h))| with(name, &format!("{w} x {h}"), Act::Preset(i))).collect();
+                rows.extend([
+                    Gap,
+                    typed("Width", &settings.width.to_string(), Act::Width),
+                    typed("Height", &settings.height.to_string(), Act::Height),
+                    Gap,
+                    line("Back to Options", Act::Back),
+                ]);
+                rows
+            }
+            Screen::Options => {
+                let mut rows = vec![
+                    pick("Veteran Mode", settings.veteran, "ON", "OFF", Act::Veteran),
+                    pick("Movement", settings.smooth, "Smooth", "Steps", Act::Movement),
+                    with("Grid Size", &format!("{} x {}", settings.width, settings.height), Act::Open(Screen::Grid)),
+                    pick("Graphics", settings.scene, "3D", "Classic", Act::Open(Screen::Graphics)),
+                    pick("Show Scores During Game", settings.show_scores, "Yes", "No", Act::ShowScores),
+                    Gap,
+                    back(),
+                ];
+                if self.party.is_guest {
+                    // The rest is up to the host.
+                    rows.drain(..3);
+                }
+                rows
+            }
+            Screen::Graphics => vec![
+                pick("Graphics", settings.scene, "3D", "Classic", Act::Look),
+                pick("3D Quality", settings.quality == Quality::High, "High", "Low", Act::Quality),
+                pick("3D HDR", settings.hdr, "ON", "OFF", Act::Hdr),
+                with("Screen", settings.display.name(), Act::Display),
+                with("Overscan Compensation", &settings.overscan.to_string(), Act::Overscan),
+                Gap,
+                line("Back to Options", Act::Back),
+            ],
+            Screen::ItemGuide => {
+                let mut rows: Vec<_> = GUIDE.map(|kind| line(describe(kind).0, Act::About(kind))).into();
+                rows.extend([Free(""), back()]);
+                rows
+            }
+            Screen::Credits => vec![
+                Heading("BoomBoom created by".into()),
+                with("Brian", "briansgames.com", Act::Visit("http://www.briansgames.com/")),
+                Gap,
+                Heading("Theme and Retro level music by".into()),
+                with("Souleye", "souleye.se", Act::Visit("http://www.souleye.se/")),
+                Gap,
+                Heading("Music of the other levels by".into()),
+                with("Eric Skiff", "ericskiff.com", Act::Visit("http://www.ericskiff.com/")),
+                Gap,
+                Heading("Font of the menus: Fira Sans, (c) The Mozilla Foundation and Telefonica S.A.".into()),
+                Gap,
+                back(),
+            ],
+            Screen::Scores => {
+                let all = &settings.scores;
+                let both = |now: u32, all: u32| format!("{now} / {all}");
+                // Four players as in the original, unless more have played.
+                let has_played = |i: &usize| all.wins[*i] + all.losses[*i] + all.tied[*i] > 0;
+                let most = (0..MAX_PLAYERS).rfind(has_played).map_or(4, |last| (last + 1).max(4));
+                let mut rows = vec![Row::Cells(["Session / Overall", "Won", "Lost", "Tied"].map(String::from))];
+                rows.extend((0..most).map(|i| {
+                    Row::Cells([
+                        format!("Player {}", i + 1),
+                        both(session.wins[i], all.wins[i]),
+                        both(session.losses[i], all.losses[i]),
+                        both(session.tied[i], all.tied[i]),
+                    ])
+                }));
+                rows.push(Row::Cells(["Rounds nobody won".into(), String::new(), String::new(), both(session.ties, all.ties)]));
+                rows.push(back());
+                rows
+            }
+            Screen::Pause => {
+                let end = if self.party.is_guest { "Leave" } else if self.party.is_host { "End Round" } else { "End Game" };
+                let mut rows = vec![line("Resume", Act::Resume), pick("Graphics", settings.scene, "3D", "Classic", Act::Look)];
+                // Everybody has to move the same way, so with other computers that stays as it began.
+                if !self.party.is_online() {
+                    rows.push(pick("Movement", settings.smooth, "Smooth", "Steps", Act::Movement));
+                }
+                rows.push(line(end, Act::EndGame));
+                rows
+            }
+        }
+    }
+
+    /// Whether this line, which can be typed on, is selected. Without going through
+    /// [`Menu::rows`], which needs to know this.
+    fn chosen_is(&self, act: Act) -> bool {
+        let place = match (self.screen, act) {
+            (Screen::Network, Act::Address) => 1,
+            (Screen::Online, Act::Number) => 2,
+            (Screen::Online, Act::Server) => 3,
+            (Screen::Grid, Act::Width) => GRIDS.len(),
+            (Screen::Grid, Act::Height) => GRIDS.len() + 1,
+            _ => return false,
+        };
+        self.selected == place
+    }
+
+    fn title(&self) -> String {
+        let party = &self.party;
+        match self.screen {
+            Screen::Main | Screen::Playing => "",
+            Screen::Players => "Players",
+            Screen::Options => "Options",
+            Screen::Grid => "Grid Size",
+            Screen::Graphics => "Graphics",
+            Screen::ItemGuide => "Item Guide",
+            Screen::Credits => "Credits",
+            Screen::Scores => "Scores",
+            Screen::Network => "Network Game",
+            Screen::Online => "Online Games",
+            Screen::Levels => "Choose a Level",
+            Screen::Pause => "Paused",
+            Screen::Lobby => {
+                return match (party.is_host, party.is_in, party.is_relayed) {
                     (true, _, true) => match &party.number {
                         Some(number) => format!("{}, Number {number}", party.address),
                         None => format!("{} ...", party.address),
@@ -388,193 +530,73 @@ impl Menu {
                     (false, true, false) => format!("The game at {}", party.address),
                     (false, false, _) => format!("Connecting to {} ...", party.address),
                 };
-                let mut rows = vec![vec![Text(first)], vec![Blank], vec![People(party.seats.clone())], vec![Blank], vec![Blank]];
-                rows.push(vec![if party.is_host {
-                    Choice(format!("Play ({})", players(party.players())), Act::Play)
-                } else {
-                    text(if party.is_in { "The host starts the round." } else { "" })
-                }]);
-                rows.push(vec![choice("Players", Act::Open(Screen::Players))]);
-                rows.push(vec![choice("Options", Act::Open(Screen::Options))]);
-                if party.is_host && party.is_relayed {
-                    let who = if settings.is_public { "Everybody Can Join" } else { "Only with the Number" };
-                    rows.push(vec![choice(who, Act::Public)]);
-                }
-                rows.push(vec![choice(if party.is_host { "Stop Hosting" } else { "Leave" }, Act::Leave)]);
-                rows
-            }
-            // Has pointers instead of lines. See pointers.rs.
-            Screen::Players => vec![vec![choice("Done", Act::Back)]],
-            Screen::Levels => {
-                let mut rows: Vec<_> = (0..CHOICES).map(|i| vec![choice(levels::name(i), Act::Pick(i))]).collect();
-                if !self.party.is_guest {
-                    // Whatever else changes the next round belongs here.
-                    rows.push(vec![Choice(format!("Veteran Mode: {}", if settings.veteran { "ON" } else { "OFF" }), Act::Veteran)]);
-                    rows.push(vec![choice("Players", Act::Open(Screen::Players))]);
-                }
-                rows.push(vec![choice("Menu", Act::Back)]);
-                rows
-            }
-            Screen::Grid => {
-                let number = |act, now: i32| {
-                    let typing = !self.typed.is_empty() && self.chosen_is(act);
-                    Text(if typing { format!("{}_", self.typed) } else { now.to_string() })
-                };
-                let mut rows = vec![vec![Text(format!("Grid Size: {} x {}", settings.width, settings.height))]];
-                rows.extend(GRIDS.iter().enumerate().map(|(i, (name, w, h))| {
-                    vec![choice(name, Act::Preset(i)), Text(format!("{w} x {h}"))]
-                }));
-                rows.push(vec![choice("Width: ", Act::Width), number(Act::Width, settings.width)]);
-                rows.push(vec![choice("Height: ", Act::Height), number(Act::Height, settings.height)]);
-                rows.push(vec![choice("Back to Options", Act::Back)]);
-                rows
-            }
-            Screen::Options => {
-                let gap = || vec![Gap, Gap];
-                let pick = |yes: bool, a: &str, b: &str| Text(if yes { a } else { b }.into());
-                let mut rows = vec![
-                    gap(),
-                    gap(),
-                    gap(),
-                    gap(),
-                    vec![choice("Veteran Mode: ", Act::Veteran), pick(settings.veteran, "ON", "OFF")],
-                    vec![choice("Movement: ", Act::Movement), pick(settings.smooth, "Smooth", "Steps")],
-                    vec![
-                        choice("Grid Size: ", Act::Open(Screen::Grid)),
-                        Text(format!("{} x {}", settings.width, settings.height)),
-                    ],
-                    vec![choice("Graphics: ", Act::Open(Screen::Graphics)), pick(settings.scene, "3D", "Classic")],
-                    vec![choice("Show Scores During Game: ", Act::ShowScores), pick(settings.show_scores, "Yes", "No")],
-                    vec![back()],
-                ];
-                if self.party.is_guest {
-                    // The rest is up to the host.
-                    rows.drain(4..7);
-                }
-                rows
-            }
-            Screen::Graphics => {
-                let pick = |yes: bool, a: &str, b: &str| Text(if yes { a } else { b }.into());
-                vec![
-                    vec![choice("Graphics: ", Act::Look), pick(settings.scene, "3D", "Classic")],
-                    vec![choice("3D Quality: ", Act::Quality), pick(settings.quality == Quality::High, "High", "Low")],
-                    vec![choice("3D HDR: ", Act::Hdr), pick(settings.hdr, "ON", "OFF")],
-                    vec![choice("Screen: ", Act::Display), text(settings.display.name())],
-                    vec![choice("Overscan Compensation: ", Act::Overscan), Text(settings.overscan.to_string())],
-                    vec![choice("Back to Options", Act::Back)],
-                ]
-            }
-            Screen::ItemGuide => {
-                let mut rows = vec![vec![Blank, back()]];
-                if self.page > 0 {
-                    rows.push(vec![Blank, choice("Previous Page", Act::PreviousPage)]);
-                }
-                rows.extend(GUIDE[self.page].map(|kind| {
-                    vec![Icon(kind), Choice(format!("   {}", describe(kind).0), Act::About(kind))]
-                }));
-                if self.page + 1 < GUIDE.len() {
-                    rows.push(vec![Blank, choice("Next Page", Act::NextPage)]);
-                }
-                rows
-            }
-            Screen::Credits => vec![
-                vec![text("BoomBoom created by")],
-                vec![choice("Brian <briansgames.com>", Act::Visit("http://www.briansgames.com/"))],
-                vec![Blank],
-                vec![text("Theme and Retro Level Music by")],
-                vec![choice("Souleye <souleye.se>", Act::Visit("http://www.souleye.se/"))],
-                vec![Blank],
-                vec![text("Other Levels Music by")],
-                vec![choice("Eric Skiff <ericskiff.com>", Act::Visit("http://www.ericskiff.com/"))],
-                vec![Blank],
-                vec![back()],
-            ],
-            Screen::Scores => {
-                let all = &settings.scores;
-                let both = |now: u32, all: u32| Text(format!("{now} / {all}"));
-                // Four players as in the original, unless more have played.
-                let has_played = |i: &usize| all.wins[*i] + all.losses[*i] + all.tied[*i] > 0;
-                let most = (0..MAX_PLAYERS).rfind(has_played).map_or(4, |last| (last + 1).max(4));
-                let mut rows = vec![vec![text("Session / Overall"), text("Won"), text("Lost"), text("Tied")]];
-                rows.extend((0..most).map(|i| {
-                    vec![
-                        Text(format!("Player {}:", i + 1)),
-                        both(session.wins[i], all.wins[i]),
-                        both(session.losses[i], all.losses[i]),
-                        both(session.tied[i], all.tied[i]),
-                    ]
-                }));
-                rows.push(vec![text("Rounds nobody won:"), both(session.ties, all.ties)]);
-                rows.push(vec![back()]);
-                rows
-            }
-            Screen::Pause => {
-                let movement = if settings.smooth { "Movement: Smooth" } else { "Movement: Steps" };
-                let look = if settings.scene { "Graphics: 3D" } else { "Graphics: Classic" };
-                let end = if self.party.is_guest { "Leave" } else if self.party.is_host { "End Round" } else { "End Game" };
-                let lines = [("Resume", Act::Resume), (look, Act::Look), (movement, Act::Movement), (end, Act::EndGame)];
-                // Everybody has to move the same way, so with other computers that stays as it began.
-                let lines = lines.into_iter().filter(|(_, act)| *act != Act::Movement || !self.party.is_online());
-                lines.map(|(t, act)| vec![choice(t, act)]).collect()
             }
         }
+        .into()
     }
 
-    /// Without going through [`Menu::rows`], which needs to know this.
-    fn chosen_is(&self, act: Act) -> bool {
-        let first = GRIDS.len();
-        self.screen == Screen::Grid && self.selected == if act == Act::Width { first } else { first + 1 }
-    }
-
-    /// The same for the last lines of [`Screen::Online`].
-    fn chosen_online(&self, act: Act) -> bool {
-        let games = self.party.listed.len().saturating_sub(self.page * LISTED);
-        let first = 2 + games.min(LISTED) + usize::from(self.party.listed.len() > LISTED);
-        self.screen == Screen::Online && self.selected == if act == Act::Number { first } else { first + 1 }
-    }
-
-    /// The paragraph at the bottom.
-    fn below(&self, settings: &Settings) -> Option<String> {
-        match (self.screen, self.chosen()?) {
-            (Screen::ItemGuide, Act::About(kind)) => Some(wrap(describe(kind).1)),
-            (Screen::ItemGuide, _) => Some(String::new()),
-            (Screen::Network, act) => Some(match (&self.party.trouble, act) {
-                (Some(trouble), _) => trouble.clone(),
-                (None, Act::Address) => "Type the address that the host sees in the lobby,\nthen press Enter.".into(),
-                (None, _) if self.party.games.is_empty() => "Looking for games on this network...".into(),
-                _ => String::new(),
-            }),
-            (Screen::Online, act) => Some(match (&self.party.trouble, act) {
-                (Some(trouble), _) => trouble.clone(),
-                (None, _) if self.is_writing => "Type its address, such as play.example.com, then press Enter.".into(),
-                (None, Act::Number) => "Type the six digits that the host sees, then press Enter.".into(),
-                _ => self.party.server_note.clone(),
-            }),
-            (Screen::Lobby, _) if self.party.is_host && self.party.is_relayed => Some(match (&self.party.server_note, settings.is_public) {
-                (note, _) if !note.is_empty() => format!("{note}\nOn this network others find the game anyway."),
-                (_, true) => "Others find your game under \"Online Games\",\nor join with its number.".into(),
-                (_, false) => "Tell the number to those you want to play with.\nThey type it under \"Online Games\".".into(),
-            }),
-            (Screen::Lobby, _) if self.party.is_host => {
-                Some("Others on this network find your game under\n\"Network Game\", or type the address above.".into())
+    /// What the panel at the bottom says about the selected line. It has room for three lines.
+    fn help(&self, settings: &Settings) -> String {
+        let Some(act) = self.chosen() else { return String::new() };
+        let party = &self.party;
+        let is_network = matches!(self.screen, Screen::Network | Screen::Online);
+        if let Some(trouble) = party.trouble.as_ref().filter(|_| is_network) {
+            return trouble.clone();
+        }
+        // How others get in is what matters here, whatever is selected.
+        if self.screen == Screen::Lobby && party.is_host {
+            return match (&party.server_note, party.is_relayed, settings.is_public) {
+                (_, false, _) => "Others on this network find your game under \"Network Game\", or type the address above.".into(),
+                (note, ..) if !note.is_empty() => format!("{note}\nOn this network others find the game anyway."),
+                (_, _, true) => "Others find your game under \"Online Games\", or join with its number.".into(),
+                (_, _, false) => "Tell the number to those you want to play with. They type it under \"Online Games\".".into(),
+            };
+        }
+        match act {
+            Act::About(kind) => describe(kind).1,
+            Act::Play => "Choose a level and start.  Everybody joins by pressing a button.",
+            Act::Open(Screen::Network) => "Play with other computers, on this network or over the internet.",
+            Act::Open(Screen::Players) => "Who plays, with which controller or keys, and as which character.",
+            Act::Open(Screen::Options) => "How the game plays and looks.",
+            Act::Open(Screen::ItemGuide) => "What all the items do.",
+            Act::Open(Screen::Credits) => "Who made this game and its music.",
+            Act::Open(Screen::Scores) => "How often everybody has won and lost.",
+            Act::Open(Screen::Graphics) => "Classic or 3D, full screen or in a window, and more.",
+            Act::Open(Screen::Grid) => "How large the board is.",
+            Act::Open(Screen::Online) => "Play over the internet, by way of a server.",
+            Act::Host => "Others on this network can join your game.",
+            Act::Address => "Type the address that the host sees in the lobby, then press Enter.",
+            Act::Server if self.is_writing => "Type its address, such as play.example.com, then press Enter.",
+            Act::Number => "Type the six digits that the host sees, then press Enter.",
+            Act::Public if settings.is_public => "Everybody who uses this server sees your game in the list.",
+            Act::Public => "Your game is not in the list.  Others need its number to join.",
+            _ if self.screen == Screen::Online => &party.server_note,
+            Act::Veteran => "Everybody starts fast and with two bombs, but with hardly any health.",
+            Act::Movement => "Smooth glides from tile to tile.  Steps jumps, as in the first version.",
+            Act::Look => "F2 swaps the classic look and 3D at any time.",
+            Act::Quality => "Low is for graphics cards that are not made for games.",
+            Act::Hdr => "Brighter lights and fire on HDR displays, if HDR is on in Windows.",
+            Act::Display => "A window, a window that covers the whole screen, or full screen for the game alone.",
+            Act::Overscan => "Makes the picture smaller, for televisions that cut off its edges.",
+            Act::ShowScores => "How often everybody has won, next to their health.",
+            Act::Visit(_) => "Opens the website in your browser.",
+            Act::Width | Act::Height => {
+                return format!("Type an odd number from {} to {}, or press left and right.", SIDES.start(), SIDES.end());
             }
-            (Screen::Graphics, _) => Some("F2 swaps the classic look and 3D at any time.".into()),
-            (Screen::Grid, act) if act.is_number() => {
-                Some(format!("Type an odd number from {} to {},\nor press left and right.", SIDES.start(), SIDES.end()))
-            }
-            (Screen::Grid, _) => {
+            _ if self.screen == Screen::Grid => {
                 let most = most_players(settings.width, settings.height);
-                let note = format!("Has room for {most} players.");
-                Some(if most < MAX_PLAYERS { note + "\nGets wider when there are more." } else { note })
+                let more = if most < MAX_PLAYERS { "  Gets wider when there are more." } else { "" };
+                return format!("Now {} x {}, with room for {most} players.{more}", settings.width, settings.height);
             }
-            _ => None,
+            _ => "",
         }
+        .into()
     }
 
     /// What can be chosen, from top to bottom.
     fn acts(&self) -> Vec<Act> {
         let rows = self.rows(&Settings::default(), &Scores::default(), &Input::default());
-        rows.into_iter().flatten().filter_map(|c| if let Cell::Choice(_, act) = c { Some(act) } else { None }).collect()
+        rows.into_iter().filter_map(|r| if let Row::Line(.., act) = r { Some(act) } else { None }).collect()
     }
 }
 
@@ -1002,6 +1024,7 @@ pub fn control(
             }
             Press::Move(Dir::Down) => menu.selected = (menu.selected + 1) % acts.len(),
             Press::Move(Dir::Up) => menu.selected = (menu.selected + acts.len() - 1) % acts.len(),
+            Press::Move(dir) if menu.screen == Screen::ItemGuide => menu.selected = aside(menu.selected, dir == Dir::Right),
             Press::Move(dir) => change(dir == Dir::Right),
             Press::Wheel(up) => change(up),
             Press::Digit(_) | Press::Erase | Press::Mark(_) | Press::Join => {}
@@ -1095,14 +1118,10 @@ pub fn control(
                     let home = menu.home();
                     menu.open(home);
                 }
-                Act::PreviousPage | Act::NextPage => {
-                    menu.page = if chosen == Act::NextPage { menu.page + 1 } else { menu.page - 1 };
-                    menu.open(Screen::ItemGuide);
-                }
                 Act::MoreGames => {
                     let pages = menu.party.listed.len().div_ceil(LISTED).max(1);
                     menu.page = (menu.page + 1) % pages;
-                    // Stays on this line, which may be further up now.
+                    // Stays on this line, which may be further up now among those that can be chosen.
                     menu.selected = menu.acts().iter().position(|a| *a == Act::MoreGames).unwrap_or(0);
                 }
                 Act::Preset(i) => {
@@ -1177,92 +1196,182 @@ fn draw_lights(canvas: &mut Canvas, lights: &Lights) {
     }
 }
 
-const PERSON_WIDTH: f32 = 230.0;
-
 // --- Drawing -------------------------------------------------------------------------------------
 
-/// Centres the rows as a table, with an optional paragraph below. Returns where the choices are.
-fn draw_table(
-    canvas: &mut Canvas,
-    atlas: &Atlas,
-    font: &Font,
-    rows: &[Vec<Cell>],
-    below: Option<&str>,
-    selected: usize,
-    hue: f32,
-) -> Vec<Rect> {
-    let row_height = font.height("");
-    let mut widths = [0f32; 4];
-    for (column, cell) in rows.iter().flat_map(|r| r.iter().enumerate()) {
-        let width = match cell {
-            Cell::Text(t) | Cell::Choice(t, _) => font.width(t),
-            Cell::Icon(_) => 20.0,
-            Cell::Gap => 460.0,
-            Cell::People(_) => PERSON_WIDTH * MAX_PLAYERS as f32,
-            Cell::Blank => 0.0,
-        };
-        widths[column] = widths[column].max(width);
+/// The height of a line.
+const LINE: f32 = 58.0;
+/// Room between a panel and its lines.
+const PAD: f32 = 16.0;
+/// Of the letters.
+const TEXT: f32 = 0.5;
+const SMALL: f32 = 0.42;
+
+const PALE: Rgba = [0.78, 0.79, 0.87, 1.0];
+const DIM: Rgba = [0.55, 0.57, 0.7, 1.0];
+
+/// The help is always here, within the 1920 x 1080 in the middle. That goes for everything below.
+const HELP: Rect = Rect { min: Vec2::new(340.0, 40.0), max: Vec2::new(1580.0, 188.0) };
+/// Everybody in the lobby.
+const PEOPLE: Rect = Rect { min: Vec2::new(40.0, 690.0), max: Vec2::new(1880.0, 930.0) };
+
+/// The room for the list of a screen, and where the values begin, from 0 to 1.
+fn room(screen: Screen) -> (Rect, f32) {
+    match screen {
+        Screen::Main => (Rect::new(1210.0, 228.0, 1820.0, 1040.0), 0.6),
+        Screen::ItemGuide => (Rect::new(60.0, 228.0, 1860.0, 940.0), 1.0),
+        Screen::Lobby => (Rect::new(440.0, 228.0, 1480.0, 650.0), 0.5),
+        Screen::Pause => (Rect::new(560.0, 228.0, 1360.0, 840.0), 0.5),
+        Screen::Network | Screen::Online => (Rect::new(340.0, 210.0, 1580.0, 940.0), 0.4),
+        Screen::Credits => (Rect::new(340.0, 210.0, 1580.0, 940.0), 0.5),
+        _ => (Rect::new(400.0, 210.0, 1520.0, 940.0), 0.6),
     }
-    let below_height = below.map_or(0.0, |t| font.height(t));
-    let mut top = (canvas.size.y + row_height * rows.len() as f32 + below_height) / 2.0;
-    // Columns of numbers are all the same width, with some room between them.
-    if widths[2] > 0.0 {
-        widths[0] += 80.0;
-        let widest = widths[1..].iter().fold(0.0, |a: f32, b| a.max(*b)) + 60.0;
-        widths[1..].fill(widest);
+}
+
+/// The panel of the list, and the place of every row in it.
+fn lay_out(screen: Screen, rows: &[Row]) -> (Rect, Vec<Rect>) {
+    let room = room(screen).0;
+    let lines = if screen == Screen::ItemGuide { GUIDE_LINES } else { rows.len() };
+    let columns = rows.len().div_ceil(lines.max(1)).max(1);
+    let height = |row: &Row| if matches!(row, Row::Gap) { LINE / 2.0 } else { LINE };
+    let total = if columns > 1 { lines as f32 * LINE } else { rows.iter().map(height).sum() };
+    let panel = Rect::from_center_size(room.center(), Vec2::new(room.width(), total + 2.0 * PAD));
+    let width = (panel.width() - 2.0 * PAD) / columns as f32;
+    let mut top = panel.max.y - PAD;
+    let places = rows.iter().enumerate().map(|(i, row)| {
+        if i % lines == 0 {
+            top = panel.max.y - PAD;
+        }
+        let left = panel.min.x + PAD + width * (i / lines) as f32;
+        let place = Rect::new(left, top - height(row), left + width, top);
+        top = place.min.y;
+        place
+    });
+    (panel, places.collect())
+}
+
+/// Something dark to read on, with a line around it.
+fn panel(canvas: &mut Canvas, area: Rect) {
+    const EDGE: f32 = 3.0;
+    let (at, size, edge) = (area.min, area.size(), [0.35, 0.36, 0.5, 1.0]);
+    canvas.fill(at.x, at.y, size.x, size.y, [0.04, 0.04, 0.1, 0.84]);
+    canvas.fill(at.x, at.y, size.x, EDGE, edge);
+    canvas.fill(at.x, area.max.y - EDGE, size.x, EDGE, edge);
+    canvas.fill(at.x, at.y, EDGE, size.y, edge);
+    canvas.fill(area.max.x - EDGE, at.y, EDGE, size.y, edge);
+}
+
+/// Up to three lines in the panel at the bottom.
+fn draw_help(canvas: &mut Canvas, font: &Font, text: &str) {
+    if text.is_empty() {
+        return;
     }
-    let left = (canvas.size.x - widths.iter().sum::<f32>()) / 2.0;
+    let area = shifted(HELP, canvas.corner());
+    panel(canvas, area);
+    let text = font.wrap(text, (area.width() - 60.0) / SMALL);
+    let top = area.center().y + (font.cap * SMALL + 42.0 * (text.lines().count() - 1) as f32) / 2.0;
+    for (i, line) in text.lines().enumerate() {
+        let x = area.center().x - font.width(line) * SMALL / 2.0;
+        font.draw_scaled(canvas, line, x, top - 42.0 * i as f32, SMALL, WHITE);
+    }
+}
+
+fn shifted(area: Rect, by: Vec2) -> Rect {
+    Rect { min: area.min + by, max: area.max + by }
+}
+
+/// The list of a screen, with its title and help. Returns where the lines are that can be chosen.
+fn draw_list(canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, menu: &Menu, rows: &[Row], settings: &Settings) -> Vec<Rect> {
+    let corner = canvas.corner();
+    let font = &fonts.plain;
+    let (list, places) = lay_out(menu.screen, rows);
+    let title = menu.title();
+    let scale = fonts.fancy.fit(&title, 1840.0, 1.0);
+    // Below the health meters.
+    let top = if menu.is_paused() { 930.0 } else { 1034.0 };
+    fonts.fancy.draw_scaled(canvas, &title, corner.x + 960.0 - fonts.fancy.width(&title) * scale / 2.0, corner.y + top, scale, WHITE);
+    panel(canvas, shifted(list, corner));
+
+    let split = room(menu.screen).1;
     let mut lines = vec![];
-    // Something wide elsewhere in the column doesn't make the choices wider.
-    let longest = rows.iter().filter_map(|r| r.first()).map(|c| if let Cell::Choice(t, _) = c { font.width(t) } else { 0.0 }).fold(0.0, f32::max);
-    let grey = [0.5, 0.5, 0.5, 1.0];
-    let mut choice = 0;
-    for row in rows {
-        let middle = top - row_height / 2.0;
-        for (column, cell) in row.iter().enumerate() {
-            let start = left + widths[..column].iter().sum::<f32>();
-            let centred = |t: &str| start + (widths[column] - font.width(t)) / 2.0;
-            let cap_top = middle + font.cap / 2.0;
-            match cell {
-                Cell::Blank | Cell::Gap => {}
-                Cell::Text(t) => font.draw(canvas, t, centred(t), cap_top, WHITE),
-                Cell::Choice(t, act) => {
-                    let x = if matches!(act, Act::About(_)) { start } else { centred(t) };
-                    let colour: Rgba = if choice == selected { rainbow(hue) } else { grey };
-                    font.draw(canvas, t, x, cap_top, colour);
-                    choice += 1;
-                    // The value next to it belongs to it as well.
-                    let has_value = matches!(row.get(column + 1), Some(Cell::Text(_)));
-                    let end = if has_value { left + widths[0] + widths[1] } else { start + widths[column] };
-                    let begin = if column == 0 && x > start { start + (widths[0] - longest) / 2.0 } else { start };
-                    let end = if has_value { end } else { end - (begin - start) };
-                    lines.push(Rect::new(begin, top - row_height, end, top));
-                }
-                Cell::People(seats) => {
-                    for (slot, name) in seats.iter().enumerate() {
-                        let centre = start + widths[column] / 2.0 + PERSON_WIDTH * (slot as f32 + 0.5 - MAX_PLAYERS as f32 / 2.0);
-                        let name = if let Some(name) = name {
-                            draw_person(canvas, atlas, Look::posing(slot), Vec2::new(centre - 60.0, middle - 40.0), Vec2::splat(120.0));
-                            name
-                        } else {
-                            "-"
-                        };
-                        font.draw(canvas, name, centre - font.width(name) / 2.0, cap_top - row_height, if name == "-" { grey } else { WHITE });
-                    }
-                }
-                Cell::Icon(kind) => {
-                    let region = atlas.frame("Items", item_frame(*kind));
-                    canvas.draw(region, start + widths[column] / 2.0 - 40.0, middle - 40.0, 80.0, 80.0, WHITE);
+    for (row, place) in rows.iter().zip(places) {
+        let place = shifted(place, corner);
+        let middle = place.center().y;
+        let (left, right) = (place.min.x + 24.0, place.max.x - 20.0);
+        let values = place.min.x + place.width() * split;
+        // Shrinks what is too long, so that it stays in its column.
+        let write = |canvas: &mut Canvas, text: &str, x: f32, width: f32, along: f32, scale: f32, colour: Rgba| {
+            let scale = font.fit(text, width, scale);
+            let x = x + (width - font.width(text) * scale) * along;
+            font.draw_scaled(canvas, text, x, middle + font.cap * scale / 2.0, scale, colour);
+        };
+        match row {
+            Row::Gap => {}
+            Row::Free(text) => write(canvas, text, left, right - left, 0.0, TEXT, DIM),
+            Row::Heading(text) => write(canvas, text, left, right - left, 0.0, SMALL, DIM),
+            Row::Cells(cells) => {
+                let width = (right - left) * 0.21;
+                write(canvas, &cells[0], left, right - left - 3.0 * width, 0.0, TEXT, PALE);
+                for (i, cell) in cells[1..].iter().enumerate() {
+                    write(canvas, cell, right - width * (3 - i) as f32, width - 12.0, 0.5, TEXT, WHITE);
                 }
             }
+            Row::Line(label, value, act) => {
+                let is_selected = lines.len() == menu.selected;
+                let colour = if is_selected { WHITE } else { PALE };
+                if is_selected {
+                    let [r, g, b, _] = rainbow(menu.hue);
+                    canvas.fill(place.min.x, place.min.y, place.width(), place.height(), [r, g, b, 0.3]);
+                    canvas.fill(place.min.x, place.min.y, 8.0, place.height(), [r, g, b, 1.0]);
+                }
+                let mut left = left;
+                if let Act::About(kind) = act {
+                    canvas.draw(atlas.frame("Items", item_frame(*kind)), left, middle - 24.0, 48.0, 48.0, WHITE);
+                    left += 66.0;
+                }
+                let end = if value.is_some() { values - 16.0 } else { right };
+                write(canvas, label, left, end - left, 0.0, TEXT, colour);
+                if let Some(value) = value {
+                    let is_field = act.is_typed() || *act == Act::Server;
+                    if is_field {
+                        canvas.fill(values - 14.0, place.min.y + 6.0, right - values + 28.0, LINE - 12.0, [0.0, 0.0, 0.0, 0.6]);
+                    }
+                    if act.is_option() && !is_field {
+                        write(canvas, "\u{2039}", values, 20.0, 0.0, TEXT, if is_selected { WHITE } else { DIM });
+                        write(canvas, "\u{203a}", right - 20.0, 20.0, 1.0, TEXT, if is_selected { WHITE } else { DIM });
+                    }
+                    let is_centred = act.is_option() || matches!(act, Act::Open(_));
+                    write(canvas, value, values + 28.0 * is_centred as u8 as f32, right - values - 56.0 * is_centred as u8 as f32, 0.5 * is_centred as u8 as f32, TEXT, colour);
+                }
+                lines.push(place);
+            }
         }
-        top -= row_height;
     }
-    if let Some(text) = below {
-        let first = top - (font.height("") - font.cap) / 2.0;
-        font.draw(canvas, text, (canvas.size.x - font.width(text)) / 2.0, first, WHITE);
-    }
+    draw_help(canvas, font, &menu.help(settings));
     lines
+}
+
+fn draw_people(canvas: &mut Canvas, atlas: &Atlas, font: &Font, seats: &[Option<String>; MAX_PLAYERS]) {
+    let area = shifted(PEOPLE, canvas.corner());
+    panel(canvas, area);
+    let width = area.width() / MAX_PLAYERS as f32;
+    for (slot, name) in seats.iter().enumerate() {
+        let centre = area.min.x + width * (slot as f32 + 0.5);
+        if name.is_some() {
+            draw_person(canvas, atlas, Look::posing(slot), Vec2::new(centre - 66.0, area.min.y + 80.0), Vec2::splat(132.0));
+        }
+        let text = name.as_deref().unwrap_or("-");
+        let scale = font.fit(text, width - 12.0, TEXT);
+        let colour = if name.is_some() { WHITE } else { DIM };
+        font.draw_scaled(canvas, text, centre - font.width(text) * scale / 2.0, area.min.y + 58.0, scale, colour);
+    }
+}
+
+/// A line of text on top of a round.
+fn draw_note(canvas: &mut Canvas, font: &Font, text: &str, middle: f32) {
+    let size = Vec2::new(font.width(text) * 0.6 + 80.0, 90.0);
+    let area = Rect::from_center_size(Vec2::new(canvas.size.x / 2.0, middle), size);
+    panel(canvas, area);
+    font.draw_scaled(canvas, text, area.min.x + 40.0, middle + font.cap * 0.3, 0.6, WHITE);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1275,7 +1384,7 @@ pub fn draw(
     input: Res<Input>,
     lights: Res<Lights>,
     atlas: Res<Atlas>,
-    font: Res<Font>,
+    fonts: Res<Fonts>,
     time: Res<Time>,
     real: Res<Time<Real>>,
 ) {
@@ -1296,7 +1405,11 @@ pub fn draw(
             draw_lights(&mut canvas, &lights);
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.5]);
         }
-        let rest: Vec<String> = menu.rows(&settings, &session, &input).into_iter().skip(CHOICES).flatten().filter_map(|c| if let Cell::Choice(t, _) = c { Some(t) } else { None }).collect();
+        let rest: Vec<String> = menu.rows(&settings, &session, &input).into_iter().skip(CHOICES).filter_map(|row| match row {
+            Row::Line(t, Some(value), _) => Some(format!("{t}: {value}")),
+            Row::Line(t, None, _) => Some(t),
+            _ => None,
+        }).collect();
         let show = Show {
             selected: menu.selected,
             rest: &rest,
@@ -1306,11 +1419,11 @@ pub fn draw(
             now: real.elapsed_secs(),
             top: if has_round { BAR } else { 0.0 },
         };
-        menu.lines = levels::draw(&mut menu.levels, &mut canvas, &atlas, &font, &settings, show);
+        menu.lines = levels::draw(&mut menu.levels, &mut canvas, &atlas, &fonts, &settings, show);
         if let (Some((slot, name)), Some(line)) = (mark, menu.lines.get(menu.selected)) {
             // On the picture, or on the button below.
             let at = if menu.selected < CHOICES { Vec2::new(line.min.x + 96.0, line.max.y - 60.0) } else { Vec2::new(line.center().x, line.min.y + 26.0) };
-            draw_hand(&mut canvas, &font, at, Points::Up, colour(slot), &name, 1.0);
+            draw_hand(&mut canvas, &fonts.plain, at, Points::Up, colour(slot), &name, 1.0);
         }
         return;
     }
@@ -1320,13 +1433,15 @@ pub fn draw(
             draw_lights(&mut canvas, &lights);
         }
         canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.6]);
-        menu.roster.draw(&mut canvas, &atlas, &font, &input, &settings, &menu.party, real.elapsed_secs());
+        menu.roster.draw(&mut canvas, &atlas, &fonts, &input, &settings, &menu.party, real.elapsed_secs());
         return;
     }
     let rows = menu.rows(&settings, &session, &input);
     let point = |canvas: &mut Canvas, menu: &Menu| {
         if let (Some((slot, name)), Some(line)) = (&mark, menu.lines.get(menu.selected)) {
-            draw_hand(canvas, &font, Vec2::new(line.min.x - 12.0, line.center().y), Points::Right, colour(*slot), name, 1.0);
+            // Between the columns of the guide is only room for the hand itself.
+            let name = if menu.screen == Screen::ItemGuide { "" } else { name };
+            draw_hand(canvas, &fonts.plain, Vec2::new(line.min.x - 12.0, line.center().y), Points::Right, colour(*slot), name, 1.0);
         }
     };
     if let Some(rules) = &round.rules {
@@ -1335,30 +1450,30 @@ pub fn draw(
         }
         if menu.is_paused() {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.65]);
-            menu.lines = draw_table(&mut canvas, &atlas, &font, &rows, None, menu.selected, menu.hue);
+            menu.lines = draw_list(&mut canvas, &atlas, &fonts, &menu, &rows, &settings);
             point(&mut canvas, &menu);
         } else if let Some(note) = menu.party.note(round.paused) {
             canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.45]);
-            draw_table(&mut canvas, &atlas, &font, &[vec![Cell::Text(note.into())]], None, usize::MAX, 0.0);
+            draw_note(&mut canvas, &fonts.plain, note, height / 2.0);
         } else if menu.party.is_watching {
-            let text = "You play from the next round on.";
-            font.draw(&mut canvas, text, (width - font.width(text)) / 2.0, font.height(""), WHITE);
+            draw_note(&mut canvas, &fonts.plain, "You play from the next round on.", 70.0);
         }
         return;
     }
 
     canvas.backdrop();
-    let below = menu.below(&settings);
-    menu.lines = draw_table(&mut canvas, &atlas, &font, &rows, below.as_deref(), menu.selected, menu.hue);
-    if matches!(menu.screen, Screen::Main | Screen::Options) {
+    draw_lights(&mut canvas, &lights);
+    if menu.screen == Screen::Main {
         // Swells and shrinks to the beat.
         let beat = (time.elapsed().as_millis() % 435) as f32 / 435.0;
-        let size = 1.0 - (beat - 0.5).abs() * 0.1;
-        let (w, h) = (1265.0 * size, 571.0 * size);
-        let at = canvas.corner() + Vec2::new(10.0 + (1265.0 - w) / 2.0, 499.0 + (571.0 - h) / 2.0);
-        canvas.whole(Picture::Logo, at.x, at.y, w, h, rainbow(menu.logo_hue));
+        let size = 0.8 * (1.0 - (beat - 0.5).abs() * 0.1);
+        let at = canvas.corner() + Vec2::new(530.0, 634.0) - Vec2::new(1265.0, 571.0) * size / 2.0;
+        canvas.whole(Picture::Logo, at.x, at.y, 1265.0 * size, 571.0 * size, rainbow(menu.logo_hue));
     }
-    draw_lights(&mut canvas, &lights);
+    if menu.screen == Screen::Lobby {
+        draw_people(&mut canvas, &atlas, &fonts.plain, &menu.party.seats);
+    }
+    menu.lines = draw_list(&mut canvas, &atlas, &fonts, &menu, &rows, &settings);
     point(&mut canvas, &menu);
 }
 
@@ -1379,9 +1494,7 @@ mod tests {
     #[test]
     fn every_screen_has_something_to_choose() {
         for screen in [Screen::Main, Screen::Players, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause, Screen::Network, Screen::Lobby, Screen::Levels] {
-            for page in 0..GUIDE.len() {
-                assert!(!Menu { screen, page, ..default() }.acts().is_empty(), "{screen:?}");
-            }
+            assert!(!Menu { screen, ..default() }.acts().is_empty(), "{screen:?}");
         }
     }
 
@@ -1400,7 +1513,7 @@ mod tests {
                 assert_eq!(line(&menu, Act::MoreGames).is_some(), pages > 1);
                 for act in [Act::Number, Act::Server] {
                     menu.selected = line(&menu, act).unwrap();
-                    assert!(menu.chosen_online(act), "{count} games, page {page}");
+                    assert!(menu.chosen_is(act), "{count} games, page {page}");
                 }
             }
             assert_eq!(seen, count as usize);
@@ -1420,16 +1533,114 @@ mod tests {
 
     #[test]
     fn the_guide_explains_every_item_once() {
-        let shown: Vec<ItemKind> = GUIDE.into_iter().flatten().collect();
+        let shown: Vec<ItemKind> = GUIDE.into();
         for kind in &ItemKind::ALL[1..] {
             assert_eq!(shown.iter().filter(|k| *k == kind).count(), 1, "{kind:?}");
         }
     }
 
+    /// Every screen, in all states that change what is on it.
+    fn states() -> Vec<(String, Menu)> {
+        use boomboom_net::{Found, relay::{Listed, Status}};
+        let mut all = vec![];
+        for screen in [Screen::Main, Screen::Options, Screen::Grid, Screen::Graphics, Screen::ItemGuide, Screen::Credits, Screen::Scores, Screen::Pause, Screen::Network, Screen::Online, Screen::Lobby] {
+            for (name, is_host, is_guest) in [("alone", false, false), ("host", true, false), ("guest", false, true)] {
+                if screen == Screen::Lobby && name == "alone" {
+                    continue;
+                }
+                for (count, page) in [(0, 0), (1, 0), (4, 0), (11, 0), (11, 2)] {
+                    for (trouble, is_public) in [(None, true), (Some("An address looks like 192.168.1.5"), false)] {
+                        let game = |i: usize| online::Game { address: ([192, 168, 100, 100 + i as u8], 65535).into(), found: Found { players: 8, playing: true, same_version: i > 0 }, seen: 0.0 };
+                        let listed = |id| Listed { id, name: [3, 5], status: Status { players: 8, is_playing: true, has_room: true, ..default() } };
+                        let party = Party {
+                            is_host, is_guest, is_in: true, is_relayed: is_public,
+                            address: "a-server-with-a-long-name.example.com:65535".into(),
+                            number: Some("123 456".into()),
+                            games: (0..count.min(LISTED)).map(game).collect(),
+                            listed: (0..count as u32).map(listed).collect(),
+                            server_note: "Games over the internet need a server.  Choose \"Server\",\ntype the address of one that you know, and press Enter.".into(),
+                            trouble: trouble.map(String::from),
+                            seats: std::array::from_fn(|i| (i % 3 > 0).then(|| "Computer 8, 1234 ms".into())),
+                            ..default()
+                        };
+                        all.push((format!("{screen:?} {name} {count} {page} {trouble:?}"), Menu { screen, page, party, ..default() }));
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// Draws a screen and returns the lines, and all texts and pictures but the help.
+    fn shown(menu: &Menu, settings: &Settings, fonts: &Fonts, atlas: &Atlas) -> (Vec<Rect>, Vec<(Picture, Rect)>) {
+        let mut canvas = Canvas::default();
+        let rows = menu.rows(settings, &Scores::default(), &Input::default());
+        if menu.screen == Screen::Lobby {
+            draw_people(&mut canvas, atlas, &fonts.plain, &menu.party.seats);
+        }
+        let lines = draw_list(&mut canvas, atlas, fonts, menu, &rows, settings);
+        let drawn = canvas.drawn();
+        let whole = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        assert!(drawn.iter().all(|(_, r)| whole.contains(r.min) && whole.contains(r.max)), "off the screen");
+        for (_, r) in drawn.iter().filter(|(p, r)| *p == Picture::Print && HELP.contains(r.center())) {
+            assert!(HELP.contains(r.min) && HELP.contains(r.max), "too much help");
+        }
+        let rest = drawn.into_iter().filter(|(p, r)| *p != Picture::Plain && !HELP.contains(r.center()));
+        (lines, rest.collect())
+    }
+
     #[test]
-    fn wraps_like_the_original() {
-        let wrapped = wrap(describe(ItemKind::Pizza).1);
-        assert_eq!(wrapped, "A small heal that does not destroy your current item.\n Contains no preservatives.");
+    fn nothing_moves_when_it_is_pointed_at() {
+        let (fonts, atlas) = (Fonts::new(), Atlas::parse(include_str!(crate::canvas::asset!("pictures/sprites.pack"))));
+        for server in ["", "a-server-with-a-long-name.example.com:65535"] {
+            let settings = Settings { server: server.into(), address: "192.168.100.100:65535".into(), ..default() };
+            for (name, mut menu) in states() {
+                let before = shown(&menu, &settings, &fonts, &atlas);
+                assert_eq!(before.0.len(), menu.acts().len(), "{name}");
+                let list = lay_out(menu.screen, &menu.rows(&settings, &Scores::default(), &Input::default())).0;
+                assert!(list.min.y > HELP.max.y && room(menu.screen).0.contains(list.center()) && list.height() <= room(menu.screen).0.height(), "{name} has no room");
+                for i in 0..menu.acts().len() {
+                    menu.selected = i;
+                    assert_eq!(shown(&menu, &settings, &fonts, &atlas), before, "{name}, line {i}");
+                    // Typing may only change the text itself.
+                    for typed in ["1", "255.255.255.255:65535"] {
+                        if menu.is_typing() {
+                            menu.typed = typed.into();
+                            assert_eq!(shown(&menu, &settings, &fonts, &atlas).0, before.0, "{name}, typing in line {i}");
+                            menu.typed.clear();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_moves_when_an_option_changes_or_a_game_appears() {
+        let (fonts, atlas) = (Fonts::new(), Atlas::parse(include_str!(crate::canvas::asset!("pictures/sprites.pack"))));
+        // Changes are saved, so not `adjust`, but by hand.
+        let other = Settings { veteran: true, smooth: false, scene: true, hdr: true, show_scores: false, is_public: false, overscan: 100, width: 99, height: 99, display: Display::Window, quality: Quality::Low, ..default() };
+        for (name, menu) in states() {
+            assert_eq!(shown(&menu, &default(), &fonts, &atlas).0, shown(&menu, &other, &fonts, &atlas).0, "{name}");
+        }
+        for screen in [Screen::Network, Screen::Online] {
+            let place = |menu: &Menu, act| {
+                let at = menu.acts().iter().position(|a| *a == act).unwrap();
+                shown(menu, &default(), &fonts, &atlas).0[at]
+            };
+            let all: Vec<Menu> = states().into_iter().map(|s| s.1).filter(|m| m.screen == screen).collect();
+            assert!(all.iter().all(|m| place(m, Act::Back) == place(&all[0], Act::Back)), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn left_and_right_lead_through_the_guide() {
+        let last = GUIDE.len();
+        for from in 0..=last {
+            assert!(aside(from, true) <= last && aside(from, false) <= last);
+        }
+        assert_eq!((aside(0, true), aside(9, true), aside(18, true), aside(0, false)), (9, 18, 0, 18));
+        assert_eq!((aside(17, true), aside(last, false), aside(last, true), aside(16, true)), (last, 17, 8, last - 1));
     }
 
     // --- Playing through the menus ---
@@ -1932,8 +2143,9 @@ mod tests {
         // The second finds the game, the third types its address.
         all[1].open(Screen::Network);
         wait(&mut all, "game in the list", |a| !a[1].menu().party.games.is_empty());
-        all[1].press(ArrowDown);
-        all[1].press(Enter);
+        for key in [ArrowDown, ArrowDown, ArrowDown, Enter] {
+            all[1].press(key);
+        }
         all[2].open(Screen::Network);
         all[2].press(ArrowDown);
         all[2].press(Digit9);
@@ -2012,8 +2224,9 @@ mod tests {
         let join = |all: &mut [Player; 3], i: usize| {
             all[i].open(Screen::Network);
             wait(all, "game in the list", |a| !a[i].menu().party.games.is_empty());
-            all[i].press(ArrowDown);
-            all[i].press(Enter);
+            for key in [ArrowDown, ArrowDown, ArrowDown, Enter] {
+                all[i].press(key);
+            }
         };
         join(&mut all, 2);
         wait(&mut all, "watcher", |a| a[2].players() == 3 && a[2].menu().party.is_watching);

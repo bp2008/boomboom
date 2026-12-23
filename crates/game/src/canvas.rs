@@ -64,6 +64,8 @@ pub enum Picture {
     HandEdge,
     /// Pictures of the levels in 3D, side by side. See levels.rs.
     Levels,
+    /// The letters of [`Fonts::plain`].
+    Print,
 }
 
 /// Part of a picture, in pixels from its top left corner.
@@ -124,6 +126,11 @@ impl Canvas {
     }
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, colour: Rgba) {
         self.draw(Region { picture: Picture::Plain, rect: None }, x, y, w, h, colour);
+    }
+    /// Where everything is, to see whether it stays there. Colours may change.
+    #[cfg(test)]
+    pub fn drawn(&self) -> Vec<(Picture, Rect)> {
+        self.quads.iter().map(|q| (q.region.picture, Rect::from_center_size(q.centre, q.size))).collect()
     }
     pub fn whole(&mut self, picture: Picture, x: f32, y: f32, w: f32, h: f32, colour: Rgba) {
         self.draw(Region { picture, rect: None }, x, y, w, h, colour);
@@ -200,22 +207,38 @@ struct Glyph {
     advance: f32,
 }
 
+/// All texts are drawn with one of these.
 #[derive(Resource)]
+pub struct Fonts {
+    /// That of the original, for titles and scores.
+    pub fancy: Font,
+    /// A clear one that is easy to read when small, for everything else.
+    pub plain: Font,
+}
+
+impl Fonts {
+    pub fn new() -> Self {
+        Fonts {
+            fancy: Font::parse(include_str!(asset!("fonts/Andy.fnt")), Picture::Font),
+            plain: Font::parse(include_str!(asset!("fonts/Menu.fnt")), Picture::Print),
+        }
+    }
+}
+
 pub struct Font {
+    picture: Picture,
     glyphs: HashMap<u32, Glyph>,
     kerning: HashMap<(u32, u32), f32>,
     line_height: f32,
     base: f32,
     /// Height of a capital letter.
     pub cap: f32,
-    /// How far letters such as "g" reach below the line.
-    descent: f32,
 }
 
 impl Font {
-    fn parse(text: &str) -> Self {
+    fn parse(text: &str, picture: Picture) -> Self {
         let mut font =
-            Font { glyphs: HashMap::new(), kerning: HashMap::new(), line_height: 0.0, base: 0.0, cap: 0.0, descent: 0.0 };
+            Font { picture, glyphs: HashMap::new(), kerning: HashMap::new(), line_height: 0.0, base: 0.0, cap: 0.0 };
         for line in text.lines() {
             let number = |key: &str| -> f32 {
                 let found = line.split_whitespace().filter_map(|w| w.split_once('=')).find(|(k, _)| *k == key);
@@ -228,9 +251,6 @@ impl Font {
                 let corner = Vec2::new(number("x"), number("y"));
                 let size = Vec2::new(number("width"), number("height"));
                 let offset = Vec2::new(number("xoffset"), number("yoffset"));
-                if size.y > 0.0 {
-                    font.descent = font.descent.max(offset.y + size.y - font.base);
-                }
                 if number("id") as u32 == 'M' as u32 {
                     font.cap = size.y;
                 }
@@ -260,10 +280,33 @@ impl Font {
     pub fn width(&self, text: &str) -> f32 {
         text.lines().map(|l| self.lay_out(l, |_, _| {})).fold(0.0, f32::max)
     }
-    /// Height of a label, with the original's margins.
-    pub fn height(&self, text: &str) -> f32 {
-        let lines = text.lines().count().max(1);
-        self.cap + (lines - 1) as f32 * self.line_height + 2.0 * self.descent
+    /// The scale for a text that must not be wider than this.
+    pub fn fit(&self, text: &str, width: f32, scale: f32) -> f32 {
+        scale.min(width / self.width(text).max(1.0))
+    }
+    /// Breaks lines so that they are at most this wide.
+    pub fn wrap(&self, text: &str, width: f32) -> String {
+        let mut wrapped = String::new();
+        for line in text.lines() {
+            let mut start = wrapped.len();
+            for word in line.split_whitespace() {
+                if wrapped.len() > start {
+                    let before = wrapped.len();
+                    wrapped.push(' ');
+                    wrapped.push_str(word);
+                    if self.width(&wrapped[start..]) <= width {
+                        continue;
+                    }
+                    wrapped.truncate(before);
+                    wrapped.push('\n');
+                    start = wrapped.len();
+                }
+                wrapped.push_str(word);
+            }
+            wrapped.push('\n');
+        }
+        wrapped.pop();
+        wrapped
     }
 
     /// `top` is the top of the capital letters of the first line.
@@ -277,7 +320,7 @@ impl Font {
             self.lay_out(line, |glyph, pen| {
                 let size = glyph.rect.size() * scale;
                 if size.x > 0.0 {
-                    let region = Region { picture: Picture::Font, rect: Some(glyph.rect) };
+                    let region = Region { picture: self.picture, rect: Some(glyph.rect) };
                     let x = left.round() + (pen + glyph.offset.x) * scale;
                     canvas.draw(region, x, ceiling - glyph.offset.y * scale - size.y, size.x, size.y, colour);
                 }
@@ -287,11 +330,11 @@ impl Font {
 }
 
 #[derive(Resource)]
-pub struct Pictures([Handle<Image>; 10]);
+pub struct Pictures([Handle<Image>; 11]);
 
 fn load(app: &mut App) {
     app.insert_resource(Atlas::parse(include_str!(asset!("pictures/sprites.pack"))));
-    app.insert_resource(Font::parse(include_str!(asset!("fonts/Andy.fnt"))));
+    app.insert_resource(Fonts::new());
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     let [edge, inside] = crate::pointers::pictures();
     let (edge, inside) = (images.add(edge), images.add(inside));
@@ -317,6 +360,7 @@ fn load(app: &mut App) {
         inside,
         edge,
         add(include_bytes!(asset!("pictures/levels.jpg")), ImageFilterMode::Linear),
+        add(include_bytes!(asset!("fonts/Menu.png")), ImageFilterMode::Linear),
     ];
     app.insert_resource(Pictures(handles));
 }

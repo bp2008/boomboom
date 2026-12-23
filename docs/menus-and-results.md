@@ -71,3 +71,21 @@ What was decided for joining, working the menus, choosing levels and counting re
 ## The Temple
 
 **30. A rim** of pale marble with a line of gold now runs along the edge of the board, with a block at each corner.  Before, the floor went on for another one and a half tiles, which looked as if one could walk there.  The columns and fires now stand in the water around it.
+
+## How the menus look
+
+**31. Nothing moves.**  Where a line is depends only on the screen, never on what is selected, typed or found on the network.  Before, the help below a list could take one or two lines, which pushed the list away from under the mouse, which selected another line, and so on.  Tests go through all screens and lines to make sure.
+
+**32. One layout for all.**  Every screen has its title at the top, a panel with its lines, and a panel with help that is always at the same place and has room for three lines.  Values have a column of their own.  Arrows beside a value mean that left and right change it.
+
+**33. Lists of games** have four places, whether there are games or not, so that the lines around them stay when games come and go.  More than four have pages.
+
+**34. The Item Guide** shows all items at once.  Left and right lead to the next column.
+
+**35. The font** of everything but titles and scores is Fira Sans, which is easier to read when small than the one of the original, so lines take about half the height.  Its licence is in `assets/fonts/Menu-LICENSE.txt`, and `tools/make-font.ps1` makes the files the game uses.
+
+**36. Every line has help,** except for those that only lead back or start something obvious.
+
+## Sounds
+
+**37. Every bomb is heard.**  As in the Java version, the same kind of sound started at most every 0.2 seconds, so a bomb shortly after another one, or after a gunshot, went off in silence.  Explosions and fuses now only share a sound within 0.04 seconds, when nobody could tell them apart.  So that many at once are not too loud, each one within 0.4 seconds of others is a little quieter.  Steps and other sounds keep the old limit.

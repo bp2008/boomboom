@@ -2,7 +2,7 @@
 //! the hand that shows who works the other menus.
 
 use crate::{
-    canvas::{Atlas, Canvas, Font, Picture, Rgba, WHITE},
+    canvas::{Atlas, Canvas, Font, Fonts, Picture, Rgba, WHITE},
     classic::{Look, METER_COLOURS, draw_person},
     input::{Input, Press},
     online::Party,
@@ -155,11 +155,12 @@ impl Roster {
         false
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, atlas: &Atlas, font: &Font, input: &Input, settings: &Settings, party: &Party, now: f32) {
+    pub fn draw(&self, canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, input: &Input, settings: &Settings, party: &Party, now: f32) {
         let corner = canvas.corner();
         let middle = corner.x + 960.0;
+        let font = &fonts.plain;
         let title = "Players";
-        font.draw(canvas, title, middle - font.width(title) / 2.0, corner.y + 1046.0, WHITE);
+        fonts.fancy.draw(canvas, title, middle - fonts.fancy.width(title) / 2.0, corner.y + 1046.0, WHITE);
         let hovered: Vec<(Spot, Rgba)> = self
             .pointers
             .iter()
@@ -186,7 +187,7 @@ impl Roster {
             let light = if is_free { 0.35 } else { 1.0 };
             canvas.fill(area.min.x + 4.0, area.max.y - 62.0, CARD.x - 8.0, 58.0, fade(METER_COLOURS[slot], light));
             let name = format!("Player {}", slot + 1);
-            font.draw_scaled(canvas, &name, area.min.x + 20.0, area.max.y - 18.0, 0.7, fade(WHITE, light.max(0.6)));
+            font.draw_scaled(canvas, &name, area.min.x + 20.0, area.max.y - 20.0, 0.52, fade(WHITE, light.max(0.6)));
             let person = Vec2::new(area.min.x + 14.0, area.min.y + 64.0);
             if is_free {
                 // As a shadow, so that everybody sees who is still to be had.
@@ -197,21 +198,22 @@ impl Roster {
             }
             draw_start(canvas, Rect::new(area.min.x + 206.0, area.min.y + 74.0, area.max.x - 18.0, area.max.y - 76.0), input, settings, party, slot);
             let grey = [0.62, 0.62, 0.66, 1.0];
-            font.draw_scaled(canvas, &who, area.min.x + 20.0, area.min.y + 44.0, 0.52, if is_free { grey } else { WHITE });
+            font.draw_scaled(canvas, &who, area.min.x + 20.0, area.min.y + 42.0, 0.44, if is_free { grey } else { WHITE });
             if is_idle {
                 let text = "idle";
-                font.draw_scaled(canvas, text, area.max.x - 20.0 - font.width(text) * 0.52, area.min.y + 44.0, 0.52, grey);
+                font.draw_scaled(canvas, text, area.max.x - 20.0 - font.width(text) * 0.44, area.min.y + 42.0, 0.44, grey);
             }
         }
 
         let area = |r: Rect| Rect::from_corners(r.min + corner, r.max + corner);
         let (rest, out) = (area(bench()), area(done()));
         frame(canvas, rest, Spot::Bench, true);
-        font.draw_scaled(canvas, "Not Playing", rest.min.x + 20.0, rest.max.y - 18.0, 0.6, WHITE);
+        font.draw_scaled(canvas, "Not Playing", rest.min.x + 20.0, rest.max.y - 20.0, 0.5, WHITE);
         let idlers: Vec<String> = input.known().filter(|s| slot_of(&input.seats, *s).is_none()).map(Source::name).collect();
-        font.draw_scaled(canvas, &idlers.join(",  "), rest.min.x + 20.0, rest.min.y + 48.0, 0.5, [0.75, 0.75, 0.8, 1.0]);
+        let idlers = idlers.join(",  ");
+        font.draw_scaled(canvas, &idlers, rest.min.x + 20.0, rest.min.y + 48.0, font.fit(&idlers, rest.width() - 40.0, 0.42), [0.75, 0.75, 0.8, 1.0]);
         frame(canvas, out, Spot::Done, false);
-        font.draw(canvas, "Done", out.center().x - font.width("Done") / 2.0, out.center().y + font.cap / 2.0, WHITE);
+        font.draw_scaled(canvas, "Done", out.center().x - font.width("Done") * 0.4, out.center().y + font.cap * 0.4, 0.8, WHITE);
 
         let help = match &self.note {
             Some((note, _)) => note.as_str(),
@@ -219,7 +221,7 @@ impl Roster {
             None if input.known().next().is_none() => "Press any button of a controller, or a key such as W, A, S or D.",
             None => "Move your pointer.  Bomb button: take a place, or free that of an idle device.  Item button: leave.",
         };
-        font.draw_scaled(canvas, help, middle - font.width(help) * 0.27, corner.y + 62.0, 0.54, WHITE);
+        font.draw_scaled(canvas, help, middle - font.width(help) * 0.22, corner.y + 60.0, 0.44, WHITE);
 
         // Idle ones first, so that the others are on top.
         let mut pointers: Vec<&Pointer> = self.pointers.iter().collect();
@@ -291,7 +293,7 @@ const HAND: f32 = 88.0;
 /// The tip of the finger, from the middle of the picture, in parts of its size.
 const TIP: Vec2 = Vec2::new(-0.11, 0.44);
 
-/// A hand whose finger ends at `tip`, with a name beside it.
+/// A hand whose finger ends at `tip`, with a name beside it if there is one.
 pub fn draw_hand(canvas: &mut Canvas, font: &Font, tip: Vec2, points: Points, colour: Rgba, name: &str, strength: f32) {
     let turn: f32 = if points == Points::Up { 14.0 } else { -90.0 };
     let middle = tip - Vec2::from_angle(turn.to_radians()).rotate(TIP) * HAND;
@@ -299,7 +301,10 @@ pub fn draw_hand(canvas: &mut Canvas, font: &Font, tip: Vec2, points: Points, co
     let whole = |picture| crate::canvas::Region { picture, rect: None };
     canvas.draw_turned(whole(Picture::HandEdge), at.x, at.y, HAND, HAND, turn, fade(WHITE, strength));
     canvas.draw_turned(whole(Picture::Hand), at.x, at.y, HAND, HAND, turn, fade(colour, strength));
-    let (width, scale) = (font.width(name) * 0.5, 0.5);
+    if name.is_empty() {
+        return;
+    }
+    let (width, scale) = (font.width(name) * 0.42, 0.42);
     let (left, top) = match points {
         Points::Up => (middle.x - width / 2.0 + 6.0, middle.y - HAND * 0.52),
         Points::Right => ((middle.x - HAND * 0.6 - width).max(14.0), middle.y + font.cap * scale / 2.0),

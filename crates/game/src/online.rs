@@ -82,7 +82,7 @@ struct Seeker {
 pub struct Game {
     pub address: SocketAddr,
     pub found: Found,
-    seen: f64,
+    pub seen: f64,
 }
 
 #[derive(Resource, Default)]

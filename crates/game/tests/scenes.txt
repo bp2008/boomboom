@@ -11,7 +11,10 @@ items2 round 11 41000
 crowded round 21 15000
 main menu MainMenu 0 0
 options menu Options 1 0
-guide1 menu ItemGuide 1 0
-guide3 menu ItemGuide 4 2
+guide menu ItemGuide 16 0
+grid menu Grid 5 0
+graphics menu Graphics 1 0
+network menu Network 1 0
+online menu Online 3 0
 credits menu Credits 0 0
 scores menu Scores 0 0

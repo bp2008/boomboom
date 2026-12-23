@@ -411,7 +411,7 @@ fn together(
             } else if t.is_host || game.is_some() {
                 input.presses.push((Hand::Desk, Press::Enter));
                 menu.page = game.unwrap_or(0) / 4;
-                menu.selected = if t.is_host { 0 } else { 2 + game.unwrap_or(0) % 4 };
+                menu.selected = if t.is_host { 0 } else { 4 + game.unwrap_or(0) % 4 };
             }
         }
         // The guests wait until they have found the game.
@@ -420,8 +420,8 @@ fn together(
                 picture(t, "network".into());
             } else {
                 input.presses.push((Hand::Desk, Press::Enter));
-                // Behind "Host a Game" comes the first game found.
-                menu.selected = !t.is_host as usize;
+                // The first game found is the fourth line.
+                menu.selected = if t.is_host { 0 } else { 3 };
             }
         }
         // Once the lobby knows how far away everybody is.
@@ -673,6 +673,9 @@ fn screen(name: &str) -> Screen {
         "Players" => Screen::Players,
         "Pause" => Screen::Pause,
         "Grid" => Screen::Grid,
+        "Network" => Screen::Network,
+        "Online" => Screen::Online,
+        "Lobby" => Screen::Lobby,
         "Graphics" => Screen::Graphics,
         "ItemGuide" => Screen::ItemGuide,
         "Credits" => Screen::Credits,

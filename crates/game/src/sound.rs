@@ -18,6 +18,10 @@ use std::{
 const VOLUME: f32 = 0.4;
 /// The same kind of sound starts at most this often, or crowds would be deafening.
 const SPACING: Duration = Duration::from_millis(200);
+/// But every bomb that is seen to go off is heard as well. Closer together they sound like one.
+const BLAST_SPACING: Duration = Duration::from_millis(40);
+/// For so long a blast makes those after it quieter, as together they would be too much.
+const BLAST_LENGTH: Duration = Duration::from_millis(400);
 
 macro_rules! files {
     ($folder:literal: $($file:literal),+ $(,)?) => {
@@ -166,11 +170,12 @@ impl Sounds {
         sounds
     }
 
-    fn start(&self, file: &'static [u8], again: bool) -> Option<Player> {
+    /// `loudness` is 1 for the usual.
+    fn start(&self, file: &'static [u8], again: bool, loudness: f32) -> Option<Player> {
         let mixer = self.mixer.as_ref()?;
         let (player, queue) = Player::new();
         let file = Cursor::new(file);
-        player.set_volume(self.volume);
+        player.set_volume(self.volume * loudness);
         if again {
             player.append(Decoder::new_looped(file).expect("the built-in music is valid"));
         } else {
@@ -210,11 +215,37 @@ pub fn reconnect(mut sounds: ResMut<Sounds>) {
 
 // --- What to play --------------------------------------------------------------------------------
 
+/// What has started lately, to keep many sounds at once bearable.
+#[derive(Default)]
+pub struct Crowd {
+    last: HashMap<Option<Sound>, Instant>,
+    blasts: Vec<Instant>,
+}
+
+impl Crowd {
+    /// How loud a new sound should be, if it should be heard at all. `None` is a fuse.
+    fn admit(&mut self, sound: Option<Sound>, now: Instant) -> Option<f32> {
+        let is_blast = matches!(sound, Some(Sound::Bomb | Sound::Firecracker));
+        // Fuses too, or one would burn in silence once that of an earlier bomb has stopped.
+        let spacing = if is_blast || sound.is_none() { BLAST_SPACING } else { SPACING };
+        if self.last.get(&sound).is_some_and(|t| now - *t < spacing) {
+            return None;
+        }
+        self.last.insert(sound, now);
+        if !is_blast {
+            return Some(1.0);
+        }
+        self.blasts.retain(|t| now - *t < BLAST_LENGTH);
+        self.blasts.push(now);
+        Some((1.0 / (self.blasts.len() as f32).sqrt()).max(0.4))
+    }
+}
+
 pub fn effects(
     mut sounds: ResMut<Sounds>,
     round: Res<Round>,
     mut dice: ResMut<Dice>,
-    mut last: Local<HashMap<Option<Sound>, Instant>>,
+    mut crowd: Local<Crowd>,
 ) {
     if round.rules.is_none() {
         sounds.effects.clear();
@@ -230,16 +261,12 @@ pub fn effects(
                 continue;
             }
         };
-        let now = Instant::now();
-        if last.get(&sound).is_some_and(|t| now - *t < SPACING) {
-            continue;
-        }
-        last.insert(sound, now);
+        let Some(loudness) = crowd.admit(sound, Instant::now()) else { continue };
         let file = sound.map_or(FUSE, |s| {
             let choice = recordings(s);
             choice[dice.below(choice.len())]
         });
-        let started = sounds.start(file, false);
+        let started = sounds.start(file, false, loudness);
         sounds.effects.extend(started.map(|player| (bomb, player)));
     }
 }
@@ -248,7 +275,7 @@ pub fn effects(
 pub fn music(mut sounds: ResMut<Sounds>, round: Res<Round>) {
     let wanted = round.rules.as_ref().map_or(Level::BoomBoom, |r| r.level);
     if sounds.music.as_ref().is_none_or(|(level, _)| *level != wanted) {
-        sounds.music = sounds.start(song(wanted), true).map(|player| (wanted, player));
+        sounds.music = sounds.start(song(wanted), true, 1.0).map(|player| (wanted, player));
     }
 }
 
@@ -343,6 +370,27 @@ mod tests {
         app.world_mut().resource_mut::<Round>().events = vec![Event::FuseOut(7)];
         app.update();
         assert!(app.world().resource::<Sounds>().effects.iter().all(|(bomb, _)| *bomb != Some(7)));
+    }
+
+    #[test]
+    fn every_blast_is_heard() {
+        let (mut crowd, start) = (Crowd::default(), Instant::now());
+        let mut at = |ms, sound| crowd.admit(sound, start + Duration::from_millis(ms));
+        let (bomb, pop) = (Some(Sound::Bomb), Some(Sound::Firecracker));
+        assert_eq!(at(0, pop), Some(1.0));
+        assert_eq!(at(0, pop), None, "together they are one");
+        // These were silent once, as were bombs just after a gunshot.
+        for ms in [65, 130, 195] {
+            assert!(at(ms, pop).is_some_and(|l| (0.4..1.0).contains(&l)), "{ms}");
+        }
+        assert!(at(200, bomb).is_some());
+        assert_eq!(at(900, bomb), Some(1.0));
+        // Even a whole board that goes off is not too loud.
+        let sum: f32 = (0..100).filter_map(|i| at(2000 + i * 5, bomb)).sum();
+        assert!((4.0..7.0).contains(&sum), "{sum}");
+        // Fuses are as well, and steps are not.
+        assert!(at(3000, None).is_some() && at(3070, None).is_some());
+        assert!(at(3000, Some(Sound::FootstepsSnow)).is_some() && at(3070, Some(Sound::FootstepsSnow)).is_none());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The original look: flat pixel art and a bar of health meters.
 
 use crate::{
-    canvas::{Atlas, Canvas, Font, Rgba, WHITE, exact, rgb},
+    canvas::{Atlas, Canvas, Font, Fonts, Rgba, WHITE, exact, rgb},
     round::{Dice, Round},
     settings::{Scores, Settings},
 };
@@ -275,7 +275,7 @@ pub fn draw(
     mut canvas: ResMut<Canvas>,
     round: Res<Round>,
     atlas: Res<Atlas>,
-    font: Res<Font>,
+    fonts: Res<Fonts>,
     settings: Res<Settings>,
     session: Res<Scores>,
     scene: Option<Res<crate::scene::Stage>>,
@@ -283,7 +283,7 @@ pub fn draw(
     let Some(rules) = &round.rules else { return };
     if scene.is_some_and(|stage| stage.is_shown()) {
         // The 3D look shows everything but this.
-        return draw_bar(&mut canvas, &font, &round, rules, &settings, &session);
+        return draw_bar(&mut canvas, &fonts.fancy, &round, rules, &settings, &session);
     }
     if rules.level == Level::BoomBoom {
         canvas.backdrop();
@@ -324,7 +324,7 @@ pub fn draw(
     for explosion in &rules.explosions {
         board.explosion(explosion);
     }
-    draw_bar(&mut canvas, &font, &round, rules, &settings, &session);
+    draw_bar(&mut canvas, &fonts.fancy, &round, rules, &settings, &session);
 }
 
 #[cfg(test)]

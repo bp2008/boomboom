@@ -1,7 +1,7 @@
 //! Choosing the next level, before the first round and after every other one.
 
 use crate::{
-    canvas::{Atlas, Canvas, Font, Picture, Region, Rgba, WHITE},
+    canvas::{Atlas, Canvas, Fonts, Picture, Region, Rgba, WHITE},
     classic::{Look, draw_person, draw_sample},
     pointers::{boxed, colour},
     settings::Settings,
@@ -116,36 +116,39 @@ pub struct Show<'a> {
 }
 
 /// Returns where everything is that can be chosen, for the mouse.
-pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, font: &Font, settings: &Settings, show: Show) -> Vec<Rect> {
+pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, settings: &Settings, show: Show) -> Vec<Rect> {
     if selector.samples.is_empty() {
         let config = |level| Config { level, players: 2, width: SAMPLE.0, height: SAMPLE.1, veteran: false, smooth: true };
         selector.samples = Level::ALL.map(|level| Rules::new(config(level), 11)).into();
     }
     let corner = canvas.corner();
     let middle = corner.x + 960.0;
+    let (font, title) = (&fonts.plain, &fonts.fancy);
     let centred = |canvas: &mut Canvas, text: &str, top: f32, scale: f32, colour: Rgba| {
         font.draw_scaled(canvas, text, middle - font.width(text) * scale / 2.0, top, scale, colour);
     };
+
+    let headline = |canvas: &mut Canvas, text: &str, top: f32| title.draw(canvas, text, middle - title.width(text) / 2.0, top, WHITE);
 
     let top = corner.y + 1080.0 - show.top - 26.0;
     match show.result {
         Some(Some(winner)) => {
             let text = format!("Player {} wins!", winner + 1);
-            centred(canvas, &text, top, 1.0, WHITE);
-            let half = font.width(&text) / 2.0;
+            headline(canvas, &text, top);
+            let half = title.width(&text) / 2.0;
             for x in [middle - half - 120.0, middle + half + 30.0] {
                 draw_person(canvas, atlas, Look::posing(winner), Vec2::new(x, top - 72.0), Vec2::splat(90.0));
             }
         }
-        Some(None) => centred(canvas, "Nobody wins!", top, 1.0, WHITE),
-        None => centred(canvas, "Choose a Level", top, 1.0, WHITE),
+        Some(None) => headline(canvas, "Nobody wins!", top),
+        None => headline(canvas, "Choose a Level", top),
     }
     let task = match (&show.who, selector.is_asked) {
         (_, true) => "Starting...".into(),
         (Some((_, name)), _) => format!("{name} chooses {}level", if show.result.is_some() { "the next " } else { "the " }),
         (None, _) => "Press any button to choose the level".into(),
     };
-    centred(canvas, &task, top - 74.0, 0.54, [0.8, 0.8, 0.85, 1.0]);
+    centred(canvas, &task, top - 74.0, 0.46, [0.8, 0.8, 0.85, 1.0]);
 
     let mark = match &show.who {
         Some((slot, _)) => colour(*slot),
@@ -184,9 +187,9 @@ pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, font: &
                 }
                 canvas.fill(area.min.x, area.min.y, area.width(), area.height(), [0.0, 0.0, 0.0, 0.35]);
                 let scale = 2.6;
-                let at = Vec2::new(area.center().x - font.width("?") * scale / 2.0, area.center().y + font.cap * scale / 2.0);
-                font.draw_scaled(canvas, "?", at.x + 5.0, at.y - 5.0, scale, [0.0, 0.0, 0.0, 0.8]);
-                font.draw_scaled(canvas, "?", at.x, at.y, scale, WHITE);
+                let at = Vec2::new(area.center().x - title.width("?") * scale / 2.0, area.center().y + title.cap * scale / 2.0);
+                title.draw_scaled(canvas, "?", at.x + 5.0, at.y - 5.0, scale, [0.0, 0.0, 0.0, 0.8]);
+                title.draw_scaled(canvas, "?", at.x, at.y, scale, WHITE);
             }
         }
         if !is_selected {
@@ -199,15 +202,16 @@ pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, font: &
         }
         let name = name(choice);
         let colour = if is_selected { WHITE } else { [0.65, 0.65, 0.7, 1.0] };
-        font.draw_scaled(canvas, name, area.center().x - font.width(name) * 0.35, area.min.y - 18.0, 0.7, colour);
+        font.draw_scaled(canvas, name, area.center().x - font.width(name) * 0.28, area.min.y - 19.0, 0.56, colour);
     }
 
     // Room for more of these: the time of day, the weather and so on.
     let row = grid - 2.0 * (PICTURE.y + NAME + 12.0) - 8.0;
-    let scale = 0.6;
-    let widths: Vec<f32> = show.rest.iter().map(|t| font.width(t) * scale + 48.0).collect();
-    let mut x = middle - (widths.iter().sum::<f32>() + GAP * (widths.len().max(1) - 1) as f32) / 2.0;
-    for (i, (text, width)) in show.rest.iter().zip(widths).enumerate() {
+    let scale = 0.48;
+    // All the same, and not by what they say, so that a change moves nothing.
+    let width = 330.0;
+    let mut x = middle - (width * show.rest.len() as f32 + GAP * (show.rest.len().max(1) - 1) as f32) / 2.0;
+    for (i, text) in show.rest.iter().enumerate() {
         let area = Rect::new(x, row - 62.0, x + width, row);
         let is_selected = show.selected == CHOICES + i;
         let edge = match is_selected {
@@ -216,7 +220,7 @@ pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, font: &
             false => [0.35, 0.36, 0.5, 1.0],
         };
         boxed(canvas, area, edge, if is_selected { [0.2, 0.21, 0.34, 1.0] } else { [0.1, 0.11, 0.2, 1.0] });
-        font.draw_scaled(canvas, text, x + 24.0, area.center().y + font.cap * scale / 2.0, scale, WHITE);
+        font.draw_scaled(canvas, text, area.center().x - font.width(text) * scale / 2.0, area.center().y + font.cap * scale / 2.0, scale, WHITE);
         lines.push(area);
         x += width + GAP;
     }
@@ -228,7 +232,7 @@ pub fn draw(selector: &mut Selector, canvas: &mut Canvas, atlas: &Atlas, font: &
         (false, true) => "Hold the bomb or item button to start.".into(),
         (false, false) => format!("{note}   Hold the bomb or item button to start."),
     };
-    centred(canvas, &help, row - 160.0, 0.54, if is_new_to_it { [1.0, 0.85, 0.2, 1.0] } else { WHITE });
+    centred(canvas, &help, row - 160.0, 0.46, if is_new_to_it { [1.0, 0.85, 0.2, 1.0] } else { WHITE });
     lines
 }
 

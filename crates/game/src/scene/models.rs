@@ -8,20 +8,20 @@ use super::{
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
-fn v(x: f32, y: f32, z: f32) -> Vec3 {
+pub(super) fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
-fn polar(angle: f32, radius: f32, y: f32) -> Vec3 {
+pub(super) fn polar(angle: f32, radius: f32, y: f32) -> Vec3 {
     v(radius * angle.cos(), y, radius * angle.sin())
 }
 
-const STILL: Quat = Quat::IDENTITY;
+pub(super) const STILL: Quat = Quat::IDENTITY;
 
 // --- Forest --------------------------------------------------------------------------------------
 
 /// A ball of leaves around a dark heart.
-fn foliage(s: &mut Shape, c: &mut Chance, at: Vec3, radii: Vec3, leaves: usize, length: f32, paint: Paint) {
+pub(super) fn foliage(s: &mut Shape, c: &mut Chance, at: Vec3, radii: Vec3, leaves: usize, length: f32, paint: Paint) {
     s.ball(at, radii * 0.86, STILL, 6, paint, (0.0, 0.18));
     let lumps: Vec<Vec3> = (0..7).map(|_| c.direction()).collect();
     for _ in 0..leaves {
@@ -210,11 +210,26 @@ pub fn undergrowth(look: usize) -> Shape {
 /// Short grass for one tile. It is mown in a pattern, so that tiles can be told apart.
 pub fn lawn(look: usize, light: bool) -> Shape {
     let (mut s, mut c) = (Shape::default(), Chance::new(150 + look as u32));
-    for _ in 0..110 {
-        let at = v(c.range(-0.5, 0.5), 0.0, c.range(-0.5, 0.5));
-        let lean = v(c.range(-0.6, 0.6), 1.0, c.range(-0.6, 0.6));
-        let shade = c.range(0.30, 0.55) + if light { 0.16 } else { 0.0 };
-        s.leaf(at, lean * c.range(0.035, 0.075), 0.018, (Vec3::Y * 2.0 + lean).normalize(), Paint::Grass, (shade - 0.15, shade + 0.25));
+    // Blades grow in clumps, and those of a clump bend the same way.
+    for _ in 0..46 {
+        let middle = v(c.range(-0.5, 0.5), 0.0, c.range(-0.5, 0.5));
+        let (bend, high) = (v(c.range(-0.45, 0.45), 0.0, c.range(-0.35, 0.55)), c.range(0.075, 0.15));
+        let tone = c.range(0.0, 0.16) + if light { 0.20 } else { 0.0 };
+        for _ in 0..7 {
+            let at = middle + v(c.range(-0.07, 0.07), 0.0, c.range(-0.07, 0.07));
+            let lean = Vec3::Y + bend + v(c.range(-0.35, 0.35), 0.0, c.range(-0.35, 0.35));
+            let tip = c.range(0.45, 0.72) + tone;
+            s.leaf(at, lean * high * c.range(0.6, 1.15), 0.026, (Vec3::Y * 1.6 + lean).normalize(), Paint::Grass, (0.02 + tone * 0.4, tip));
+        }
+    }
+    // Daisies here and there.
+    if look == 0 {
+        for _ in 0..3 {
+            let at = v(c.range(-0.42, 0.42), 0.0, c.range(-0.42, 0.42));
+            let top = at + v(c.range(-0.03, 0.03), 0.13, 0.02);
+            s.rod(at, top, (0.006, 0.005), 4, Paint::Grass, (0.3, 0.7));
+            flower(&mut s, top, (Vec3::Y + Vec3::Z * 0.4).normalize(), 0.034, Paint::Petal);
+        }
     }
     s
 }
@@ -244,7 +259,7 @@ pub fn butterfly_wing(side: f32, look: usize) -> Shape {
 // --- Stone ---------------------------------------------------------------------------------------
 
 /// A boulder: a ball cut by many planes, with the corners worn off.
-fn boulder(s: &mut Shape, c: &mut Chance, at: Vec3, radii: Vec3, cuts: usize, detail: usize, paint: Paint) {
+pub(super) fn boulder(s: &mut Shape, c: &mut Chance, at: Vec3, radii: Vec3, cuts: usize, detail: usize, paint: Paint) {
     let planes: Vec<(Vec3, f32)> = (0..cuts).map(|_| (c.direction(), c.range(0.66, 0.92))).collect();
     let (a, b) = (c.range(0.0, TAU), c.range(0.0, TAU));
     s.sheet(
@@ -722,11 +737,9 @@ pub fn firs(look: usize) -> Shape {
         fir_at(&mut s, &mut c, v(*x, 0.0, *z), *height, *radius, 4);
     }
     if look == 3 {
-        for k in 0..18 {
-            let t = k as f32 / 18.0;
-            let at = polar(k as f32 * 2.4, 0.40 * (1.0 - 0.75 * t), 0.20 + 0.52 * t);
+        for k in 0..9 {
             let paint = [Paint::Berry, Paint::Yellow, Paint::Violet][k % 3];
-            s.ball(at, Vec3::splat(0.034), STILL, 5, paint, (0.3, 1.0));
+            s.ball(on_tree(k as f32 * 2.0 + 0.5), Vec3::splat(0.034), STILL, 5, paint, (0.3, 1.0));
         }
         for k in 0..5 {
             let (sin, cos) = (k as f32 / 5.0 * TAU).sin_cos();
@@ -735,6 +748,26 @@ pub fn firs(look: usize) -> Shape {
     }
     drift(&mut s, &mut c, v(0.0, 0.0, 0.0), 0.40, 0.07);
     s
+}
+
+/// Up and round the Christmas tree, from 0 at the bottom to 18.
+fn on_tree(k: f32) -> Vec3 {
+    let t = k / 18.0;
+    polar(k * 2.4, 0.41 * (1.0 - 0.75 * t), 0.20 + 0.52 * t)
+}
+
+/// The light bulbs of one colour on it.
+pub fn bulbs(colour: usize) -> Shape {
+    let mut s = Shape::default();
+    for k in (colour..18).step_by(4) {
+        s.ball(on_tree(k as f32), v(0.019, 0.027, 0.019), STILL, 5, Paint::Snow, (1.0, 1.0));
+    }
+    s
+}
+
+/// Where the light of one colour comes from: a little outside, so that it falls on the branches too.
+pub fn bulb_light(colour: usize) -> Vec3 {
+    polar(colour as f32 / 4.0 * TAU + 0.4, 0.52, [0.24, 0.42, 0.30, 0.56][colour])
 }
 
 fn drift(s: &mut Shape, c: &mut Chance, at: Vec3, radius: f32, height: f32) {
@@ -762,11 +795,11 @@ pub fn big_fir(look: usize) -> Shape {
 pub fn ice(look: usize) -> Shape {
     let (mut s, mut c) = (Shape::default(), Chance::new(540 + look as u32));
     let lean = [0.10, -0.12, 0.02][look];
-    s.crystal(v(0.0, -0.05, -0.02), v(lean, 0.84, 0.03), 0.20, Paint::Facet, (0.0, 1.0));
+    s.crystal(v(0.0, -0.05, -0.02), v(lean, 0.84, 0.03), 0.20, Paint::Facet, (0.35, 1.0));
     for k in 0..7 {
         let a = k as f32 / 7.0 * TAU + look as f32;
         let (out, high) = (c.range(0.32, 0.44), c.range(0.26, 0.52));
-        s.crystal(polar(a, 0.14, -0.05), polar(a, out, high), c.range(0.06, 0.10), Paint::Facet, (0.0, 1.0));
+        s.crystal(polar(a, 0.14, -0.05), polar(a, out, high), c.range(0.06, 0.10), Paint::Facet, (0.35, 1.0));
     }
     s
 }
@@ -822,7 +855,7 @@ pub fn snow_border(look: usize) -> Shape {
 }
 
 /// A lamp post; its light is a model of its own.
-pub fn lantern() -> Shape {
+pub fn iron_lantern() -> Shape {
     let mut s = Shape::default();
     let iron = |s: &mut Shape, profile: &[(f32, f32)]| s.turned(profile, 14, |_, _, _, n| (Paint::Coal, lit(0.0, 0.6, n)));
     iron(&mut s, &[(0.0, 0.0), (0.11, 0.0), (0.10, 0.05), (0.04, 0.09), (0.028, 0.14), (0.026, 0.88), (0.05, 0.91), (0.09, 0.95), (0.0, 0.95)]);
@@ -831,6 +864,12 @@ pub fn lantern() -> Shape {
         let at = polar((k as f32 + 0.5) * PI / 2.0, 0.085, 0.94);
         s.rod(at, at + Vec3::Y * 0.21, (0.009, 0.009), 4, Paint::Coal, (0.0, 0.6));
     }
+    s
+}
+
+/// The same with snow on it.
+pub fn lantern() -> Shape {
+    let mut s = iron_lantern();
     s.turned(&[(0.125, 1.145), (0.115, 1.19), (0.05, 1.255), (0.0, 1.30)], 14, |_, _, _, n| (Paint::Snow, lit(0.4, 1.0, n)));
     s
 }
@@ -1136,6 +1175,7 @@ mod tests {
             ("lion", statue(3)),
             ("sad cactus", cactus(3, 1.0)),
             ("christmas tree", firs(3)),
+            ("bulbs", bulbs(3)),
             ("lawn", lawn(0, true)),
             ("palm", palm(1)),
             ("dead tree", dead_tree()),

@@ -1,8 +1,9 @@
 //! Scores and options, kept in a small text file in the user's own settings folder.
 
+use crate::conditions::{Hour, Kind, Pool, Weather};
 use bevy::prelude::*;
 use boomboom_net::{Names, PlayerName};
-use boomboom_rules::{Level, MAX_PLAYERS, most_players};
+use boomboom_rules::{Experiment, Experiments, Level, Loot, MAX_PLAYERS, Rates, Standing, most_players};
 use std::{env, fs, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -32,6 +33,32 @@ pub enum Quality {
     High,
 }
 
+/// Whether levels where everybody is on the same side can be chosen, and the others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CoopLevels {
+    #[default]
+    Shown,
+    Hidden,
+    Only,
+}
+
+impl CoopLevels {
+    pub const ALL: [CoopLevels; 3] = [CoopLevels::Shown, CoopLevels::Hidden, CoopLevels::Only];
+    pub fn name(self) -> &'static str {
+        ["Shown", "Hidden", "Nothing Else"][self as usize]
+    }
+    fn key(self) -> &'static str {
+        ["shown", "hidden", "only"][self as usize]
+    }
+    pub fn has(self, level: Level) -> bool {
+        match self {
+            CoopLevels::Shown => true,
+            CoopLevels::Hidden => !level.is_coop(),
+            CoopLevels::Only => level.is_coop(),
+        }
+    }
+}
+
 /// Board sizes to choose from. Any other can be typed in.
 pub const GRIDS: [(&str, i32, i32); 5] =
     [("Small", 13, 7), ("Classic", 21, 11), ("Wide", 27, 11), ("Large", 25, 13), ("Huge", 35, 19)];
@@ -42,12 +69,32 @@ pub struct Settings {
     pub scores: Scores,
     /// Index into [`Level::ALL`], or `None` for a random one each round. What was chosen last.
     pub level: Option<usize>,
+    /// Play the levels one after the other instead, of those that "Random" may pick.
+    pub sequential: bool,
+    /// Where that goes on. Not the level itself, as that may have been left out by now.
+    pub next_level: usize,
+    pub coop_levels: CoopLevels,
+    /// `None` for a random one each round, too.
+    pub hour: Option<Hour>,
+    pub weather: Option<Weather>,
+    /// What random ones are picked from.
+    pub pool: Pool,
+    /// Ideas that are part of the game for now. See experiment.rs.
+    pub experiments: Experiments,
+    /// How often everything comes out of blocks.
+    pub rates: Rates,
     pub veteran: bool,
     /// Glide between tiles instead of jumping.
     pub smooth: bool,
     /// 0 to 100. How far to shrink the picture for televisions that cut off the edges.
     pub overscan: u32,
     pub show_scores: bool,
+    /// Whether everybody here sees what they hold, below their health.
+    pub show_items: bool,
+    /// Whether a message names what they pick up.
+    pub show_pickups: bool,
+    /// Boxes around everything that nothing can break.
+    pub show_outlines: bool,
     /// The 3D look instead of the classic one.
     pub scene: bool,
     pub quality: Quality,
@@ -65,10 +112,14 @@ pub struct Settings {
     pub server: String,
     /// Whether games hosted there are listed for everybody.
     pub is_public: bool,
-    /// Who played with each part of the keyboard last, in the order of [`Keys::ALL`]. Controllers are
-    /// only numbered by who presses first, so theirs are not kept.
-    pub keyboard_names: [PlayerName; 3],
+    /// Names belong to the player slots, instead of what somebody plays with.
+    pub names_by_slot: bool,
+    /// Who was in each slot last.
+    pub slot_names: Names,
 }
+
+/// In the file, instead of a time of day or weather.
+const RANDOM: &str = "random";
 
 /// The usual relay server. There is none yet, so everybody has to type one.
 pub const SERVER: &str = "";
@@ -78,10 +129,21 @@ impl Default for Settings {
         Settings {
             scores: default(),
             level: None,
+            sequential: false,
+            next_level: 0,
+            coop_levels: default(),
+            hour: Some(default()),
+            weather: Some(default()),
+            pool: default(),
+            experiments: default(),
+            rates: default(),
             veteran: false,
             smooth: true,
             overscan: 0,
             show_scores: true,
+            show_items: true,
+            show_pickups: true,
+            show_outlines: false,
             scene: true,
             quality: default(),
             hdr: true,
@@ -92,7 +154,8 @@ impl Default for Settings {
             address: String::new(),
             server: String::new(),
             is_public: true,
-            keyboard_names: default(),
+            names_by_slot: false,
+            slot_names: default(),
         }
     }
 }
@@ -125,10 +188,10 @@ pub struct Scores {
 }
 
 impl Scores {
-    /// `slots` are those who played, `names` is by slot, and `is_local` whether somebody is here. With
-    /// `only_named`, slots without a name do not count.
-    pub fn count(&mut self, slots: &[usize], names: &Names, is_local: &[bool; MAX_PLAYERS], winner: Option<usize>, only_named: bool) {
-        for slot in slots.iter().copied() {
+    /// `results` has the slots of those who played, `names` is by slot, and `is_local` whether somebody is here.
+    /// With `only_named`, slots without a name do not count.
+    pub fn count(&mut self, results: &[(usize, Standing)], names: &Names, is_local: &[bool; MAX_PLAYERS], only_named: bool) {
+        for (slot, standing) in results.iter().copied() {
             let name = names[slot];
             let [wins, losses, tied] = if !name.is_empty() {
                 let r = self.meet(name, is_local[slot]);
@@ -138,13 +201,13 @@ impl Scores {
             } else {
                 continue;
             };
-            *match winner {
-                None => tied,
-                Some(w) if w == slot => wins,
-                Some(_) => losses,
+            *match standing {
+                Standing::Won => wins,
+                Standing::Tied => tied,
+                Standing::Lost => losses,
             } += 1;
         }
-        self.ties += (winner.is_none() && !only_named) as u32;
+        self.ties += (results.iter().all(|r| r.1 != Standing::Won) && !only_named) as u32;
     }
 
     /// The record of this name, which comes first from now on.
@@ -224,13 +287,16 @@ impl Settings {
     fn text(&self) -> String {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
-            "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nboard_width={}\nboard_height={}\n\
+            "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nshow_held_items={}\nshow_item_names={}\nshow_outlines={}\nboard_width={}\nboard_height={}\n\
              display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\nonline_server={}\nlist_online_games={}\n",
             self.scores.ties,
             self.veteran,
             self.smooth,
             self.overscan,
             self.show_scores,
+            self.show_items,
+            self.show_pickups,
+            self.show_outlines,
             self.width,
             self.height,
             self.display.key(),
@@ -243,6 +309,12 @@ impl Settings {
             self.server,
             self.is_public
         );
+        text += &format!("time_of_day={}\nweather={}\nnever_random={}\n", self.hour.map_or(RANDOM, Hour::key), self.weather.map_or(RANDOM, Weather::key), self.pool.text());
+        text += &format!("sequential_levels={}\nnext_level={}\ncoop_levels={}\n", self.sequential, self.next_level, self.coop_levels.key());
+        let on = Experiment::ALL.into_iter().filter(|e| self.experiments.has(*e)).map(Experiment::key).collect::<Vec<_>>();
+        text += &format!("experiments={}\n", on.join(" "));
+        let rates = self.rates.changes().map(|(what, rate)| format!("{}:{rate}", what.key())).collect::<Vec<_>>();
+        text += &format!("item_rates={}\n", rates.join(" "));
         let s = &self.scores;
         for i in 0..MAX_PLAYERS {
             text += &format!("wins_{n}={}\nlosses_{n}={}\nties_{n}={}\n", s.wins[i], s.losses[i], s.tied[i], n = i + 1);
@@ -251,8 +323,9 @@ impl Settings {
         for r in s.named.iter().filter(|r| r.wins + r.losses + r.tied > 0) {
             text += &format!("player={} {} {} {} {}\n", r.wins, r.losses, r.tied, if r.is_local { "here" } else { "elsewhere" }, r.name);
         }
-        for (i, name) in self.keyboard_names.iter().enumerate() {
-            text += &format!("keyboard_name_{}={name}\n", i + 1);
+        text += &format!("names_by_player_number={}\n", self.names_by_slot);
+        for (i, name) in self.slot_names.iter().enumerate() {
+            text += &format!("player_name_{}={name}\n", i + 1);
         }
         text
     }
@@ -275,13 +348,33 @@ impl Settings {
                     read(value, count);
                 }
             }
+            if let Some(name) = key.strip_prefix("player_name_").and_then(|n| s.slot_names.get_mut(n.parse::<usize>().ok()?.checked_sub(1)?)) {
+                *name = PlayerName::new(value);
+            }
             match key {
                 "ties" => read(value, &mut s.scores.ties),
                 "level" => read(value, &mut level),
+                "sequential_levels" => read(value, &mut s.sequential),
+                "next_level" => read(value, &mut s.next_level),
+                "coop_levels" => s.coop_levels = CoopLevels::ALL.into_iter().find(|c| c.key() == value.trim()).unwrap_or_default(),
+                "time_of_day" => s.hour = Some(value.trim()).filter(|v| *v != RANDOM).map(|v| Hour::ALL.into_iter().find(|h| h.key() == v).unwrap_or_default()),
+                "weather" => s.weather = Some(value.trim()).filter(|v| *v != RANDOM).map(|v| Weather::ALL.into_iter().find(|w| w.key() == v).unwrap_or_default()),
+                "never_random" => s.pool = Pool::parse(value),
+                "experiments" => s.experiments = Experiment::ALL.into_iter().filter(|e| value.split_whitespace().any(|w| w == e.key())).fold(Experiments::NONE, Experiments::with),
+                "item_rates" => {
+                    for (name, rate) in value.split_whitespace().filter_map(|w| w.split_once(':')) {
+                        if let (Some(what), Ok(rate)) = (Loot::ALL.into_iter().find(|l| l.key() == name), rate.parse()) {
+                            s.rates.set(what, rate);
+                        }
+                    }
+                }
                 "veteran" => read(value, &mut s.veteran),
                 "smooth_movement" => read(value, &mut s.smooth),
                 "overscan" => read(value, &mut s.overscan),
                 "show_scores" => read(value, &mut s.show_scores),
+                "show_held_items" => read(value, &mut s.show_items),
+                "show_item_names" => read(value, &mut s.show_pickups),
+                "show_outlines" => read(value, &mut s.show_outlines),
                 "scene" => read(value, &mut s.scene),
                 "high_quality" => read(value, &mut high),
                 "hdr" => read(value, &mut s.hdr),
@@ -303,13 +396,12 @@ impl Settings {
                         s.scores.named.push(r);
                     }
                 }
-                "keyboard_name_1" => s.keyboard_names[0] = PlayerName::new(value),
-                "keyboard_name_2" => s.keyboard_names[1] = PlayerName::new(value),
-                "keyboard_name_3" => s.keyboard_names[2] = PlayerName::new(value),
+                "names_by_player_number" => read(value, &mut s.names_by_slot),
                 _ => {}
             }
         }
         s.level = usize::try_from(level).ok().filter(|l| *l < Level::ALL.len());
+        s.next_level %= Level::ALL.len();
         s.quality = if high { Quality::High } else { Quality::Low };
         s.overscan = s.overscan.min(100);
         (s.width, s.height) = (side(s.width), side(s.height));
@@ -336,6 +428,29 @@ impl Settings {
         })
     }
 
+    /// The level that is next, when they are played one after the other.
+    pub fn next_in_sequence(&self) -> usize {
+        let from = |i| (self.next_level + i) % Level::ALL.len();
+        let pool = self.levels_to_pick();
+        (0..Level::ALL.len()).map(from).find(|l| pool.has(Kind::Level, *l)).unwrap_or(0)
+    }
+    /// What "Random" and "Sequential" pick from.
+    pub fn levels_to_pick(&self) -> Pool {
+        self.pool.of_levels(|l| self.coop_levels.has(l))
+    }
+    /// What was chosen last, unless it cannot be chosen any more.
+    pub fn chosen_level(&self) -> Option<usize> {
+        self.level.filter(|l| self.coop_levels.has(Level::ALL[*l]))
+    }
+    /// Goes on to the one after it.
+    pub fn advance_sequence(&mut self) {
+        self.next_level = (self.next_in_sequence() + 1) % Level::ALL.len();
+    }
+    /// The level of the next round, or `None` for a random one.
+    pub fn level_to_play(&self) -> Option<usize> {
+        if self.sequential { Some(self.next_in_sequence()) } else { self.chosen_level() }
+    }
+
     pub fn relay(&self) -> &str {
         if self.server.is_empty() { SERVER } else { &self.server }
     }
@@ -356,16 +471,29 @@ mod tests {
 
     #[test]
     fn survives_saving_and_loading() {
+        let mut rates = Rates::default();
+        [Loot::Egg, Loot::ALL[0], Loot::ALL[7]].into_iter().for_each(|l| rates.set(l, 0));
         let s = Settings {
             scores: Scores { wins: [1, 2, 3, 4, 5, 6, 7, 8], losses: [9; 8], tied: [0, 1, 2, 3, 4, 5, 6, 7], ties: 5, named: vec![
                 Record { name: PlayerName::new("Zoë = 1 # 2"), wins: 4, losses: 5, tied: 6, is_local: true },
                 Record { name: PlayerName::new("Дмитро"), losses: 1, ..default() },
             ] },
             level: Some(3),
+            sequential: true,
+            next_level: 5,
+            coop_levels: CoopLevels::Only,
+            hour: None,
+            weather: Some(Weather::Storm),
+            pool: Pool::parse("level:retro time:midnight"),
+            experiments: Experiments::NONE.with(Experiment::Holes).with(Experiment::Ghost),
+            rates,
             veteran: true,
             smooth: false,
             overscan: 7,
             show_scores: false,
+            show_items: false,
+            show_pickups: false,
+            show_outlines: true,
             scene: false,
             quality: Quality::Low,
             hdr: false,
@@ -376,21 +504,41 @@ mod tests {
             address: "192.168.1.5:26261".into(),
             server: "relay.example.com:7".into(),
             is_public: false,
-            keyboard_names: ["Brian", "", "Zoë"].map(PlayerName::new),
+            names_by_slot: true,
+            slot_names: ["Anna", "", "", "Дмитро", "", "", "", "Ben 2"].map(PlayerName::new),
         };
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());
     }
 
     #[test]
+    fn coop_levels_can_be_left_out_or_be_everything() {
+        let coop = Level::ALL.iter().position(|l| l.is_coop()).unwrap();
+        let mut s = Settings { level: Some(coop), sequential: true, next_level: coop, ..default() };
+        assert_eq!((s.chosen_level(), s.next_in_sequence()), (Some(coop), 0));
+        s.coop_levels = CoopLevels::Hidden;
+        assert_eq!((s.chosen_level(), s.next_in_sequence()), (None, 0));
+        s.coop_levels = CoopLevels::Only;
+        assert_eq!((s.chosen_level(), s.next_in_sequence()), (Some(coop), coop));
+        s.level = Some(2);
+        assert_eq!(s.chosen_level(), None);
+        // Through all of them, and then again.
+        for level in (coop..Level::ALL.len()).skip(1).chain([coop]) {
+            s.advance_sequence();
+            assert_eq!(s.next_in_sequence(), level);
+        }
+    }
+
+    #[test]
     fn rounds_count_for_names() {
+        use Standing::{Lost, Tied, Won};
         let mut s = Scores::default();
         let names = |list: [&str; 3]| -> Names { std::array::from_fn(|i| PlayerName::new(list.get(i).copied().unwrap_or(""))) };
         let here = std::array::from_fn(|i| i < 2);
-        s.count(&[0, 1, 2], &names(["Anna", "", "Ben"]), &here, Some(0), false);
+        s.count(&[(0, Won), (1, Lost), (2, Lost)], &names(["Anna", "", "Ben"]), &here, false);
         // The same person somewhere else, and without capitals.
-        s.count(&[1, 2], &names(["", "anna", ""]), &here, Some(2), false);
-        s.count(&[0, 1], &names(["ANNA", "", ""]), &here, None, true);
+        s.count(&[(1, Lost), (2, Won)], &names(["", "anna", ""]), &here, false);
+        s.count(&[(0, Tied), (1, Tied)], &names(["ANNA", "", ""]), &here, true);
         let anna = s.named[0];
         assert_eq!((anna.name.to_string().as_str(), anna.wins, anna.losses, anna.tied, anna.is_local), ("ANNA", 1, 1, 1, true));
         assert_eq!((s.named.len(), s.named[1].losses, s.named[1].is_local), (2, 1, false));
@@ -407,8 +555,9 @@ mod tests {
 
     #[test]
     fn puts_up_with_nonsense() {
-        let s = Settings::parse("wins_1=many\nwins_9=4\nwins_0=4\nlevel=99\nboard_width=12\nboard_height=-4\noverscan=1000\nhello\nplayer=\nplayer=x y\nplayer=1 2 3 here  \nplayer=-1 2 3 here \u{202e}Eve\nplayer=9 9 9 here eve\n");
+        let s = Settings::parse("wins_1=many\nwins_9=4\nwins_0=4\nlevel=99\nnext_level=99\ntime_of_day=teatime\nweather=\nboard_width=12\nboard_height=-4\noverscan=1000\nhello\nplayer=\nplayer=x y\nplayer=1 2 3 here  \nplayer=-1 2 3 here \u{202e}Eve\nplayer=9 9 9 here eve\n");
         assert_eq!(s.scores.named, [Record { name: PlayerName::new("Eve"), wins: 0, losses: 2, tied: 3, is_local: true }]);
+        assert_eq!((s.hour, s.weather), (Some(Hour::Usual), Some(Weather::Usual)));
         assert_eq!((s.scores.wins[0], s.level, s.width, s.height, s.overscan), (0, None, 13, 5, 100));
     }
 
@@ -417,6 +566,29 @@ mod tests {
         let s = Settings::parse_java("10\n20\n1\n2\n3\n-1\n1\n0\n1\n25\n13").unwrap();
         assert_eq!((s.scores.wins, s.scores.ties, s.level, s.veteran, s.width, s.height), ([10, 20, 1, 2, 0, 0, 0, 0], 3, None, true, 25, 13));
         assert_eq!(Settings::parse_java("wins_1=3"), None);
+    }
+
+    #[test]
+    fn levels_follow_one_another() {
+        let mut s = Settings { sequential: true, level: Some(4), ..default() };
+        let play = |s: &mut Settings, count: usize| -> Vec<usize> {
+            (0..count).map(|_| (s.level_to_play().unwrap(), s.advance_sequence()).0).collect()
+        };
+        assert_eq!(play(&mut s, 11), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
+        // Only those that "Random" may pick, and that can change at any time.
+        for level in [0, 2, 3, 6] {
+            s.pool.toggle(Kind::Level, level);
+        }
+        assert_eq!(play(&mut s, 7), [1, 4, 5, 7, 8, 9, 1]);
+        s.pool.toggle(Kind::Level, 6);
+        assert_eq!(play(&mut s, 3), [4, 5, 6]);
+        for level in [1, 4, 6, 7, 8, 9] {
+            s.pool.toggle(Kind::Level, level);
+        }
+        assert_eq!(play(&mut s, 3), [5, 5, 5]);
+        // What was chosen before is still there afterwards.
+        s.sequential = false;
+        assert_eq!(s.level_to_play(), Some(4));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Who plays, and with what. Every player slot is one character, whether or not anybody uses it.
 
-use boomboom_rules::MAX_PLAYERS;
+use boomboom_rules::{MAX_PLAYERS, Skill};
 
 /// A part of the keyboard that is enough for one player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +28,8 @@ impl Keys {
 pub enum Source {
     Keys(Keys),
     Pad(usize),
+    /// The computer plays in this slot, and nobody holds anything.
+    Bot(usize, Skill),
 }
 
 impl Source {
@@ -35,10 +37,14 @@ impl Source {
         match self {
             Source::Keys(keys) => keys.name().into(),
             Source::Pad(n) => format!("Controller {}", n + 1),
+            Source::Bot(_, skill) => skill.name().into(),
         }
     }
     pub fn is_pad(self) -> bool {
         matches!(self, Source::Pad(_))
+    }
+    pub fn is_person(self) -> bool {
+        !matches!(self, Source::Bot(..))
     }
 }
 
@@ -63,7 +69,7 @@ impl Hand {
 
     /// If only one player is at the keyboard, the mouse and all other keys are theirs as well.
     pub fn owner(self, seats: &Sources) -> Hand {
-        let mut parts = seats.iter().flatten().filter(|s| !s.is_pad());
+        let mut parts = seats.iter().flatten().filter(|s| matches!(s, Source::Keys(_)));
         match (self, parts.next(), parts.next()) {
             (Hand::Desk, Some(only), None) => Hand::Source(*only),
             _ => self,
@@ -80,12 +86,16 @@ pub fn slot_of(seats: &Sources, source: Source) -> Option<usize> {
     seats.iter().position(|s| *s == Some(source))
 }
 
+pub fn is_bot(seats: &Sources, slot: usize) -> bool {
+    seats[slot].is_some_and(|s| !s.is_person())
+}
+
 /// Gives the first free slot to something nobody has used before. Those of `guests` only count as free
-/// if there is no other, as they would have to move.
+/// if there is no other, as they would have to move. If all are taken, a bot has to go.
 pub fn sit_down(seats: &mut Sources, guests: &[bool; MAX_PLAYERS], source: Source) {
     let free = |i: &usize| seats[*i].is_none();
     if slot_of(seats, source).is_none()
-        && let Some(slot) = (0..MAX_PLAYERS).find(|i| free(i) && !guests[*i]).or_else(|| (0..MAX_PLAYERS).find(free))
+        && let Some(slot) = (0..MAX_PLAYERS).find(|i| free(i) && !guests[*i]).or_else(|| (0..MAX_PLAYERS).find(free)).or_else(|| (0..MAX_PLAYERS).rfind(|i| is_bot(seats, *i)))
     {
         seats[slot] = Some(source);
     }
@@ -187,6 +197,15 @@ mod tests {
         (2..12).for_each(|i| sit_down(&mut seats, &[false; MAX_PLAYERS], Source::Pad(i)));
         assert_eq!(slot_of(&seats, Source::Pad(6)), Some(7));
         assert_eq!(slot_of(&seats, Source::Pad(7)), None, "there are only eight");
+    }
+
+    #[test]
+    fn bots_make_room_for_people() {
+        let mut seats: Sources = std::array::from_fn(|i| Some(Source::Bot(i, Skill::Easy)));
+        seats[7] = Some(PAD);
+        sit_down(&mut seats, &[false; MAX_PLAYERS], WASD);
+        assert_eq!(seats[5..], [Some(Source::Bot(5, Skill::Easy)), Some(WASD), Some(PAD)]);
+        assert_eq!(Hand::Desk.slot(&seats), Some(6), "nobody else is at the keyboard");
     }
 
     #[test]

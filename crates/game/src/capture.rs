@@ -9,10 +9,15 @@
 //! over a connection as bad as BOOMBOOM_LAG says: milliseconds, further ones at random, percent lost.
 //!
 //! BOOMBOOM_CLASSIC uses the classic look for the demo, BOOMBOOM_LOW the simpler 3D one, BOOMBOOM_HDR allows HDR.
+//! BOOMBOOM_LEVEL=7 stays on the level with that number for the whole demo, and BOOMBOOM_STAGE=2 goes to that stage.
+//! BOOMBOOM_LOOKS="midnight storm" is the time of day and the weather of the demo, or "random random".
 //! BOOMBOOM_SMOOTH plays with smooth movement, and saves a picture of it.
+//! BOOMBOOM_IDEAS turns all experiments on for the demo.
+//! BOOMBOOM_RATES="Bomb:0 Egg:900" changes how often items turn up, for rounds that are started from the menus.
 //! BOOMBOOM_WINDOW="x,y,width,height" says where the window goes. It never takes the focus.
 
 use crate::{
+    conditions::{Conditions, Hour, Weather},
     input::{Input, Press, Reach},
     menu::{Lights, Menu, Screen},
     online::Online,
@@ -31,7 +36,7 @@ use bevy::{
     time::TimeUpdateStrategy,
     window::{PresentMode, WindowMode, WindowResolution},
 };
-use boomboom_rules::{Config, Dir, Event, Item, ItemKind, Level, MAX_PLAYERS, PlayerInput, Pos, Rng, World as Rules};
+use boomboom_rules::{Brain, Config, Dir, Event, Experiment, Experiments, Floor, Item, ItemKind, Level, Loot, MAX_PLAYERS, NpcKind, PlayerInput, Pos, Rates, Rng, World as Rules};
 use std::{
     net::SocketAddr,
     time::{Duration, Instant},
@@ -84,7 +89,7 @@ pub fn set_up(app: &mut App) {
         && flag == "--online"
     {
         std::fs::create_dir_all(folder).expect("the folder can be made");
-        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, veteran: role == "veteran", server: std::env::var("BOOMBOOM_SERVER").unwrap_or_default(), ..looks() });
+        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, level: std::env::var("BOOMBOOM_LEVEL").ok().and_then(|l| l.parse().ok()), veteran: role == "veteran", server: std::env::var("BOOMBOOM_SERVER").unwrap_or_default(), ..looks() });
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
         app.insert_resource(Together {
             // "veteran" is a host whose rounds are short.
@@ -171,7 +176,8 @@ pub fn set_up(app: &mut App) {
     }
     std::fs::create_dir_all(folder).expect("the folder can be made");
     let scenes = std::fs::read_to_string(scenes).expect("the scenes can be read").lines().map(String::from).collect();
-    app.insert_resource(Settings { display: Display::Window, scene: false, ..default() })
+    // The original shows neither what players hold nor what they pick up.
+    app.insert_resource(Settings { display: Display::Window, scene: false, show_items: false, show_pickups: false, ..default() })
         .insert_resource(Capture { scenes, folder: folder.clone(), next: 0, frames: 0 })
         // Time stands still, so nothing moves or changes colour.
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
@@ -207,14 +213,14 @@ fn run(
             games::play(games::GAMES.lines().nth(number(2)).expect("a game"), |step, _, world| {
                 if step == at {
                     round.rules = Some(world.clone());
-                    round.slots = (0..world.players.len()).collect();
+                    round.slots = (0..world.people()).collect();
                 }
             });
         } else if words[1] == "play" {
             // Any round, in the format of java_games.txt.
             menu.screen = Screen::Playing;
             games::play(&words[2..].join(" "), |_, _, world| round.rules = Some(world.clone()));
-            round.slots = (0..round.rules.as_ref().map_or(0, |r| r.players.len())).collect();
+            round.slots = (0..round.rules.as_ref().map_or(0, |r| r.people())).collect();
         } else {
             menu.screen = screen(words[2]);
             (menu.selected, menu.page) = (number(3), number(4));
@@ -297,13 +303,17 @@ fn demo(
         demo.disconnected = true;
         sounds.disconnect();
     }
-    let per_level = demo.seconds / Level::ALL.len() as f32;
+    let only: Option<usize> = std::env::var("BOOMBOOM_LEVEL").ok().and_then(|l| l.parse().ok());
+    let per_level = demo.seconds / if only.is_some() { 2.0 } else { Level::ALL.len() as f32 };
     if round.rules.as_ref().is_none_or(|r| r.is_over() || r.now as f32 > per_level * 1000.0) {
         settings.smooth = std::env::var_os("BOOMBOOM_SMOOTH").is_some();
-        settings.level = Some(demo.rounds % Level::ALL.len());
+        settings.level = Some(only.unwrap_or(demo.rounds) % Level::ALL.len());
         demo.rounds += 1;
         let sources = std::array::from_fn(|i| (i < demo.players).then_some(Source::Pad(i)));
         round.start(&settings, &sources, default(), &mut dice);
+        if let (Some(rules), Some(stage)) = (&mut round.rules, std::env::var("BOOMBOOM_STAGE").ok().and_then(|s| s.parse().ok())) {
+            rules.skip_to_stage(stage);
+        }
         menu.open(Screen::Playing);
     }
     input.presses.clear();
@@ -557,20 +567,48 @@ fn from_hdr(pixels: &[u8]) -> (Vec<u8>, f32) {
 fn looks() -> Settings {
     let is_set = |name: &str| std::env::var_os(name).is_some();
     let quality = if is_set("BOOMBOOM_LOW") { Quality::Low } else { Quality::High };
-    Settings { scene: !is_set("BOOMBOOM_CLASSIC"), quality, hdr: is_set("BOOMBOOM_HDR"), ..default() }
+    let looks = std::env::var("BOOMBOOM_LOOKS").unwrap_or("usual usual".into());
+    let (hour, weather) = looks.split_once(' ').expect("a time of day and some weather");
+    let hour = Hour::ALL.into_iter().find(|h| h.key() == hour);
+    let weather = Weather::ALL.into_iter().find(|w| w.key() == weather);
+    let mut rates = Rates::default();
+    for change in std::env::var("BOOMBOOM_RATES").unwrap_or_default().split_whitespace() {
+        let (key, rate) = change.split_once(':').expect("an item and a number");
+        rates.set(Loot::ALL.into_iter().find(|l| l.key() == key).expect("an item"), rate.parse().expect("a number"));
+    }
+    Settings { rates, hour, weather, scene: !is_set("BOOMBOOM_CLASSIC"), quality, hdr: is_set("BOOMBOOM_HDR"), experiments: if is_set("BOOMBOOM_IDEAS") { Experiments::ALL } else { Experiments::NONE }, ..default() }
 }
 
 /// One instruction per line, in order of time:
 ///
 /// ```text
+/// looks TIME WEATHER                         of the rounds from here on, such as "midnight rain"
+/// try EXPERIMENT ...|all|none                in the rounds from here on, by their keys in the settings
 /// start LEVEL PLAYERS WIDTH HEIGHT SEED      a new round, from which times count
+/// recorded SECONDS FILE                      a recorded round, from there on
 /// SECONDS give PLAYER ITEM                   into the hand
 /// SECONDS lay X Y ITEM                       on the floor
+/// SECONDS clear                              takes away all that can be broken
+/// SECONDS power PLAYER NUMBER                how far their bombs reach
 /// SECONDS hold PLAYER DIRECTION|-            keeps walking
+/// SECONDS walk PLAYER X Y                    keeps the stick there, each from -100 to 100
 /// SECONDS bomb|use|angel|sick|kill PLAYER
 /// SECONDS health PLAYER HEALTH
+/// SECONDS away PLAYER                        plays at another computer
+/// SECONDS call PLAYER NAME
+/// SECONDS send X Y KIND [PLAYER]             a zombie or the like, after a player
+/// SECONDS egg X Y
+/// SECONDS floor X Y FLOOR
+/// SECONDS hug PLAYER SECONDS                 had a facehugger so long ago
 /// SECONDS bots                               everybody plays by themselves
+/// SECONDS drop PLAYER                        puts down their special weapon
+/// SECONDS outlines                           around what nothing can break
+/// SECONDS heroes                             the same on a co-op level, and well enough to get on
+/// SECONDS stage NUMBER                       goes on to this stage of a co-op level
+/// SECONDS strong                             everybody has collected a lot, and survives a lot
+/// SECONDS dragon HEALTH                      what is left of the dragon
 /// SECONDS look classic|3d
+/// SECONDS items on|off
 /// SECONDS menu pause|main|play
 /// SECONDS shot NAME
 /// ```
@@ -585,6 +623,7 @@ fn looks() -> Settings {
 /// stick GAMEPAD X Y                          in percent
 /// screen NAME LINE                           without a round
 /// name GAMEPAD NAME                          who that is
+/// seat SLOT 0|1|2                            for a bot, the best with 2
 /// won NAME WINS LOSSES TIES                  in all rounds before
 /// wait FRAMES
 /// look classic|3d
@@ -596,11 +635,18 @@ struct Film {
     folder: String,
     next: usize,
     bots: Option<(Rng, [games::Pad; MAX_PLAYERS])>,
+    /// Who plays a co-op level as if they meant it.
+    heroes: Option<[Brain; MAX_PLAYERS]>,
+    drops: Option<usize>,
     held: [Option<Dir>; MAX_PLAYERS],
+    /// Where their sticks are.
+    sticks: [(i8, i8); MAX_PLAYERS],
     /// Frames since the last line.
     done: u32,
     pads: Vec<Entity>,
     wait: u32,
+    conditions: Conditions,
+    experiments: Experiments,
 }
 
 /// Lines without a time.
@@ -659,6 +705,10 @@ fn act_out(
                 menu.open(screen(words[1]));
                 menu.selected = number(2) as usize;
             }
+            Some("seat") => {
+                let slot = number(1) as usize;
+                input.seats[slot] = Some(Source::Bot(slot, boomboom_rules::Skill::ALL[number(2) as usize]));
+            }
             Some("name") => {
                 let name = boomboom_net::PlayerName::new(&words[2..].join(" "));
                 crate::names::give(&mut input, &mut settings, Source::Pad(number(1) as usize), name);
@@ -689,10 +739,14 @@ fn screen(name: &str) -> Screen {
         "Online" => Screen::Online,
         "Lobby" => Screen::Lobby,
         "Graphics" => Screen::Graphics,
+        "Random" => Screen::Random,
         "ItemGuide" => Screen::ItemGuide,
         "Credits" => Screen::Credits,
         "Scores" => Screen::Scores,
+        "Replays" => Screen::Replays,
         "Levels" => Screen::Levels,
+        "Experiments" => Screen::Experiments,
+        "Rates" => Screen::Rates,
         other => panic!("no screen called {other}"),
     }
 }
@@ -718,18 +772,27 @@ fn film(
         input.presses.clear();
     }
     if !film.pads.is_empty() {
+    } else if let (Some(heroes), Some(rules)) = (&mut film.heroes, &round.rules) {
+        for (i, (hero, player)) in heroes.iter_mut().zip(&mut input.players).enumerate().take(rules.people()) {
+            *player = if rules.players[i].is_alive() { hero.play(rules, i) } else { default() };
+        }
     } else if let Some((dice, bots)) = &mut film.bots {
         for (bot, player) in bots.iter_mut().zip(&mut input.players) {
             games::script(dice, bot);
             *player = bot.input;
         }
     } else {
-        for (held, player) in film.held.iter().zip(&mut input.players) {
+        for ((held, stick), player) in film.held.iter().zip(&film.sticks).zip(&mut input.players) {
             *player = default();
+            (player.stick_x, player.stick_y) = *stick;
             if let Some(dir) = held {
                 player.held[*dir as usize] = true;
             }
         }
+    }
+    if let (Some(who), Some(rules)) = (film.drops, &round.rules) {
+        input.players[who].use_held = rules.players[who].item.kind.is_relic();
+        film.drops = film.drops.filter(|_| input.players[who].use_held);
     }
     while let Some(line) = film.lines.get(film.next).cloned() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -739,8 +802,26 @@ fn film(
             film.next += 1;
             continue;
         }
-        if ["plug", "push", "let", "stick", "screen", "name", "won", "wait", "look", "shot"].contains(&words[0]) {
+        if ["plug", "push", "let", "stick", "screen", "name", "seat", "won", "wait", "look", "shot"].contains(&words[0]) {
             break; // see act_out
+        }
+        if words[0] == "looks" {
+            let key = |i: usize| words[i];
+            film.conditions.hour = Hour::ALL.into_iter().find(|h| h.key() == key(1)).expect("a time of day");
+            film.conditions.weather = Weather::ALL.into_iter().find(|w| w.key() == key(2)).expect("some weather");
+            film.next += 1;
+            continue;
+        }
+        if words[0] == "try" {
+            film.experiments = match words[1] {
+                "all" => Experiments::ALL,
+                "none" => Experiments::NONE,
+                _ => words[1..].iter().fold(Experiments::NONE, |all, key| {
+                    all.with(Experiment::ALL.into_iter().find(|e| e.key() == *key).expect("an experiment"))
+                }),
+            };
+            film.next += 1;
+            continue;
         }
         if words[0] == "start" {
             let config = Config {
@@ -750,14 +831,37 @@ fn film(
                 height: number(4),
                 veteran: false,
                 smooth: true,
+                experiments: film.experiments,
+                rates: default(),
+                bots: default(),
             };
+            let conditions = film.conditions;
             let number = round.number + 1;
             let seed = words[5].parse().expect("a number");
             *round = Round::default();
             (round.slots, round.rules, round.number) = ((0..config.players).collect(), Some(Rules::new(config, seed)), number);
             // Films that change the round by other means than controls can't be recorded.
-            round.plan = (words.get(6) == Some(&"record")).then_some(crate::round::Plan { config, seed, is_random: false });
-            (film.bots, film.held) = (None, default());
+            round.plan = (words.get(6) == Some(&"record")).then_some(crate::round::Plan { config, seed, conditions, is_random: false });
+            (round.conditions, round.is_local) = (conditions, [true; MAX_PLAYERS]);
+            (film.bots, film.heroes, film.held, film.sticks) = (None, None, default(), default());
+            menu.open(Screen::Playing);
+            film.next += 1;
+            continue;
+        }
+        if words[0] == "recorded" {
+            let replay = boomboom_replay::Replay::read(words[2..].join(" ").as_ref()).expect("a recording");
+            let from = words[1].parse::<f64>().expect("seconds") * 1000.0;
+            let mut playback = replay.play();
+            while (playback.world.now as f64) < from && playback.step() {}
+            let (rules, number) = (playback.world.clone(), round.number + 1);
+            *round = Round::default();
+            (round.slots, round.number) = ((0..rules.people()).collect(), number);
+            (round.conditions, round.is_local) = (film.conditions, [true; MAX_PLAYERS]);
+            round.rules = Some(rules);
+            while playback.step() {
+                round.tape.push_back(playback.place.inputs);
+            }
+            (film.bots, film.heroes, film.held, film.sticks) = (None, None, default(), default());
             menu.open(Screen::Playing);
             film.next += 1;
             continue;
@@ -782,14 +886,61 @@ fn film(
             "give" => rules.players[who()].item = Item::new(item(3), now),
             "lay" => rules.place_item(Pos::new(number(2), number(3)), item(4)),
             "hold" => film.held[who()] = Dir::ALL.into_iter().find(|d| format!("{d:?}") == words[3]),
+            "walk" => film.sticks[who()] = (number(3) as i8, number(4) as i8),
             "bomb" => input.players[who()].bomb = true,
-            "use" => (input.players[who()].use_item, input.players[who()].use_held) = (true, true),
+            "use" => (input.players[who()].use_item, input.players[who()].use_held) = (true, !rules.players[who()].is_werewolf() && !rules.players[who()].item.kind.is_relic()),
             "angel" => rules.players[who()].has_angel = true,
             "sick" => rules.players[who()].sick_since = Some(now),
-            "kill" => rules.players[who()].health = 0,
+            "kill" => rules.die(who()),
             "health" => rules.players[who()].health = number(3),
+            "away" => round.is_local[who()] = false,
+            "call" => round.names[who()] = boomboom_net::PlayerName::new(&words[3..].join(" ")),
+            "items" => settings.show_items = words[2] == "on",
+            "clear" => rules.clear_blocks(),
+            "eyes" => rules.close_eyes(),
+            "bubble" => rules.npcs.iter_mut().for_each(|n| n.bubbled = Some(now + 3_000)),
+            "send" => {
+                let kinds = [
+                    NpcKind::Zombie, NpcKind::Facehugger, NpcKind::Alien, NpcKind::Firefighter, NpcKind::Raider, NpcKind::Brute,
+                    NpcKind::Pirate, NpcKind::Gunner, NpcKind::Skeleton, NpcKind::Whelp, NpcKind::Outlaw, NpcKind::Bandit,
+                    NpcKind::Raptor, NpcKind::Spitter, NpcKind::Soldier, NpcKind::Mouse, NpcKind::Sawbot, NpcKind::Drone, NpcKind::Crab, NpcKind::Jelly, NpcKind::Gremlin, NpcKind::Buzzard, NpcKind::Clown, NpcKind::Hound, NpcKind::Rabbit,
+                ];
+                let kind = kinds.into_iter().find(|k| format!("{k:?}") == words[4]).expect("a kind of creature");
+                rules.send_npc(kind, Pos::new(number(2), number(3)), words.get(5).map(|_| number(5) as u32));
+            }
+            "egg" => rules.lay_egg(Pos::new(number(2), number(3))),
+            "floor" => {
+                let floor = [Floor::Whole, Floor::Cracked, Floor::Hole].into_iter().find(|f| format!("{f:?}") == words[4]);
+                rules.set_floor(Pos::new(number(2), number(3)), floor.expect("a kind of floor"));
+            }
+            "hug" => rules.players[who()].alien = Some(now - number(3) as i64 * 1000),
+            // So many things burn, are charged, or have stopped.
+            "hit" => rules.things.iter_mut().take(who()).for_each(|t| t.hit_at = Some(now)),
+            "wolf" => {
+                if let Some(wolf) = &mut rules.wolf {
+                    wolf.health = number(2);
+                }
+            }
+            "dragon" => {
+                if let Some(dragon) = rules.coop.as_mut().and_then(|c| c.dragon.as_mut()) {
+                    (dragon.health, dragon.hurt_at) = (number(2), now);
+                }
+            }
+            "power" => rules.players[who()].power = number(3),
+            "heroes" => film.heroes = Some(std::array::from_fn(|i| Brain::new(i as u64 + 5))),
+            "stage" => rules.skip_to_stage(number(2) as u8),
+            "strong" => {
+                for i in 0..rules.people() {
+                    let player = &mut rules.players[i];
+                    (player.power, player.max_bombs, player.max_health) = (5, 5, 40);
+                    player.health = 40;
+                }
+            }
             "bots" => film.bots = Some((Rng::new(7), default())),
             "look" => settings.scene = words[2] == "3d",
+            "outlines" => settings.show_outlines = true,
+            // Both buttons are down until somebody has let go of a relic.
+            "drop" => film.drops = Some(who()),
             // Whether the recording survives.
             "crash" => panic!("This is only a test"),
             "menu" => menu.open(match words[2] {

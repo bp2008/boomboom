@@ -17,6 +17,8 @@ pub struct Known {
     root: Option<Entity>,
     /// With whether it is a remote one, which can change.
     bombs: HashMap<u32, (Entity, bool, Vec3, Quat)>,
+    /// The armor around some of them.
+    armor: HashMap<u32, Entity>,
     rockets: HashMap<u32, (Entity, f32)>,
     angel: Option<Entity>,
 }
@@ -50,8 +52,22 @@ pub fn follow(
     let dt = stage.dt;
 
     // --- Bombs ---
-    known.bombs.retain(|id, (entity, remote, _, _)| {
+    known.bombs.retain(|id, (entity, remote, at, _)| {
         let keep = rules.bombs.iter().any(|b| b.id == *id && *remote == is_remote(b));
+        if !keep {
+            commands.entity(*entity).despawn();
+            // Unless it went off, somebody has made it disappear.
+            let went_off = rules.explosions.iter().any(|e| (stage.place(Vec2::new(e.pos.x as f32, e.pos.y as f32)) - *at).length() < 0.6);
+            for _ in 0..if went_off { 0 } else { 9 } {
+                let away = fx.chance.direction() * Vec3::new(1.0, 0.4, 1.0);
+                // White, as steam is.
+                fx.dust(*at + away * 0.18 + Vec3::Y * 0.3, away * 0.8 + Vec3::Y * 0.6, 0.17, 0.6, 0.45, Vec3::splat(1.8));
+            }
+        }
+        keep
+    });
+    known.armor.retain(|id, entity| {
+        let keep = rules.bombs.iter().any(|b| b.id == *id);
         if !keep {
             commands.entity(*entity).despawn();
         }
@@ -61,7 +77,12 @@ pub fn follow(
         let ground = stage.place(*spot);
         let remote = is_remote(bomb);
         let (entity, _, last, roll) = known.bombs.entry(*id).or_insert_with(|| {
-            let entity = if remote { spawn_remote(&mut commands, &kit, root, ground) } else { spawn_bomb(&mut commands, &kit, root, ground) };
+            let spawn = match bomb {
+                Bomb { digs: true, .. } => spawn_buster,
+                _ if remote => spawn_remote,
+                _ => spawn_bomb,
+            };
+            let entity = spawn(&mut commands, &kit, root, ground);
             (entity, remote, ground, Quat::IDENTITY)
         });
         let moved = ground - *last;
@@ -76,6 +97,31 @@ pub fn follow(
             stage.shine(ground + Vec3::new(0.2, 0.5, 0.2), Vec3::new(1.0, 0.05, 0.03), 700.0);
             continue;
         }
+        if bomb.digs {
+            // It works its way into the ground until only the fins are left, which tells how long it takes.
+            let left = bomb.explodes_at.map_or(1.0, |t| ((t - rules.now) as f32 / 3000.0).clamp(0.0, 1.0));
+            let shakes = Vec3::new((age * 71.0).sin(), 0.0, (age * 57.0).cos()) * 0.012;
+            let lean = Quat::from_rotation_x(-0.42);
+            // The faster, the closer it is.
+            let turn = Quat::from_rotation_y(age * 5.0 + 9.0 * (1.0 - left).powi(2));
+            let deep = 0.30 - 0.72 * (1.0 - left);
+            if let Ok(mut place) = places.get_mut(*entity) {
+                *place = Transform::from_translation(ground + shakes + lean * (Vec3::Y * deep)).with_rotation(lean * turn).with_scale(Vec3::splat(landing));
+            }
+            for _ in 0..2 {
+                if fx.chance.unit() < dt * 22.0 {
+                    let away = fx.chance.direction() * Vec3::new(1.0, 0.0, 1.0);
+                    fx.puff(ground + away * 0.22 + Vec3::Y * 0.05, away * 1.0 + Vec3::Y * 0.7, 0.08, 0.7, 0.6);
+                }
+            }
+            if fx.chance.unit() < dt * 26.0 {
+                let away = fx.chance.direction() * Vec3::new(1.0, 0.0, 1.0);
+                fx.spark(ground + away * 0.2 + Vec3::Y * 0.06, away * 2.4 + Vec3::Y * 2.2, 0.35, 0.014, Vec3::new(26.0, 13.0, 3.0));
+            }
+            let is_lit = rules.now % 260 < 130;
+            stage.shine(ground + Vec3::new(0.0, 0.8, 0.3), if is_lit { Vec3::new(1.0, 0.10, 0.04) } else { ORANGE }, if is_lit { 3200.0 } else { 900.0 });
+            continue;
+        }
         let hurry = bomb.explodes_at.map_or(0.0, |t| 1.0 - ((t - rules.now) as f32 / 3000.0).clamp(0.0, 1.0));
         let swell = 1.0 + (age * (6.0 + 10.0 * hurry)).sin() * (0.03 + 0.05 * hurry);
         if moved.length() < 0.5 && moved.length() > 0.0 {
@@ -86,10 +132,17 @@ pub fn follow(
             *roll = roll.slerp(Quat::IDENTITY, (dt * 10.0).min(1.0));
         }
         let size = Vec3::new(swell, swell * landing, swell);
-        let place = Transform::from_translation(ground + Vec3::Y * 0.34 * size.y).with_rotation(*roll).with_scale(size);
+        let place = Transform::from_translation(ground + Vec3::Y * (0.34 * size.y)).with_rotation(*roll).with_scale(size);
         let tip = place.transform_point(Vec3::new(0.05, 0.50, 0.0));
         if let Ok(mut old) = places.get_mut(*entity) {
             *old = place;
+        }
+        if bomb.shelled {
+            // It rolls along.
+            let armor = *known.armor.entry(*id).or_insert_with(|| commands.spawn((solid(&kit.ideas.armor, &kit.ideas.painted, place), ChildOf(root))).id());
+            if let Ok(mut old) = places.get_mut(armor) {
+                *old = place;
+            }
         }
         fx.fuse(tip, dt);
         stage.shine(tip, ORANGE, 2500.0 + 5000.0 * hurry);
@@ -120,11 +173,13 @@ pub fn follow(
         }
         let back = -(Quat::from_rotation_y(*turn) * Vec3::Z);
         let tail = at + back * 0.32;
-        fx.flame(tail, back * 1.6, 0.09, dt * 1.6);
+        // The faster it is, the longer.
+        let hurry = rocket.pace as f32 / 1000.0;
+        fx.flame(tail, back * (1.6 + 2.4 * (hurry - 1.0)), 0.09, dt * 1.6 * hurry);
         if fx.chance.unit() < dt * 22.0 {
             fx.puff(tail, back * 0.6, 0.07, 0.8, 0.4);
         }
-        stage.shine(tail, ORANGE, 14_000.0);
+        stage.shine(tail, ORANGE, 14_000.0 * hurry);
     }
 
     // --- The angel ---
@@ -154,7 +209,7 @@ pub fn follow(
 }
 
 fn is_remote(bomb: &Bomb) -> bool {
-    bomb.kind == ItemKind::Detonator
+    bomb.kind == ItemKind::Detonator && !bomb.digs
 }
 
 /// Comes from the side of the viewer and leaves over the far edge, as in the classic look.
@@ -176,9 +231,14 @@ fn spawn_bomb(commands: &mut Commands, kit: &Kit, root: Entity, at: Vec3) -> Ent
     let wick = solid(&kit.rod, &kit.wood, wick);
     // The ball everything round is made of has radius one, so its size is not on the parent.
     let body = solid(&kit.ball, &kit.iron, Transform::from_scale(Vec3::splat(0.34)));
-    commands
-        .spawn((Transform::from_translation(at + Vec3::Y * 0.34), Visibility::Inherited, ChildOf(root), children![body, cap, wick]))
-        .id()
+    commands.spawn((Transform::from_translation(at + Vec3::Y * 0.34), Visibility::Inherited, ChildOf(root), children![body, cap, wick])).id()
+}
+
+/// A machine on a drill, with a light on top.
+fn spawn_buster(commands: &mut Commands, kit: &Kit, root: Entity, at: Vec3) -> Entity {
+    let light = (Blinks, solid(&kit.ball, &kit.blink, Transform::from_xyz(0.0, 0.82, 0.0).with_scale(Vec3::splat(0.055))));
+    let body = solid(&kit.ideas.buster, &kit.ideas.painted, Transform::default());
+    commands.spawn((Transform::from_translation(at), Visibility::Inherited, ChildOf(root), children![body, light])).id()
 }
 
 /// A brick of putty with an aerial.

@@ -56,9 +56,13 @@ pub fn play(line: &str, mut each: impl FnMut(usize, u64, &World)) {
             height: height as i32,
             veteran: veteran == 1,
             smooth: false,
+            experiments: Default::default(),
+            rates: Default::default(),
+            bots: Default::default(),
         },
         seed,
     );
+    world.follow_original();
     let mut bot = Rng::new(!seed);
     let mut pads: Vec<Pad> = (0..players).map(|_| Pad::default()).collect();
     let mut running = Fnv(0xcbf2_9ce4_8422_2325);
@@ -78,7 +82,7 @@ pub fn play(line: &str, mut each: impl FnMut(usize, u64, &World)) {
             match e {
                 Event::Sound(s) => running.add(*s as u64),
                 Event::FuseLit(_) => running.add(100),
-                Event::FuseOut(_) => {}
+                Event::FuseOut(_) | Event::Picked(..) => {}
             }
         }
         each(tick, running.0, &world);

@@ -2,11 +2,24 @@
 //! earlier ones can skip what they do not know.
 
 use crate::{Device, End, Items, Meta, Mind, Player, Result, Role, Summary, Trouble};
-use boomboom_rules::{Config, ItemKind, Level, MAX_PLAYERS, most_players};
+use boomboom_rules::{Bots, Config, Experiments, ItemKind, Level, Loot, MAX_PLAYERS, most_players};
 
 pub const MAGIC: &[u8; 7] = b"BMBPLAY";
 /// Goes up when earlier versions of the game can no longer make sense of the file.
 pub const FORMAT: u8 = 1;
+
+/// The number of the alien egg among the item rates. It used to come right after the last item, wherever that was.
+const EGG: u8 = 255;
+
+/// What an item rate is about. Items that no block ever has cannot have a rate of their own, so if one has their number
+/// anyway, that was the egg in the days before there was such an item.
+fn loot_of(number: u8) -> Option<Loot> {
+    match Loot::ALL.get(number as usize) {
+        _ if number == EGG => Some(Loot::Egg),
+        Some(what) if !what.has_rate() => Some(Loot::Egg),
+        what => what.copied(),
+    }
+}
 
 /// In place of a checksum that nobody had the time for.
 pub const NO_MARK: u64 = 0;
@@ -196,6 +209,14 @@ pub fn write_meta(m: &Meta) -> Vec<u8> {
         player.number(5, p.is_remote as u64);
         w.bytes(14, &player.0);
     }
+    w.number(15, m.config.experiments.bits().into());
+    let mut rates = vec![];
+    for (what, rate) in m.config.rates.changes() {
+        rates.push(if what == Loot::Egg { EGG } else { what.index() as u8 });
+        put_number(&mut rates, rate.into());
+    }
+    w.bytes(16, &rates);
+    w.number(17, m.config.bots.bits().into());
     w.0
 }
 
@@ -205,7 +226,7 @@ pub fn meta(bytes: &[u8]) -> Option<Meta> {
         rules: 0,
         started: 0,
         utc_offset: 0,
-        config: Config { level: Level::ALL[0], players: 0, width: 0, height: 0, veteran: false, smooth: false },
+        config: Config { level: Level::ALL[0], players: 0, width: 0, height: 0, veteran: false, smooth: false, experiments: Experiments::NONE, rates: Default::default(), bots: Default::default() },
         seed: 0,
         is_random_level: false,
         role: Role::Local,
@@ -249,6 +270,16 @@ pub fn meta(bytes: &[u8]) -> Option<Meta> {
                 }
                 m.players.push(p);
             }
+            15 => m.config.experiments = Experiments::from_bits(number(value)? as u16),
+            16 => {
+                let mut left = value;
+                while let Some((what, rest)) = left.split_first() {
+                    left = rest;
+                    let rate = take_number(&mut left)?.min(u16::MAX.into()) as u16;
+                    m.config.rates.set(loot_of(*what)?, rate);
+                }
+            }
+            17 => m.config.bots = Bots::from_bits(u32::try_from(number(value)?).ok()?),
             _ => {}
         }
     }
@@ -281,6 +312,7 @@ pub fn write_summary(s: &Summary) -> Vec<u8> {
     w.number(3, s.winner.map_or(0, |i| u64::from(i) + 1));
     w.bytes(4, &s.checksum.to_le_bytes());
     w.items(5, &s.appeared);
+    w.number(7, s.is_won.map_or(0, |won| u64::from(won) + 1));
     for p in &s.players {
         let mut player = Writer::default();
         player.number(1, p.died_at.map_or(0, |t| u64::from(t) + 1));
@@ -314,6 +346,7 @@ pub fn summary(bytes: &[u8]) -> Option<Summary> {
                 }
                 s.players.push(p);
             }
+            7 => s.is_won = Some(number(value)? > 1),
             _ => {}
         }
     }

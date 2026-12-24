@@ -488,151 +488,186 @@ Char_Old_Man_8_NC_LaserSpecs
   index: 2
 Items
   rotate: false
-  xy: 673, 123
+  xy: 900, 10
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 29
 Items
   rotate: false
-  xy: 673, 123
+  xy: 781, 2
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 30
 Items
   rotate: false
-  xy: 673, 123
+  xy: 812, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 31
 Items
   rotate: false
-  xy: 673, 123
+  xy: 835, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 32
 Items
   rotate: false
-  xy: 673, 123
+  xy: 858, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 33
 Items
   rotate: false
-  xy: 673, 123
+  xy: 881, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 34
 Items
   rotate: false
-  xy: 673, 123
+  xy: 904, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 35
 Items
   rotate: false
-  xy: 673, 123
+  xy: 927, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 36
 Items
   rotate: false
-  xy: 673, 123
+  xy: 950, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 37
 Items
   rotate: false
-  xy: 673, 123
+  xy: 973, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 38
 Items
   rotate: false
-  xy: 673, 123
+  xy: 996, 40
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 39
 Items
   rotate: false
-  xy: 673, 123
+  xy: 927, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 40
 Items
   rotate: false
-  xy: 673, 123
+  xy: 789, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 41
 Items
   rotate: false
-  xy: 673, 123
+  xy: 812, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 42
 Items
   rotate: false
-  xy: 673, 123
+  xy: 835, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 43
 Items
   rotate: false
-  xy: 673, 123
+  xy: 858, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 44
 Items
   rotate: false
-  xy: 673, 123
+  xy: 881, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 45
 Items
   rotate: false
-  xy: 673, 123
+  xy: 904, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 46
 Items
   rotate: false
-  xy: 673, 123
+  xy: 950, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 47
 Items
   rotate: false
-  xy: 673, 123
+  xy: 973, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 48
 Items
   rotate: false
-  xy: 673, 123
+  xy: 996, 63
   size: 20, 20
   orig: 20, 20
   offset: 0, 0
   index: 49
+Items
+  rotate: false
+  xy: 789, 86
+  size: 20, 20
+  orig: 20, 20
+  offset: 0, 0
+  index: 50
+Items
+  rotate: false
+  xy: 812, 86
+  size: 20, 20
+  orig: 20, 20
+  offset: 0, 0
+  index: 51
+Items
+  rotate: false
+  xy: 835, 86
+  size: 20, 20
+  orig: 20, 20
+  offset: 0, 0
+  index: 52
+Items
+  rotate: false
+  xy: 858, 86
+  size: 20, 20
+  orig: 20, 20
+  offset: 0, 0
+  index: 53
+Items
+  rotate: false
+  xy: 789, 40
+  size: 20, 20
+  orig: 20, 20
+  offset: 0, 0
+  index: 54
 Char_Old_Man_0_NC
   rotate: false
   xy: 363, 71

@@ -4,7 +4,7 @@ A bomberman clone which I originally released on the Ouya console in 2013.  Like
 
 This is the new version, written in Rust.  It is a single file that needs nothing installed to run, plays by the same rules as the original, and has a new 3D look next to the original one.  The original, written in Java, is on the [master](https://github.com/bp2008/boomboom/tree/master) branch.
 
-Up to eight people can play, on one computer or over a network, each with a gamepad.  One keyboard has room for two of them.
+Up to eight people can play, on one computer or over a network, each with a gamepad.  One keyboard has room for two of them.  Bots of three strengths can take the other places.
 
 ![screenshot of main menu](https://i.imgur.com/jvp858D.jpg)
 
@@ -26,23 +26,57 @@ The menus also work with the arrow keys, Enter and Escape, and with the mouse: c
 
 Gamepads and the parts of the keyboard join with their first button press, and get the first free player.  To change that, open "Players".  There, everybody has a pointer with the name of their controller or keys on it, moved by walking.  Point at a free player and press the bomb button to become them, or the item button to not play.  The bomb button also frees the place of a controller that nobody has touched for 4 seconds.  IJKL is for keyboards without a numpad.
 
-Press the bomb button on your own place, or click "Name" there, to say who you are.  Wins, losses and ties then count for your name, whatever you play with.
+Point at "Name", the button with the pencil on your own place, and press the bomb button to say who you are.  Wins, losses and ties then count for your name, whatever you play with.  Names go along with a controller or part of the keyboard when it changes places.  Tick "Names follow player numbers" to have them stay with Player 1, Player 2 and so on instead, also for the next time.
 
 Only one player at a time works the other menus, and a hand in their color shows who.  Whoever does something first gets them, and keeps them until they do nothing for 4 seconds or press the item button.
 
-Before every round comes the choice of a level.  Hold the bomb or item button on one to start.  "Random" picks another level every round.  After a round, the winner chooses first.
+Before every round comes the choice of a level.  Hold the bomb or item button on one to start.  "Random" picks another level every round.  With "Sequential" below them, the levels come one after the other instead, and only the next one can be started.  After a round, the winner chooses first.
+
+Below the levels are the time of day and the weather, which can be random as well.  Point at either to see all there is.  At midnight there is no light but that of torches, lamps, fire and Christmas trees.  "Random Choices" under "Options" says which levels, times and weather "Random" may pick.  "Sequential" goes through the same levels.
+
+![midnight in the snow, a thunderstorm, rain at night and evening in the wasteland](docs/light-and-weather.jpg)
 
 ![the winner of a round chooses the next level](docs/levels.jpg)
 
+In the Spooky Woods, some of the bushes have eyes.  Better leave at least one of them alone, or be ready for what comes.
+
+![the spooky woods, the moon, the werewolf, and a player who took its head](docs/spooky-woods.jpg)
+
+In the Graveyard, some of the stones are cursed.  Whoever breaks the last of them wakes the dead, and whoever dies there gets up again.
+
+On the Alien Planet, some of the blocks have eggs in them.  Break an egg before it hatches.
+
+![the alien planet: crystals, tubes and sleeping things between black spires](docs/alien-planet.jpg)
+
+Ten levels are for everybody together, each with three stages and whatever waits at the end of the last one.  Whoever dies can be brought back.  A text on the screen says what there is to do.  [docs/co-op.md](docs/co-op.md) has the details.  "Co-op Levels" under "Options" hides such levels, or all others.
+
+In "Alien Planet Coop", you leave your ship, power up, fight your way through a cave full of aliens, and beat what lives at its end.
+
+![the landing, the cave, the lair and the boss](docs/co-op.jpg)
+
+"Skull Cove Coop" goes from a beach over a pirate ship to its captain and a kraken.  "Dragon's Keep Coop" has a castle with a drawbridge, rivers of lava, and a dragon that no bomb can reach.  "Midnight Express Coop" is a train full of outlaws, on its way to a broken bridge.  Each of them hides a weapon that is found nowhere else.
+
+![the beach, two ships, the flagship; the castle, the depths, the dragon; the cars, the roofs, the engine](docs/co-op-levels.jpg)
+
+In "Lost Valley Coop", dinosaurs are after a nest, and then after you.  "Toy Room Coop" makes you as small as toys, with a cat behind the desk.  "Robot Works Coop" is a factory that needs nobody, and a machine that swallows whatever lies on its belts.  "Sunken Temple Coop" is at the bottom of the sea, where air is short.  "Sky Harbor Coop" is on islands above the clouds, where the wind blows, an airship loses its engines, and a bird brings the storm.
+
+![the nest, the canyon, the tyrant; the desk, the carpet, the toy box; the loading bay, the assembly line, the core; the gate, the halls, the abyss; the harbor, the airship, the storm roc; the midway, the carousel, the big top](docs/co-op-levels-2.jpg)
+
+"Experiments" under "Options" has ideas that are being tried out, such as a stopwatch, holes in the floor, a glutton who is hunted by imps, and alien eggs.  All of them are off at first.  [docs/menus-and-results.md](docs/menus-and-results.md) says how each one works.  "Item Drop Rates", also under "Options", changes how often each item comes out of blocks.
+
 The size of the grid is under "Options", with a few to pick from and any odd width and height from 5 to 99.  Grids too small for everybody get wider.  The game runs in a window of any size, in a fullscreen window or fullscreen.  F11 or Alt+Enter switches between a window and the last of the other two.
 
-F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  Each of the seven levels has its own scenery, light and weather in 3D, modelled on its classic pictures:
+F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  Each of the fourteen levels has its own scenery, light and weather in 3D.  All but the Spooky Woods, the Graveyard, the Alien Planet and the co-op levels are modelled on their classic pictures:
 
 ![six of the levels in 3D: forest, desert, wasteland, retro, snow and BoomBoom](docs/3d-levels.jpg)
 
-Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, and a small recording of every round in the folder `replays` next to it.  Nothing plays them back yet, but [docs/replays.md](docs/replays.md) tells how they work.  Should the game crash, a window shows what happened, and the folder `logs` has the same as a file.  On its first start the game copies the scores from the Java version's `settings.txt`, if that is in the current folder or next to the program.
+Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, and a small recording of every round in the folder `replays` next to it.  "Replays" in the main menu shows them, at any speed, and [docs/replays.md](docs/replays.md) tells how they work.  Should the game crash, a window shows what happened, and the folder `logs` has the same as a file.  On its first start the game copies the scores from the Java version's `settings.txt`, if that is in the current folder or next to the program.
 
 "Movement" under "Options" switches between smooth movement, which is the normal way, and the classic steps from tile to tile.  [docs/smooth-movement.md](docs/smooth-movement.md) lists how everything works with it, and [docs/menus-and-results.md](docs/menus-and-results.md) does the same for menus, players and scores.
+
+Below your health is the item you hold, with the number of uses it has left if there can be several.  Over a network, only those at your own computer are shown, and nobody sees what others have.  "Show Held Items" under "Options" turns this off.
+
+Whenever you pick something up, a message above you says what it is.  For more bombs, range, speed and kicking it also says how much you have by now.  "Show Names of New Items" under "Options" turns that off.
 
 ## Playing over a network
 
@@ -68,7 +102,7 @@ On Windows, install [Rust](https://rustup.rs/) together with the C++ build tools
 | `build-relay-windows.cmd` | `BoomBoom-Relay.exe`, the relay server for Windows |
 | `build-relay-linux.cmd` | `boomboom-relay-linux-x86_64.tar.gz`, the relay server for Linux with its installer.  With `-Arm` it is for ARM computers |
 
-The Windows ones also make a zip with the licence, for downloads.  The first build of the game downloads the engine and takes a while.  On Linux, `tools/build-relay-linux.sh` builds the relay server.
+The Windows ones also make a zip with the licence, for downloads.  The first build of the game downloads the engine and takes a while.  Later ones only do what has changed.  Everything is made in `target` and then copied to `dist`.  If the last version is still running there, close it and start the script again, which takes seconds.  On Linux, `tools/build-relay-linux.sh` builds the relay server.
 
 While working on the game:
 
@@ -82,6 +116,7 @@ While working on the game:
 | `assets` | Pictures, font, music and sounds.  They end up inside the program |
 | `crates/game` | The game: graphics, sound, menus and controls, using the [Bevy](https://bevyengine.org/) engine |
 | `crates/rules` | The rules of the game and nothing else.  Its tests play whole rounds and check every step against what the Java version did |
+| `crates/music` | The notes and instruments of the songs that were written for this game |
 | `crates/net` | Keeps a round the same on several computers.  Its tests play over simulated connections that delay, lose and repeat messages |
 | `crates/relay` | The server for games over the internet |
 | `crates/replay` | Writes and reads the recordings of rounds |
@@ -89,4 +124,4 @@ While working on the game:
 | `docs` | How things work, and what was decided |
 | `tools` | What the build scripts do, and helpers for development |
 
-The 3D look is in `crates/game/src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.  After changing how a level looks, `tools/level-pictures.ps1` takes new pictures for the choice of levels.  [docs/ray-tracing.md](docs/ray-tracing.md) has the results of an experiment with ray tracing.
+The 3D look is in `crates/game/src/scene`.  Its shapes and textures are made by the program itself when it starts, so there are no files for them.  After changing how a level looks, `tools/level-pictures.ps1` takes new pictures for the choice of levels.  The sounds of the werewolf, of storms and of the experiments come from the scripts `tools/make-*-sounds.py`.  `tools/make-music.ps1` turns the songs of `crates/music` into files.  All of them are in the music library, `assets/music/library`, also those the game does not use yet.  `listen.html` there plays them.  [docs/ray-tracing.md](docs/ray-tracing.md) has the results of an experiment with ray tracing.

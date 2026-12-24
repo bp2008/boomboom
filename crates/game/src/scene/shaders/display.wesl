@@ -37,7 +37,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let by_luma = c * (shoulder(vec3(y), display.peak).x / max(y, 1e-5));
     c = min(mix(by_luma, by_channel, 0.65), vec3(display.peak));
 
-    // Break up banding in the dark gradients.
+    // Break up banding in the dark gradients, but leave black alone: some displays can really show it.
     let grain = fract(52.9829189 * fract(dot(in.position.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-    return vec4(max(c + grain / 512.0, vec3(0.0)), 1.0);
+    return vec4(max(c + grain / 512.0 * smoothstep(0.0, 0.002, max(max(c.r, c.g), c.b)), vec3(0.0)), 1.0);
 }

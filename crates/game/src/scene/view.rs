@@ -3,12 +3,16 @@
 use super::{
     Belongs, Stage,
     kit::{Kit, MOON},
-    theme::Theme,
+    moon,
+    sky::{self, Mood},
+    theme::{self, Theme},
     warm::Warm,
 };
 use crate::{
     canvas::{Canvas, HEIGHT, ToLight},
     classic::BAR,
+    conditions::Conditions,
+    eye::Eye,
     round::Round,
     settings::{Quality, Settings},
 };
@@ -23,7 +27,7 @@ use bevy::{
     },
     ecs::{schedule::ScheduleConfigs, system::BoxedSystem},
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder, ShadowFilteringMethod},
-    pbr::ScreenSpaceAmbientOcclusion,
+    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceTransmission, ScreenSpaceTransmissionQuality},
     post_process::bloom::Bloom,
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, render_resource::ShaderType},
@@ -37,6 +41,8 @@ const PEAK: f32 = 1000.0;
 const FIELD_OF_VIEW: f32 = 28.0;
 /// How steeply the camera looks down.
 const PITCH: f32 = 60.0;
+/// How much is seen around the board while something comes from there.
+const SURROUNDINGS: Vec2 = Vec2::new(1.5, 1.3);
 /// Of whoever stands in the last row.
 const HEADROOM: f32 = 1.0;
 
@@ -85,35 +91,39 @@ pub fn switch(
     flat: Single<(&mut Camera, &mut ToLight), Without<Camera3d>>,
     mut parts: Query<&mut Visibility, With<Belongs>>,
     window: Single<(&mut DisplayTarget, Option<&WindowSurfaceColorSpaces>), With<Window>>,
-    mut built: Local<Option<(Quality, usize)>>,
+    mut images: ResMut<Assets<Image>>,
+    mut built: Local<Option<(Quality, usize, Conditions)>>,
     mut told: Local<Option<bool>>,
 ) {
     let ready = warm.is_ready(&settings);
     let shown = settings.scene && round.rules.is_some() && ready;
     let drawn = shown || (settings.scene && kit.is_some() && !ready);
     // Behind the menu, any will do.
-    let level = round.rules.as_ref().map_or(0, |r| r.level as usize);
-    let wanted = drawn.then_some((settings.quality, level));
+    let look = round.rules.as_ref().map_or(0, theme::look_of);
+    let wanted = drawn.then_some((settings.quality, look, round.conditions));
     if *built != wanted {
         let same_camera = built.zip(wanted).is_some_and(|(old, new)| old.0 == new.0);
         *built = wanted;
         if !same_camera {
             cameras.iter().for_each(|(e, _)| commands.entity(e).despawn());
         }
-        if let (Some((quality, level)), Some(kit)) = (wanted, &kit) {
-            let theme = &kit.themes[level];
+        if let (Some((quality, look, conditions)), Some(kit)) = (wanted, &kit) {
+            let theme = &kit.themes[look];
+            let mood = round.rules.as_ref().map_or_else(|| sky::mood(&theme.air, theme.drift, boomboom_rules::Level::Temple, conditions), |rules| sky::mood_of(theme, rules, conditions));
+            let shine = daylight(kit, theme, &mood, &mut images);
             let (light, place) = &mut *moon;
-            let c = theme.air.sunlight;
+            let c = mood.air.sunlight;
             light.color = Color::srgb(c.x, c.y, c.z);
-            light.illuminance = theme.air.lux;
-            **place = Transform::from_translation(theme.air.sun).looking_at(Vec3::ZERO, Vec3::Y);
+            light.illuminance = mood.air.lux;
+            light.shadow_maps_enabled = mood.air.lux > 0.0;
+            **place = Transform::from_translation(mood.air.sun).looking_at(Vec3::ZERO, Vec3::Y);
             if same_camera {
                 for (camera, mut map) in &mut cameras {
-                    commands.entity(camera).insert(theme.sky.clone());
-                    *map = display(theme);
+                    commands.entity(camera).insert(shine.clone());
+                    *map = display(&mood);
                 }
             } else {
-                spawn_camera(&mut commands, quality, theme);
+                spawn_camera(&mut commands, quality, &mood, shine);
             }
         }
     }
@@ -143,12 +153,21 @@ pub fn switch(
     }
 }
 
-fn display(theme: &Theme) -> DisplayMap {
-    let air = &theme.air;
+/// What comes from the whole sky.
+fn daylight(kit: &Kit, theme: &Theme, mood: &Mood, images: &mut Assets<Image>) -> EnvironmentMapLight {
+    let air = &mood.air;
+    let Some(sky) = mood.sky else { return theme.sky.clone().with_intensity(air.strength) };
+    let [above, around, below] = [air.above, air.around, air.below].map(|c| Color::linear_rgb(c.x, c.y, c.z));
+    let gradient = EnvironmentMapLight::hemispherical_gradient(images, above, around, below);
+    EnvironmentMapLight { specular_map: kit.skies[sky].clone(), ..gradient.with_intensity(air.strength) }
+}
+
+fn display(mood: &Mood) -> DisplayMap {
+    let air = &mood.air;
     DisplayMap { peak: 1.0, exposure: air.exposure, saturation: air.saturation, vignette: air.vignette }
 }
 
-fn spawn_camera(commands: &mut Commands, quality: Quality, theme: &Theme) {
+fn spawn_camera(commands: &mut Commands, quality: Quality, mood: &Mood, shine: EnvironmentMapLight) {
     let mut camera = commands.spawn((
         Camera3d::default(),
         Camera { order: -1, ..default() },
@@ -158,9 +177,11 @@ fn spawn_camera(commands: &mut Commands, quality: Quality, theme: &Theme) {
         Exposure::INDOOR,
         (Tonemapping::None, DebandDither::Disabled),
         Bloom { intensity: 0.09, ..Bloom::NATURAL },
-        display(theme),
+        display(mood),
         DepthPrepass,
-        theme.sky.clone(),
+        shine,
+        // For ice. It costs nothing where there is none.
+        ScreenSpaceTransmission { steps: 1, quality: if quality == Quality::High { ScreenSpaceTransmissionQuality::Medium } else { ScreenSpaceTransmissionQuality::Low } },
     ));
     match quality {
         Quality::Low => _ = camera.insert((Fxaa::default(), ShadowFilteringMethod::Hardware2x2)),
@@ -178,8 +199,9 @@ fn spawn_camera(commands: &mut Commands, quality: Quality, theme: &Theme) {
 /// Where a camera has to be to see the whole board below the bar.
 ///
 /// `half` is half the size of the board, `aspect` the shape of the window, `top` the highest point it
-/// may reach on the screen (1 being the edge) and `edge` how close it may get to the other sides.
-fn frame(half: Vec2, aspect: f32, top: f32, edge: f32) -> (f32, f32) {
+/// may reach on the screen (1 being the edge), `bottom` how far down the lowest one, and `edge` how close it may get
+/// to the sides.
+fn frame(half: Vec2, aspect: f32, top: f32, bottom: f32, edge: f32) -> (f32, f32) {
     let (up, back) = PITCH.to_radians().sin_cos();
     let scale = 1.0 / (FIELD_OF_VIEW.to_radians() / 2.0).tan();
     // On the screen, of a point on the floor, for a camera this far from a point `centre` in front of it.
@@ -188,7 +210,7 @@ fn frame(half: Vec2, aspect: f32, top: f32, edge: f32) -> (f32, f32) {
         let depth = distance - y * up - z * back;
         (x * scale / aspect / depth, (y * back - z * up) * scale / depth)
     };
-    let middle = (top - edge) / 2.0;
+    let middle = (top - bottom) / 2.0;
     let place = |distance: f32| {
         // Move along until there is as much room above as below.
         let (mut low, mut high) = (-half.y * 4.0 - 5.0, half.y * 4.0 + 5.0);
@@ -206,7 +228,7 @@ fn frame(half: Vec2, aspect: f32, top: f32, edge: f32) -> (f32, f32) {
         let centre = place(distance);
         let far = project(half.x, -half.y, HEADROOM, distance, centre);
         let near = project(half.x, half.y, 0.0, distance, centre);
-        let fits = far.1 <= top && near.1 >= -edge && far.0.max(near.0) <= edge;
+        let fits = far.1 <= top && near.1 >= -bottom && far.0.max(near.0) <= edge;
         if fits { high = distance } else { low = distance }
     }
     (high, place(high))
@@ -215,39 +237,59 @@ fn frame(half: Vec2, aspect: f32, top: f32, edge: f32) -> (f32, f32) {
 pub fn aim(
     stage: Res<Stage>,
     round: Res<Round>,
+    eye: Res<Eye>,
     canvas: Res<Canvas>,
     window: Single<&Window>,
     camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
     mut shadows: Query<&mut CascadeShadowConfig, With<Moon>>,
-    mut last: Local<(Vec4, (f32, f32))>,
+    mut last: Local<(Vec4, [(f32, f32); 2])>,
     mut smoothing: Query<&mut TemporalAntiAliasing>,
-    mut drawn: Local<Option<u32>>,
+    mut display: Query<&mut DisplayMap>,
+    mut drawn: Local<Option<(u32, usize)>>,
 ) {
     let Some(rules) = &round.rules else { return };
-    if drawn.replace(round.number) != Some(round.number) {
-        // Nothing of the last round may show through.
+    let this = (round.number, stage.look);
+    if drawn.replace(this) != Some(this) {
+        // Nothing of the last round may show through, nor of the last stage.
         smoothing.iter_mut().for_each(|mut s| s.reset = true);
+    }
+    // The world goes pale when time stands still.
+    for mut map in &mut display {
+        let wanted = stage.mood.air.saturation * (1.0 - 0.82 * stage.still);
+        if (map.saturation - wanted).abs() > 1e-3 {
+            map.saturation = wanted;
+        }
     }
     let aspect = window.physical_width().max(1) as f32 / window.physical_height().max(1) as f32;
     // Televisions that cut off the edges get a smaller picture.
     let edge = 1.0 / canvas.zoom_out;
     let bar = BAR / canvas.size.y.max(HEIGHT);
     // A little of what surrounds the board belongs in the picture.
-    let half = Vec2::new(rules.width as f32, rules.height as f32) / 2.0 + Vec2::new(0.35, 0.3);
-    let key = Vec4::new(half.x, half.y, aspect, edge + bar * 8.0);
+    let (middle, half) = eye.on_floor(rules);
+    let half = half + Vec2::new(0.35, 0.3);
+    let foot = canvas.foot / canvas.size.y.max(HEIGHT);
+    let key = Vec4::new(half.x, half.y, aspect, edge + bar * 8.0 + foot * 64.0);
     if last.0 != key {
-        *last = (key, frame(half, aspect, edge * (1.0 - 2.0 * bar) - 0.02, edge - 0.02));
+        // By itself, and with some of what surrounds the board.
+        let frames = [half, half + SURROUNDINGS].map(|half| frame(half, aspect, edge * (1.0 - 2.0 * bar) - 0.02, edge * (1.0 - 2.0 * foot) - 0.02, edge - 0.02));
+        *last = (key, frames);
     }
-    let (distance, centre) = last.1;
+    let [near, wide] = last.1;
+    let share = stage.wide * stage.wide * (3.0 - 2.0 * stage.wide);
+    let (distance, centre) = (near.0.lerp(wide.0, share), near.1.lerp(wide.1, share));
     let (up, back) = PITCH.to_radians().sin_cos();
-    let look_at = Vec3::new(0.0, 0.0, centre);
+    let look_at = Vec3::new(middle.x, 0.0, middle.y + centre);
     let (mut place, mut projection) = camera.into_inner();
     *place = Transform::from_translation(look_at + Vec3::new(0.0, up, back) * distance).looking_at(look_at, Vec3::Y);
     place.translation += stage.shake(distance);
+    let tilt = moon::tilted(&round);
+    if tilt > 0.0 {
+        place.rotation = Quat::from_rotation_x((-PITCH).lerp(moon::LOOKS_UP, tilt).to_radians());
+    }
     let reach = half.length() + 4.0;
     if let Projection::Perspective(p) = &mut *projection {
         p.near = ((distance - reach) * 0.5).max(0.1);
-        p.far = distance + reach * 6.0;
+        p.far = (distance + reach * 6.0).max(if tilt > 0.0 { moon::FAR * 8.0 } else { 0.0 });
     }
     for mut config in &mut shadows {
         *config = CascadeShadowConfigBuilder {
@@ -271,7 +313,7 @@ mod tests {
         for size in [(21, 11), (5, 5), (13, 7), (99, 99), (99, 5), (5, 99)] {
             for aspect in [21.0 / 9.0, 16.0 / 9.0, 4.0 / 3.0, 0.6] {
                 let half = Vec2::new(size.0 as f32, size.1 as f32) / 2.0;
-                let (distance, centre) = frame(half, aspect, 0.85, 0.98);
+                let (distance, centre) = frame(half, aspect, 0.85, 0.98, 0.98);
                 let (up, back) = PITCH.to_radians().sin_cos();
                 let look_at = Vec3::new(0.0, 0.0, centre);
                 let camera = Transform::from_translation(look_at + Vec3::new(0.0, up, back) * distance).looking_at(look_at, Vec3::Y);

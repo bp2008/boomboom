@@ -1,10 +1,13 @@
 //! Records every round. What is in a recording, and how to read one, is in crates/replay.
 
 use crate::{
-    clock, crash,
+    clock,
+    conditions::Hour,
+    crash,
     input::Input,
     menu::Menu,
     online::Online,
+    players::Source,
     round::Round,
     settings::data_folder,
 };
@@ -70,10 +73,11 @@ fn name(config: &Config) -> PathBuf {
 }
 
 fn describe(round: &Round, input: &Input, online: &mut Online) -> Option<Meta> {
-    let plan = round.plan?;
+    let plan = round.plan.filter(|_| !round.is_replay)?;
     let own = |slot: usize| match input.sources[slot] {
-        Some(source) if source.is_pad() => Device::Gamepad,
-        Some(_) => Device::Keyboard,
+        Some(Source::Pad(_)) => Device::Gamepad,
+        Some(Source::Keys(_)) => Device::Keyboard,
+        Some(Source::Bot(..)) => Device::None,
         None => Device::Unknown,
     };
     let (role, seats, you) = if let Some(host) = online.host() {
@@ -83,23 +87,27 @@ fn describe(round: &Round, input: &Input, online: &mut Online) -> Option<Meta> {
     } else {
         (Role::Local, None, NOBODY)
     };
-    let player = |slot: &usize| {
+    let player = |(i, slot): (usize, &usize)| {
         let seat = seats.map(|s| s[*slot]);
         Player {
             slot: *slot as u8,
             name: round.names[*slot].to_string(),
-            mind: Mind::Human,
+            mind: plan.config.bots.skill(i).map_or(Mind::Human, |s| Mind::Computer(s.name().into())),
             device: seat.map_or_else(
                 || own(*slot),
                 |s| match s.device {
                     net::Device::Unknown => Device::Unknown,
                     net::Device::Keyboard => Device::Keyboard,
                     net::Device::Gamepad => Device::Gamepad,
+                    net::Device::Bot => Device::None,
                 },
             ),
             is_remote: seat.is_some_and(|s| s.owner != you),
         }
     };
+    // Only what was chosen. The rest is up to whoever shows it.
+    let looks = [("time_of_day", plan.conditions.hour.key()), ("weather", plan.conditions.weather.key())];
+    let extras = looks.into_iter().filter(|l| l.1 != Hour::default().key()).map(|(name, value)| (name.into(), value.into())).collect();
     Some(Meta {
         game: version(),
         rules: net::version(),
@@ -109,8 +117,8 @@ fn describe(round: &Round, input: &Input, online: &mut Online) -> Option<Meta> {
         seed: plan.seed,
         is_random_level: plan.is_random,
         role,
-        extras: vec![],
-        players: round.slots.iter().map(player).collect(),
+        extras,
+        players: round.slots.iter().enumerate().map(player).collect(),
     })
 }
 

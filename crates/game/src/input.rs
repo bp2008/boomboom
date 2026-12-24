@@ -4,6 +4,7 @@ use crate::{
     menu::Menu,
     players::{Control, Hand, Keys, Source, Sources, sit_down, slot_of, stand_up},
     round::Round,
+    settings::Settings,
 };
 use bevy::{input::keyboard::{Key, KeyboardInput}, prelude::*};
 use boomboom_net::{Names, PlayerName, is_allowed};
@@ -123,8 +124,13 @@ pub struct Input {
     pub reaches: Vec<Reach>,
     /// Who sits where. Changes at any time.
     pub seats: Sources,
-    /// What those who hold something are called. Without an entry they have not said.
+    /// What those who hold something are called. Without an entry they have not said, and are called like
+    /// whoever sat in their place last.
     names: Vec<(Source, PlayerName)>,
+    /// Names belong to the slots instead, whoever sits there.
+    pub by_slot: bool,
+    /// The names of the slots, which are kept until the next time. Otherwise that is who sat there last.
+    pub slot_names: Names,
     /// Slots of players at other computers.
     pub guests: [bool; MAX_PLAYERS],
     /// Who plays the current round. Stays the same until that is over.
@@ -153,28 +159,69 @@ impl Input {
         let pads = (0..MAX_PLAYERS).filter(|i| self.connected[*i]).map(Source::Pad);
         self.keys.iter().map(|k| Source::Keys(*k)).chain(pads)
     }
-    /// Starts with those who were at the keyboard last time.
-    pub fn with_names(keyboard: [PlayerName; 3]) -> Self {
-        Input { names: Keys::ALL.map(Source::Keys).into_iter().zip(keyboard).collect(), ..default() }
+    /// Starts with the names that the slots had last time.
+    pub fn with_names(settings: &Settings) -> Self {
+        Input { by_slot: settings.names_by_slot, slot_names: settings.slot_names, ..default() }
     }
     /// Empty if they have none.
     pub fn name(&self, source: Source) -> PlayerName {
-        self.names.iter().find(|n| n.0 == source).map_or(PlayerName::default(), |n| n.1)
+        if let Source::Bot(_, skill) = source {
+            return PlayerName::new(skill.name());
+        }
+        let own = self.names.iter().find(|n| n.0 == source && !self.by_slot).map(|n| n.1);
+        own.or_else(|| Some(self.slot_names[slot_of(&self.seats, source)?])).unwrap_or_default()
     }
     pub fn set_name(&mut self, source: Source, name: PlayerName) {
-        self.names.retain(|n| n.0 != source);
+        if !source.is_person() {
+            return;
+        }
+        if self.by_slot {
+            if let Some(slot) = slot_of(&self.seats, source) {
+                self.slot_names[slot] = name;
+            }
+            return;
+        }
+        self.forget_name(source);
         self.names.push((source, name));
+        self.name_slots();
+    }
+    /// Whether it goes along with them, instead of being the one of their place.
+    pub fn has_own_name(&self, source: Source) -> bool {
+        self.names.iter().any(|n| n.0 == source)
+    }
+    /// As if whoever holds this had never said.
+    pub fn forget_name(&mut self, source: Source) {
+        self.names.retain(|n| n.0 != source);
+    }
+    /// Notes who sits where. Whoever has gone still counts, unless they sit somewhere else now.
+    pub fn name_slots(&mut self) {
+        if self.by_slot {
+            return;
+        }
+        let own = |s: Option<Source>| self.names.iter().find(|n| Some(n.0) == s).map(|n| n.1);
+        let own = self.seats.map(own);
+        for (slot, kept) in self.slot_names.iter_mut().enumerate() {
+            match own[slot] {
+                Some(name) => *kept = name,
+                None if own.iter().flatten().any(|n| n.is_same(kept)) => *kept = PlayerName::default(),
+                None => {}
+            }
+        }
     }
     /// By slot, of those here.
     pub fn names(&self) -> Names {
         self.seats.map(|s| s.map_or(PlayerName::default(), |s| self.name(s)))
     }
+    /// With bots.
     pub fn seated(&self) -> usize {
         self.seats.iter().flatten().count()
     }
+    pub fn people(&self) -> usize {
+        self.seats.iter().flatten().filter(|s| s.is_person()).count()
+    }
     /// Somebody has to play in a game with other computers.
     pub fn seat_somebody(&mut self) {
-        if self.seated() == 0 {
+        if self.people() == 0 {
             self.meet(Keys::Wasd);
         }
     }
@@ -363,7 +410,14 @@ pub fn read(
             continue;
         }
         if let Some(slot) = slot {
-            input.players[slot] = PlayerInput { bomb: u.just[0], use_item: u.just[1], use_held: u.down[1], ..u.input };
+            let player = round.rules.as_ref().filter(|_| playing).and_then(|r| r.players.iter().zip(&round.slots).find(|(_, s)| **s == slot)).map(|(p, _)| p);
+            let use_held = match player {
+                Some(p) if p.is_werewolf() => u.down[0],
+                // Both of them, to let go of it.
+                Some(p) if p.item.kind.is_relic() => u.down[0] && u.down[1],
+                _ => u.down[1],
+            };
+            input.players[slot] = PlayerInput { bomb: u.just[0], use_item: u.just[1], use_held, ..u.input };
         }
         input.presses.extend(u.moved.iter().map(|d| (hand, Press::Move(*d))));
         for (just, press) in u.just.into_iter().zip([Press::Bomb, Press::Item, Press::Menu]) {

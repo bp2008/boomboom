@@ -1680,6 +1680,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "boomboom-music"
+version = "2.0.0"
+dependencies = [
+ "rodio",
+]
+
+[[package]]
 name = "boomboom-net"
 version = "2.0.0"
 dependencies = [

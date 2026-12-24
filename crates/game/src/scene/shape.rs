@@ -73,6 +73,100 @@ paints! {
     Rubber [10, 10, 12] [54, 52, 56] 0.45 0.0
     Copper [150, 60, 20] [255, 176, 110] 0.16 1.0
     Chrome [120, 124, 136] [240, 244, 255] 0.18 1.0
+    // The spooky woods: old bark, thorns, two dark greens, dead leaves, old stones and pale mushrooms.
+    Gloom [20, 16, 14] [104, 88, 74] 0.95 0.0
+    Thorn [26, 16, 14] [124, 92, 74] 0.8 0.0
+    Yew [8, 22, 14] [62, 98, 56] 0.75 0.0
+    Ivy [10, 28, 26] [66, 108, 92] 0.65 0.0
+    Dead [40, 24, 10] [146, 92, 42] 0.9 0.0
+    Tomb [40, 42, 44] [138, 140, 136] 0.9 0.0
+    Mould [96, 110, 96] [214, 222, 196] 0.7 0.0
+    // The werewolf: fur, its longest hair, bare skin, teeth and claws, and its throat.
+    Fur [20, 16, 16] [106, 92, 84] 0.85 0.0
+    Mane [12, 10, 11] [70, 62, 60] 0.8 0.0
+    Hide [38, 26, 26] [112, 82, 76] 0.6 0.0
+    Fang [196, 182, 146] [255, 250, 230] 0.3 0.0
+    Maw [52, 6, 8] [150, 30, 30] 0.35 0.0
+    // The graveyard and the experiments: dead skin, slime, the alien's hull, skin, and a firefighter's jacket.
+    Rot [44, 62, 36] [152, 182, 116] 0.8 0.0
+    Slime [36, 84, 10] [176, 236, 70] 0.12 0.0
+    Carapace [5, 8, 11] [70, 86, 96] 0.16 0.0
+    Flesh [112, 74, 54] [240, 204, 168] 0.4 0.0
+    Jacket [52, 40, 14] [214, 172, 66] 0.7 0.0
+    // The skin of the alien's eggs, and what is under it.
+    Leather [26, 15, 22] [158, 116, 112] 0.30 0.0
+    Gut [84, 10, 26] [255, 120, 118] 0.10 0.0
+    // The plates of an armored bomb. Not all metal, or they would be black at night.
+    Silver [150, 156, 170] [252, 253, 255] 0.20 0.62
+    // The ship that brings the players: its hull and its solar cells. Then crystals of another colour.
+    Hull [138, 146, 160] [250, 251, 255] 0.42 0.0
+    Solar [5, 9, 26] [46, 74, 150] 0.14 0.25
+    Amber [150, 40, 4] [255, 196, 70] 0.12 0.0
+    // Those who live on that planet: the skin of small ones, of large ones, and of the largest one, and its belly.
+    Scale [120, 34, 4] [255, 176, 52] 0.38 0.0
+    Welt [92, 8, 18] [255, 82, 66] 0.42 0.0
+    Brawn [34, 58, 22] [172, 222, 92] 0.44 0.0
+    Belly [92, 84, 44] [226, 214, 142] 0.50 0.0
+    // The glutton, and an imp, whose material has its colour.
+    Glut [40, 10, 74] [178, 98, 244] 0.36 0.0
+    Blank [70, 66, 78] [255, 255, 255] 0.46 0.0
+    // More crystals of that planet, which are green or red.
+    Beryl [8, 104, 84] [150, 255, 224] 0.12 0.0
+    Garnet [140, 16, 6] [255, 136, 74] 0.12 0.0
+    // Ships: sailcloth, timber, tarred timber, red and blue cloth or paint, iron and brass. And what lives in the sea.
+    Canvas [142, 122, 90] [246, 236, 210] 0.85 0.0
+    Timber [54, 30, 15] [184, 122, 72] 0.75 0.0
+    Tar [15, 13, 14] [82, 68, 60] 0.65 0.0
+    Crimson [70, 6, 12] [216, 46, 44] 0.65 0.0
+    Navy [10, 18, 50] [66, 98, 196] 0.65 0.0
+    Iron [22, 23, 26] [118, 122, 132] 0.36 0.62
+    Brass [112, 68, 14] [255, 214, 112] 0.24 0.85
+    Kraken [54, 10, 40] [226, 88, 112] 0.18 0.0
+    Sucker [150, 90, 98] [255, 224, 206] 0.35 0.0
+    // The dragon: its scales, the plates of its belly, its wings, and its horns. Then walls of a castle.
+    Drake [20, 6, 12] [176, 30, 30] 0.28 0.0
+    Plate [104, 48, 14] [255, 196, 104] 0.32 0.0
+    Membrane [44, 6, 10] [226, 84, 34] 0.45 0.0
+    Horn [34, 26, 22] [226, 202, 158] 0.34 0.0
+    Rampart [44, 42, 50] [168, 160, 158] 0.88 0.0
+    Whelp [14, 40, 52] [84, 206, 190] 0.32 0.0
+    // The train: black iron, what its cars are painted with, dusty cloth, and red rock.
+    Boiler [10, 12, 15] [74, 84, 94] 0.28 0.45
+    Wagon [58, 8, 14] [186, 44, 40] 0.45 0.0
+    Dust [66, 50, 36] [196, 162, 122] 0.85 0.0
+    Mesa [84, 30, 16] [222, 118, 66] 0.92 0.0
+    // The lost valley: the skins of a raptor, a spitter with its frill, a tyrant and a sauropod, what is below all of
+    // them, eggs, and basalt.
+    Raptor [56, 22, 8] [236, 132, 46] 0.42 0.0
+    Spitter [6, 44, 52] [66, 200, 176] 0.36 0.0
+    Frill [126, 14, 8] [255, 170, 34] 0.42 0.0
+    Tyrant [20, 26, 12] [148, 158, 66] 0.46 0.0
+    Sauropod [20, 38, 44] [128, 160, 146] 0.62 0.0
+    Gullet [92, 62, 40] [240, 208, 160] 0.55 0.0
+    Eggshell [150, 128, 98] [255, 246, 220] 0.40 0.0
+    Slate [22, 20, 26] [146, 134, 134] 0.62 0.0
+    // The toy room: plastic and lacquer, china, wood that is pale or dark and polished, a teddy bear, and a ginger cat.
+    ToyRed [112, 6, 10] [255, 58, 46] 0.24 0.0
+    ToyBlue [6, 34, 118] [62, 146, 255] 0.24 0.0
+    ToyYellow [178, 98, 4] [255, 220, 58] 0.26 0.0
+    ToyGreen [6, 74, 30] [84, 208, 78] 0.26 0.0
+    ToyOrange [160, 52, 4] [255, 148, 42] 0.26 0.0
+    ToyPurple [54, 18, 104] [176, 104, 240] 0.28 0.0
+    Porcelain [178, 74, 96] [255, 190, 200] 0.10 0.0
+    Beech [128, 82, 42] [250, 214, 156] 0.42 0.0
+    Walnut [30, 14, 8] [128, 74, 40] 0.30 0.0
+    Teddy [84, 44, 18] [214, 146, 82] 0.95 0.0
+    Ginger [96, 34, 6] [255, 164, 74] 0.90 0.0
+    Tin [24, 60, 84] [150, 214, 236] 0.22 0.35
+    // The robot factory: what machines are painted with, the yellow that says watch out, and concrete.
+    Machine [14, 44, 48] [116, 176, 168] 0.40 0.10
+    Safety [150, 82, 4] [255, 198, 40] 0.42 0.0
+    Concrete [58, 58, 60] [176, 174, 168] 0.90 0.0
+    // The sunken temple: white stone that has been under water for long, green bronze, clay and weeds.
+    Marble [70, 96, 98] [226, 234, 220] 0.62 0.0
+    Verdigris [18, 54, 48] [98, 172, 146] 0.55 0.30
+    Terracotta [92, 34, 16] [232, 128, 80] 0.80 0.0
+    Kelp [22, 44, 12] [150, 172, 56] 0.55 0.0
 }
 
 const SHADES: usize = 64;
@@ -152,6 +246,20 @@ impl Shape {
         self.face(corners, &vec![normal; corners.len()], paint, &vec![shade; corners.len()]);
     }
 
+    /// The same all in one paint, as light and dark as before.
+    pub fn all_in(mut self, paint: Paint) -> Self {
+        let row = on_chart(paint, 0.0)[1];
+        self.uvs.iter_mut().for_each(|uv| uv[1] = row);
+        self
+    }
+
+    /// One of its paints instead of another.
+    pub fn repainted(mut self, from: Paint, to: Paint) -> Self {
+        let [from, to] = [from, to].map(|p| on_chart(p, 0.0)[1]);
+        self.uvs.iter_mut().filter(|uv| uv[1] == from).for_each(|uv| uv[1] = to);
+        self
+    }
+
     /// Everything of another shape, somewhere.
     pub fn add(&mut self, other: &Shape, place: Transform) {
         let base = self.positions.len() as u32;
@@ -212,6 +320,13 @@ impl Shape {
             },
             paint,
         );
+    }
+
+    /// The same in stone, somewhere else.
+    pub fn turned_at(&mut self, at: Vec3, profile: &[(f32, f32)]) {
+        let mut turned = Shape::default();
+        turned.turned(profile, 14, |_, _, _, n| (Paint::Stone, lit(0.05, 0.75, n)));
+        self.add(&turned, Transform::from_translation(at));
     }
 
     /// Along a path of places and radii. `bulge` changes the radius by angle and by how far along it is.
@@ -323,6 +438,12 @@ impl Shape {
         }
     }
 
+    /// A horn, a claw, a tooth or a spine: round, and thinner and thinner up to its point at `to`.
+    pub fn spike(&mut self, from: Vec3, to: Vec3, radius: f32, paint: Paint, shades: (f32, f32)) {
+        let at = |t: f32| from.lerp(to, t);
+        self.tube(&[(at(0.0), radius), (at(0.35), radius * 0.78), (at(0.75), radius * 0.36), (to, 0.0)], 7, |_, _| 1.0, |_, t, _, n| (paint, lit(shades.0, shades.1, n) * (0.72 + 0.28 * t)));
+    }
+
     /// A pointed leaf, seen from both sides. `soft` is where its light comes from, usually away from the
     /// middle of the plant, which makes many of them look like one soft thing.
     pub fn leaf(&mut self, from: Vec3, along: Vec3, width: f32, soft: Vec3, paint: Paint, shades: (f32, f32)) {
@@ -335,6 +456,31 @@ impl Shape {
         self.face(&corners, &normals, paint, &shades);
         let back = [corners[0], corners[3], corners[2], corners[1]];
         self.face(&back, &normals, paint, &shades);
+    }
+
+    /// The foot of a landing leg.
+    pub fn turned_foot(&mut self, at: Vec3) {
+        let mut foot = Shape::default();
+        foot.turned(&[(0.0, 0.0), (0.34, 0.0), (0.36, 0.05), (0.20, 0.12), (0.10, 0.22), (0.0, 0.24)], 14, |_, _, _, n| (Paint::Coal, lit(0.15, 1.0, n)));
+        self.add(&foot, Transform::from_translation(at));
+    }
+
+    /// The left one of a pair, made from the right one.
+    pub fn mirrored(mut self) -> Self {
+        self.positions.iter_mut().chain(&mut self.normals).for_each(|p| p.x = -p.x);
+        self.indices.chunks_mut(3).for_each(|t| t.swap(1, 2));
+        self
+    }
+
+    /// The same, but everything stands further back the higher it is. Its feet stay flat on the ground.
+    pub fn leaning(mut self, by: f32) -> Self {
+        for p in &mut self.positions {
+            p.z -= p.y * by;
+        }
+        for n in &mut self.normals {
+            *n = Vec3::new(n.x, n.y + by * n.z, n.z).normalize_or(Vec3::Y);
+        }
+        self
     }
 
     pub fn finish(self) -> Mesh {
@@ -358,10 +504,16 @@ impl Shape {
 
     #[cfg(test)]
     pub fn check(&self, name: &str) {
+        self.check_faces(name, 9000);
+    }
+    /// Things of which there is only one may have more faces than others.
+    #[cfg(test)]
+    pub fn check_faces(&self, name: &str, most: usize) {
         let faces = self.indices.len() / 3;
-        assert!(faces > 0 && faces < 9000, "{name} has {faces} faces");
+        assert!(faces > 0 && faces < most, "{name} has {faces} faces");
         assert!(self.positions.iter().chain(&self.normals).all(|p| p.is_finite()), "{name}");
         assert!(self.normals.iter().all(|n| (n.length() - 1.0).abs() < 1e-3), "{name}");
+        assert!(self.uvs.iter().flatten().all(|c| c.is_finite()), "{name} has no paint somewhere");
     }
 }
 

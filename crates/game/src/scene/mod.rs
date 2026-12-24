@@ -2,34 +2,78 @@
 //! game, so the two can be swapped at any moment.
 //!
 //! [`stage`] follows the round and owns what belongs to a tile, [`people`] the players, [`things`]
-//! bombs, missiles and the angel, and [`fx`] fire and smoke. [`kit`] has the shapes and materials, and
+//! bombs, missiles and the angel, and [`fx`] fire and smoke, which
+//! [`flames`] shapes. [`flood`] is water that has been spilt, and [`tracks`] are footprints. [`kit`] has the shapes and materials, and
 //! [`warm`] gets everything ready behind the menu.
 //!
-//! [`theme`] says what each level looks like, [`models`] has the things in it, made with [`shape`], and
-//! [`scenery`] puts them around the board and moves them.
+//! [`beast`] is the werewolf of the [`woods`], and [`moon`] what is seen while it howls. [`creatures`] are all others
+//! that walk by themselves, and [`ideas`] has the shapes that only the experiments need, while the glutton and the imps are in [`feast`]. [`expedition`] is what only
+//! the co-op levels have around their boards, and [`invaders`] are the aliens there, with their boss.
+//!
+//! [`bulwarks`] are the blocks that nothing can break. [`theme`] says what each level looks like, [`sky`] the light at each time of day and in all weather, [`models`] has the things in it, made with [`shape`], and
+//! [`scenery`] puts them around the board and moves them. [`critters`] fly between them.
 //! One tile is one unit; x points right, y up and z towards the viewer.
 
+mod beast;
+mod bulwarks;
+mod creatures;
+mod critters;
+mod expedition;
+mod feast;
+mod flames;
+mod flood;
 mod fx;
+mod graveyard;
+mod ideas;
+mod invaders;
+mod late;
 mod kit;
+mod land;
+mod factory;
+mod sunken;
+mod skyport;
+mod fairground;
+mod showfolk;
+mod aloft;
+mod depths;
+mod machines;
+mod castle;
+mod dragon;
+mod foes;
+mod perils;
+mod saurs;
+mod toys;
+mod valley;
+mod pirates;
+mod train;
 mod make;
 mod models;
+mod moon;
 mod people;
+pub mod outline;
+mod playthings;
+mod raiders;
+mod planet;
 mod scenery;
 mod shape;
+mod sky;
 mod stage;
 mod theme;
 mod things;
+mod tracks;
 mod view;
 pub mod warm;
+mod woods;
 
-pub use stage::Stage;
+pub use theme::overview;
+pub use stage::{Noise, Stage};
 #[cfg(feature = "capture")]
 pub use warm::Warm;
 
 use crate::{round::Round, settings::Settings};
 use bevy::{
     asset::embedded_asset, core_pipeline::fullscreen_material::FullscreenMaterialPlugin,
-    light::{DirectionalLightShadowMap, cluster::GlobalClusterSettings},
+    light::{DirectionalLightShadowMap, PointLightShadowMap, cluster::GlobalClusterSettings},
     prelude::*,
 };
 use std::f32::consts::TAU;
@@ -89,14 +133,17 @@ impl Plugin for ScenePlugin {
         embedded_asset!(app, "shaders/wet.wesl");
         embedded_asset!(app, "shaders/fx.wesl");
         embedded_asset!(app, "shaders/display.wesl");
+        embedded_asset!(app, "shaders/moon.wesl");
         app.add_plugins((
             MaterialPlugin::<kit::Water>::default(),
             MaterialPlugin::<fx::FxMaterial>::default(),
+            MaterialPlugin::<moon::NightSky>::default(),
             FullscreenMaterialPlugin::<view::DisplayMap>::default(),
         ))
-        .add_plugins(warm::build)
+        .add_plugins((warm::build, late::build))
         .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(DirectionalLightShadowMap { size: 4096 })
+        .init_resource::<PointLightShadowMap>()
         .insert_resource(kit::Making::start())
         .init_resource::<Stage>()
         .init_resource::<fx::Fx>()
@@ -116,12 +163,12 @@ fn make_room_for_lights(settings: Option<ResMut<GlobalClusterSettings>>) {
 pub fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
     (
         warm::warm_up,
-        stage::leave.run_if(not(is_shown)),
-        (stage::keep_time, stage::follow, stage::move_blocks, scenery::animate, scenery::weather, stage::tumble, people::follow, people::pose, things::follow, stage::light)
+        (stage::leave, moon::set).run_if(not(is_shown)),
+        (stage::keep_time, stage::follow, stage::move_blocks, (land::open, perils::follow, saurs::follow, valley::breathe, (playthings::follow, machines::follow, depths::follow, aloft::follow, showfolk::follow).chain(), stage::stare, stage::haunt, scenery::animate, scenery::weather, critters::fly, stage::tumble, outline::follow).chain(), people::follow, people::pose, beast::follow, beast::pose, things::follow, creatures::follow, feast::follow, invaders::follow, flood::glow, stage::light)
             .chain()
             .run_if(is_shown),
         view::switch,
-        (view::aim, fx::update, kit::ripple).chain().run_if(is_shown),
+        (view::aim, moon::rise, fx::update, flood::settle, tracks::draw, kit::ripple).chain().run_if(is_shown),
     )
         .chain()
         .into_configs()
@@ -136,7 +183,7 @@ fn is_paused(round: &Round) -> bool {
 mod tests {
     use super::{people::Person, stage::Debris, *};
     use crate::{input::Input, menu::{Menu, Screen}, round::Dice};
-    use boomboom_rules::{Level, MAX_PLAYERS, Rng};
+    use boomboom_rules::{Experiments, Level, MAX_PLAYERS, Rng};
 
     #[allow(dead_code)]
     #[path = "../../../../rules/tests/common/mod.rs"]
@@ -151,9 +198,12 @@ mod tests {
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<kit::Water>>()
             .init_resource::<Assets<fx::FxMaterial>>()
+            .init_resource::<Assets<moon::NightSky>>()
+            .init_resource::<PointLightShadowMap>()
             .init_resource::<Stage>()
             .init_resource::<fx::Fx>()
             .init_resource::<Round>()
+            .init_resource::<crate::eye::Eye>()
             .init_resource::<Input>()
             .init_resource::<crate::online::Online>()
             .insert_resource(Time::<()>::default())
@@ -166,7 +216,7 @@ mod tests {
             .init_resource::<crate::canvas::Canvas>()
             .init_resource::<Time<Real>>()
             .add_systems(Startup, fx::set_up)
-            .add_systems(Update, (kit::unpack.run_if(not(is_ready)), crate::round::play, systems()).chain());
+            .add_systems(Update, (kit::unpack.run_if(not(is_ready)), crate::round::play, crate::eye::follow, systems()).chain());
         app.world_mut().resource_mut::<Menu>().screen = Screen::Playing;
         while !app.world().contains_resource::<kit::Kit>() {
             app.update();
@@ -178,7 +228,9 @@ mod tests {
         let (mut fires, mut most_debris) = (0, 0);
         for (i, smooth) in (0..Level::ALL.len()).flat_map(|i| [(i, true), (i, false)]) {
             let players = 2 + i % (MAX_PLAYERS - 1);
-            let settings = Settings { level: Some(i), smooth, width: 13, height: 9, ..default() };
+            // Once with everything there is.
+            let experiments = if smooth { Experiments::ALL } else { Experiments::NONE };
+            let settings = Settings { level: Some(i), smooth, width: 13, height: 9, experiments, ..default() };
             let sources = std::array::from_fn(|s| (s < players).then_some(crate::players::Source::Pad(s)));
             app.world_mut().resource_mut::<Round>().start(&settings, &sources, default(), &mut dice);
             let mut bots: [games::Pad; MAX_PLAYERS] = default();
@@ -189,6 +241,13 @@ mod tests {
                 for (s, bot) in bots.iter_mut().enumerate().take(players) {
                     games::script(&mut dice.0, bot);
                     app.world_mut().resource_mut::<Input>().players[s] = bot.input;
+                }
+                if [300, 750].contains(&frame) {
+                    let mut round = app.world_mut().resource_mut::<Round>();
+                    let rules = round.rules.as_mut().unwrap();
+                    if let Some(stage) = rules.coop.as_ref().map(|c| c.stage) {
+                        rules.skip_to_stage(stage + 1);
+                    }
                 }
                 if frame == 600 {
                     // Classic for a moment.
@@ -205,7 +264,8 @@ mod tests {
                 fires += rules.explosions.len();
                 most_debris = most_debris.max(debris);
                 assert!(stage.matches(rules), "level {i}, frame {frame}");
-                assert_eq!((people, debris), (rules.players.len(), stage.debris()), "level {i}, frame {frame}");
+                assert!(super::flames::has_all(rules), "level {i}, frame {frame}: {:?}", rules.explosions);
+                assert_eq!((people, debris), (rules.people(), stage.debris()), "level {i}, frame {frame}");
             }
         }
         assert!(fires > 1000 && most_debris > 20, "{fires} fires, {most_debris} pieces");

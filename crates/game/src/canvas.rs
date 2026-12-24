@@ -66,6 +66,10 @@ pub enum Picture {
     Levels,
     /// The letters of [`Fonts::plain`].
     Print,
+    /// For what can be written on.
+    Pencil,
+    /// For round corners.
+    Disc,
 }
 
 /// Part of a picture, in pixels from its top left corner.
@@ -88,13 +92,15 @@ pub struct Canvas {
     quads: Vec<Quad>,
     /// At least [`WIDTH`] x [`HEIGHT`], and in the shape of the window.
     pub size: Vec2,
+    /// So much at the bottom is taken by something, and the round has to be shown above that.
+    pub foot: f32,
     /// Over 1 shrinks everything towards the middle, for televisions that cut off the edges.
     pub zoom_out: f32,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { quads: vec![], size: Vec2::new(WIDTH, HEIGHT), zoom_out: 1.0 }
+        Canvas { quads: vec![], size: Vec2::new(WIDTH, HEIGHT), foot: 0.0, zoom_out: 1.0 }
     }
 }
 
@@ -126,6 +132,19 @@ impl Canvas {
     }
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, colour: Rgba) {
         self.draw(Region { picture: Picture::Plain, rect: None }, x, y, w, h, colour);
+    }
+    /// A rectangle with round corners. Best with whole numbers, or one may see where its parts meet.
+    pub fn fill_round(&mut self, area: Rect, radius: f32, colour: Rgba) {
+        let r = radius.min(area.width() / 2.0).min(area.height() / 2.0);
+        let (low, high, size) = (area.min, area.max, area.size());
+        self.fill(low.x + r, low.y, size.x - 2.0 * r, size.y, colour);
+        self.fill(low.x, low.y + r, r, size.y - 2.0 * r, colour);
+        self.fill(high.x - r, low.y + r, r, size.y - 2.0 * r, colour);
+        // The picture is counted from its top.
+        for (x, y, u, v) in [(low.x, low.y, 0.0, 64.0), (high.x - r, low.y, 64.0, 64.0), (low.x, high.y - r, 0.0, 0.0), (high.x - r, high.y - r, 64.0, 0.0)] {
+            let rect = Some(Rect::new(u, v, u + 64.0, v + 64.0));
+            self.draw(Region { picture: Picture::Disc, rect }, x, y, r, r, colour);
+        }
     }
     /// Where everything is, to see whether it stays there. Colours may change.
     #[cfg(test)]
@@ -334,14 +353,13 @@ impl Font {
 }
 
 #[derive(Resource)]
-pub struct Pictures([Handle<Image>; 11]);
+pub struct Pictures([Handle<Image>; 13]);
 
 fn load(app: &mut App) {
     app.insert_resource(Atlas::parse(include_str!(asset!("pictures/sprites.pack"))));
     app.insert_resource(Fonts::new());
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-    let [edge, inside] = crate::pointers::pictures();
-    let (edge, inside) = (images.add(edge), images.add(inside));
+    let [edge, inside, pencil, disc] = crate::pointers::pictures().map(|image| images.add(image));
     let mut add = |png: &[u8], magnify: ImageFilterMode| {
         let magnify = if exact() { ImageFilterMode::Nearest } else { magnify };
         let sampler =
@@ -365,6 +383,8 @@ fn load(app: &mut App) {
         edge,
         add(include_bytes!(asset!("pictures/levels.jpg")), ImageFilterMode::Linear),
         add(include_bytes!(asset!("fonts/Menu.png")), ImageFilterMode::Linear),
+        pencil,
+        disc,
     ];
     app.insert_resource(Pictures(handles));
 }
@@ -484,6 +504,14 @@ mod tests {
         for (name, frames) in [("Items", 29), ("Bomb", 3), ("Explosion", 24), ("Rocket", 4), ("Char_Old_Man_4_C1", 15)] {
             assert!(atlas.0[name].len() >= frames, "{name} has only {}", atlas.0[name].len());
         }
+    }
+
+    /// If one was there twice, all those after it would be pictures of something else.
+    #[test]
+    fn every_item_has_a_picture_of_its_own() {
+        let atlas = Atlas::parse(include_str!(asset!("pictures/sprites.pack")));
+        let places: std::collections::HashSet<String> = atlas.0["Items"].iter().map(|r| format!("{:?}", r.rect)).collect();
+        assert_eq!(places.len(), atlas.0["Items"].len());
     }
 
     #[test]

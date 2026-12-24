@@ -16,7 +16,7 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 ## Rounds
 
-**6. The host chooses** the first level, the grid, the items and the kind of movement.  They stay as they are until the round ends.
+**6. The host chooses** the first level, the time of day, the weather, the grid, the items and the kind of movement.  They stay as they are until the round ends.
 
 **7. Only the host can pause.**  A guest's menu opens on top of the round, which goes on, and their players stand still meanwhile.
 
@@ -34,7 +34,9 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 **13. Up to eight players** on up to eight computers.  Each computer can bring several, and one is enough.  Every gamepad or part of the keyboard that has been used is one, except for those that left their place under "Players".
 
-**14. Slots:** the host's players keep theirs, and guests get free ones.
+**14. Slots:** the host's players keep theirs, and guests get free ones.  If there are none, guests take those of bots.
+
+**14a. Bots** play at the host's computer, and their presses are sent like those of its other players.  A guest's own bots stay out.
 
 ## Connections
 
@@ -46,7 +48,7 @@ How BoomBoom plays with several computers, and the decisions made for it.  `crat
 
 **18. No password and no encryption.**  Whoever can reach the host's port can join.  The host can remove them under "Players", but without a server they can come back.  Messages that make no sense are ignored, and guests only ever send presses and requests, so they cannot change the round in other ways.
 
-**19. Cheating:** every computer knows the whole round, so a changed game could show what is hidden.
+**19. Cheating:** every computer knows the whole round, so a changed game could show what is hidden, such as the items of others.
 
 **20. Safety net:** the computers compare their rounds once a second.  Should they ever differ, the guest leaves with a message rather than playing a round of its own.
 

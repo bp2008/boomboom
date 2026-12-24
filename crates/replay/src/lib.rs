@@ -14,9 +14,11 @@
 mod coder;
 mod fields;
 mod record;
+mod reel;
 mod stream;
 
 pub use record::{EXTENSION, Finishing, Recorder, recover};
+pub use reel::{Event, Moment, Place, Reel};
 pub use stream::Inputs;
 
 use boomboom_rules::{Config, ItemKind, World};
@@ -28,7 +30,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
-use stream::{Change, Stream, expected};
+use stream::{Change, Stream};
 
 /// What moves a player.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -122,8 +124,10 @@ pub struct Result {
 pub struct Summary {
     pub steps: u32,
     pub end: End,
-    /// Counted from 0, not a slot. Without a winner a decided round is a tie.
+    /// Counted from 0, not a slot. Without a winner a decided round is a tie, unless all were on the same side.
     pub winner: Option<u8>,
+    /// How it went on a co-op level, where they win or lose together.
+    pub is_won: Option<bool>,
     /// Of the round after the last step.
     pub checksum: u64,
     /// What came out of blocks.
@@ -138,6 +142,7 @@ impl Summary {
             steps: steps_of(world),
             end,
             winner: if end == End::Decided { world.winner().map(|w| w as u8) } else { None },
+            is_won: world.coop.as_ref().and_then(|c| c.outcome).filter(|_| end == End::Decided).map(|o| o.is_won),
             checksum: world.checksum(),
             appeared: items(&world.tally.appeared),
             players: world
@@ -154,7 +159,7 @@ impl Summary {
         }
     }
     pub fn is_tie(&self) -> bool {
-        self.end == End::Decided && self.winner.is_none()
+        self.end == End::Decided && self.winner.is_none() && self.is_won.is_none()
     }
 }
 
@@ -270,7 +275,7 @@ impl Replay {
     }
 
     pub fn play(&self) -> Playback<'_> {
-        Playback { replay: self, world: World::new(self.info.meta.config, self.info.meta.seed), inputs: Inputs::default(), next: 0 }
+        Playback { replay: self, world: World::new(self.info.meta.config, self.info.meta.seed), place: Place::default() }
     }
 
     /// Plays all of it, and compares with what the round was like when it was recorded. Gives the first
@@ -295,31 +300,17 @@ impl Replay {
     }
 }
 
-/// Plays a recorded round again.
+/// Plays a recorded round again, from start to end. See [`Reel`] for going to and fro.
 pub struct Playback<'a> {
     replay: &'a Replay,
     pub world: World,
-    /// What the last step was played with. For computers that want to learn from people.
-    pub inputs: Inputs,
-    next: usize,
+    /// With what the last step was played with. For computers that want to learn from people.
+    pub place: Place,
 }
 
 impl Playback<'_> {
     /// One more step. False at the end.
     pub fn step(&mut self) -> bool {
-        let now = steps_of(&self.world);
-        if now >= self.replay.steps {
-            return false;
-        }
-        self.inputs = expected(&self.inputs);
-        while let Some((_, change)) = self.replay.changes.get(self.next).filter(|c| c.0 == now) {
-            match change {
-                Change::Inputs(inputs) => self.inputs = *inputs,
-                Change::Smooth(smooth) => self.world.set_smooth(*smooth),
-            }
-            self.next += 1;
-        }
-        self.world.step(&self.inputs);
-        true
+        self.replay.step(&mut self.world, &mut self.place)
     }
 }

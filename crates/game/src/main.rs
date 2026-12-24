@@ -6,13 +6,18 @@ mod canvas;
 mod capture;
 mod classic;
 mod clock;
+mod conditions;
 mod crash;
+mod eye;
+mod hud;
 mod input;
 mod levels;
+mod marks;
 mod line;
 mod menu;
 mod names;
 mod online;
+mod pickups;
 mod players;
 mod pointers;
 mod record;
@@ -20,6 +25,8 @@ mod round;
 mod scene;
 mod settings;
 mod sound;
+mod theater;
+mod weapons;
 
 use bevy::{
     prelude::*,
@@ -54,7 +61,7 @@ fn main() {
     }
     record::begin();
     let settings = Settings::load();
-    let input = input::Input::with_names(settings.keyboard_names);
+    let input = input::Input::with_names(&settings);
     #[allow(unused_mut)]
     let mut window = Window {
         title: "BoomBoom".into(),
@@ -81,17 +88,20 @@ fn main() {
         .init_resource::<settings::Scores>()
         .insert_resource(input)
         .init_resource::<round::Round>()
+        .init_resource::<eye::Eye>()
         .init_resource::<menu::Menu>()
         .init_resource::<online::Online>()
         .init_resource::<menu::Lights>()
+        .init_resource::<pickups::Messages>()
         .init_resource::<record::Making>()
+        .init_resource::<theater::Theater>()
         .add_systems(
             Update,
             (
-                (canvas::measure, window_mode, swap_look, input::read, menu::point, online::listen, menu::control, round::play, record::follow, online::tell).chain(),
-                (sound::reconnect, sound::effects, sound::music, sound::pause).chain(),
+                (canvas::measure, window_mode, swap_look, input::read, names::keep, menu::point, online::listen, theater::control, menu::control, round::play, theater::play, eye::follow, record::follow, online::tell).chain(),
+                (sound::reconnect, sound::effects, sound::storm, sound::music, sound::pause).chain(),
                 scene::systems(),
-                (menu::move_lights, classic::draw, menu::draw, canvas::flush).chain(),
+                (menu::move_lights, classic::draw, marks::draw, weapons::draw, pickups::follow, pickups::draw, theater::draw, menu::draw, canvas::flush).chain(),
                 crash::watch,
             )
                 .chain(),

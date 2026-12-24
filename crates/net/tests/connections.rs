@@ -1,7 +1,7 @@
 //! Plays rounds over connections of every quality, all inside this one program.
 
 use boomboom_net::{Pick, Guest, Host, Inputs, NOBODY, Reason, THE_HOST};
-use boomboom_rules::{Config, Event, Level, MAX_PLAYERS, Offset, Player, PlayerInput, Pos, Rng, World};
+use boomboom_rules::{Bots, Brain, Config, Event, Level, MAX_PLAYERS, Offset, Player, PlayerInput, Pos, Rng, Skill, World};
 use std::{collections::HashMap, net::SocketAddr};
 
 #[path = "../../rules/tests/common/mod.rs"]
@@ -100,6 +100,8 @@ struct Party {
     number: u32,
     paused: bool,
     is_host_gone: bool,
+    /// Who plays instead of buttons at random, by player.
+    brains: Vec<Brain>,
 }
 
 impl Party {
@@ -119,15 +121,15 @@ impl Party {
         Party {
             now: 0.0, net, host: Host::default(), world: None, host_every: 1.0 / 60.0, host_next: 0.0, host_due: 0.0,
             host_pads: (0..host_people).map(|_| games::Pad::default()).collect(), dice: Rng::new(seed + 1), friends,
-            sums: vec![], history: vec![], places: vec![], is_quiet: false, heard: vec![], slots: vec![], number: 0, paused: false, is_host_gone: false,
+            sums: vec![], history: vec![], places: vec![], is_quiet: false, heard: vec![], slots: vec![], number: 0, paused: false, is_host_gone: false, brains: vec![],
         }
     }
 
     fn start(&mut self, smooth: bool) {
         self.host.arrange(&std::array::from_fn(|i| i < self.host_pads.len()));
-        let config = Config { level: Level::Temple, players: self.host.players(), width: 21, height: 11, veteran: false, smooth };
+        let config = Config { level: Level::Temple, players: self.host.players(), width: 21, height: 11, veteran: false, smooth, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
         let seed = self.dice.next_u32() as u64;
-        self.slots = self.host.start(config, seed);
+        self.slots = self.host.start(config, seed, [2, 5]);
         self.number += 1;
         self.world = Some(World::new(config, seed));
         (self.sums, self.history, self.places) = (vec![], vec![], vec![]);
@@ -167,6 +169,9 @@ impl Party {
                 for (i, pad) in self.host_pads.iter_mut().enumerate() {
                     games::script(&mut self.dice, pad);
                     own[i] = if self.is_quiet { PlayerInput::default() } else { pad.input };
+                    if let Some(brain) = self.brains.get_mut(i) {
+                        own[i] = if world.players[i].is_alive() { brain.play(world, i) } else { PlayerInput::default() };
+                    }
                 }
                 let inputs = self.host.step(&own);
                 world.step(&inputs[..self.slots.len()]);
@@ -202,6 +207,12 @@ impl Party {
                 f.pressed += (pad.input.bomb && is_playing) as usize;
                 let shown = pad.input;
                 pad.input = PlayerInput { bomb: false, use_item: false, tapped: None, ..shown };
+            }
+            if let Some(game) = f.guest.game().filter(|_| is_playing && !self.brains.is_empty()) {
+                for (person, own) in own.iter_mut().enumerate().take(f.pads.len()) {
+                    let me = game.yours(person).expect("a player");
+                    *own = if game.world().players[me].is_alive() { self.brains[me].play(game.world(), me) } else { PlayerInput::default() };
+                }
             }
             if !is_playing {
                 own = own.map(|p| PlayerInput { bomb: false, use_item: false, tapped: None, ..p });
@@ -402,7 +413,7 @@ fn a_lost_guest_stands_still_and_the_others_go_on() {
 #[test]
 fn everybody_notices_when_the_host_is_gone() {
     for says_so in [true, false] {
-        let mut p = Party::new(23, 1, &[(NEARBY, 1), (FAR, 1)]);
+        let mut p = Party::new(23, 1, &[(NEARBY, 2)]);
         p.run(1.0);
         p.start(true);
         p.run(2.0);
@@ -533,14 +544,51 @@ fn games_can_be_found() {
     assert_eq!(boomboom_net::found(&answer, 78), None);
 }
 
+/// With bots, as somebody who presses buttons at random would never meet the boss.
+#[test]
+fn co_op_levels_stay_the_same_up_to_the_boss() {
+    let play = |level: Level, seed: u64| {
+        let mut p = Party::new(40 + seed, 4, &[(NEARBY, 2)]);
+        p.run(1.0);
+        p.host.arrange(&std::array::from_fn(|i| i < 4));
+        // Two people at each computer, and two bots, which are always played by the host.
+        let bots = Bots::default().with(2, Skill::Hard).with(3, Skill::Medium);
+        let config = Config { level, players: 6, bots, ..Config::default() };
+        p.slots = p.host.start(config, seed, [0, 0]);
+        p.number = 1;
+        p.brains = (0..6).map(|i| Brain::new(seed * 7 + i)).collect();
+        p.world = Some(World::new(config, seed));
+        // Every guest is compared with the host after every step.
+        let goes_on = |w: &World| !w.is_over() && w.coop.as_ref().is_some_and(|c| c.stage < 2 || w.now < c.since + 15_000);
+        while p.now < 420.0 && goes_on(p.world.as_ref().unwrap()) {
+            p.run(1.0);
+        }
+        p.run(1.0);
+        for f in &p.friends {
+            assert_eq!(f.guest.is_over(), None);
+            assert_eq!(f.guest.game().unwrap().certain().is_over(), p.world.as_ref().unwrap().is_over());
+        }
+        let world = p.world.unwrap();
+        println!("{level:?} {seed}: stage {}, {} s", world.coop.as_ref().unwrap().stage, world.now / 1000);
+        world.coop.unwrap().stage
+    };
+    std::thread::scope(|s| {
+        let rounds = Level::ALL.into_iter().filter(|l| l.is_coop()).map(|level| (level, [8, 9, 13].map(|seed| s.spawn(move || play(level, seed)))));
+        for (level, rounds) in rounds.collect::<Vec<_>>() {
+            let stages = rounds.map(|r| r.join().unwrap());
+            assert!(stages.contains(&2), "{level:?} {stages:?}");
+        }
+    });
+}
+
 /// Boards of every size, and what a step of the biggest costs.
 #[test]
 fn big_boards_are_no_problem() {
     let mut p = Party::new(28, 1, &[(FAR, 7)]);
     p.run(1.0);
     p.host.arrange(&std::array::from_fn(|i| i < 1));
-    let config = Config { level: Level::Snow, players: 8, width: 99, height: 99, veteran: true, smooth: true };
-    p.slots = p.host.start(config, 9);
+    let config = Config { level: Level::Snow, players: 8, width: 99, height: 99, veteran: true, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
+    p.slots = p.host.start(config, 9, [0, 0]);
     p.number = 1;
     p.world = Some(World::new(config, 9));
     let start = std::time::Instant::now();

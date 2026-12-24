@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>BoomBoom music library</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#14121c;color:#e9e6f2;font:16px/1.5 system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:28px 20px 60px}
+h1{margin:0 0 4px;font-size:28px}
+p{margin:0 0 12px;color:#b8b2ca}
+section{margin-top:28px;border:1px solid #383350;border-radius:10px;overflow:hidden;background:#1d1a29}
+.top{height:150px;background:url(../../pictures/levels.jpg) 0 0/200% auto;display:flex;align-items:flex-end}
+.top h2{margin:0;padding:4px 14px;background:#14121ccc;border-radius:0 8px 0 0;font-size:22px}
+.song{display:grid;grid-template-columns:1fr 330px;gap:4px 18px;align-items:center;padding:12px 16px;border-top:1px solid #383350}
+.song.on{background:#2b2540}
+.song b{display:block}.song i{font:600 12px system-ui;background:#4b3d86;border-radius:9px;padding:2px 8px;margin-left:8px}.song span{color:#b8b2ca;font-size:14px}
+audio{width:100%}
+.found{padding:12px 16px 14px;border-top:1px solid #383350;font-size:14px;color:#b8b2ca}
+.found ul{margin:4px 0 0;padding-left:20px}
+a{color:#b9a3ff}
+@media(max-width:700px){.song{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Music library</h1>
+<p>Songs written for BoomBoom. Those that are marked are in the game, the others wait for a level. They repeat without a gap, as they do in the game. Starting one stops the others.</p>
+<section><div class="top" style="background-position:100% 34.5%"><h2>Spooky Woods</h2></div>
+<div class="song"><div><b>1. Fog Between the Trees<i>in the game</i></b><span>A music box, wind and a theremin. Slow and lonely, D minor.</span></div><audio controls loop preload="metadata" src="woods-1-fog-between-the-trees.mp3" aria-label="Fog Between the Trees"></audio></div>
+<div class="song"><div><b>2. On Tiptoe</b><span>Plucked bass, clarinet and finger snaps. Sneaking with a wink, E minor with swing.</span></div><audio controls loop preload="metadata" src="woods-2-on-tiptoe.mp3" aria-label="On Tiptoe"></audio></div>
+<div class="song"><div><b>3. Run</b><span>Fast chiptune with drums, closest to the songs the game has. C minor.</span></div><audio controls loop preload="metadata" src="woods-3-run.mp3" aria-label="Run"></audio></div>
+<div class="song"><div><b>4. The Hunt<i>in the game</i></b><span>"Fog Between the Trees" at almost three times the speed, while the werewolf hunts. D minor.</span></div><audio controls loop preload="metadata" src="woods-4-the-hunt.mp3" aria-label="The Hunt"></audio></div>
+<div class="song"><div><b>How The Hunt begins<i>in the game</i></b><span>From the howl until the werewolf lands on the board. The Hunt follows.</span></div><audio controls preload="metadata" src="woods-4-the-hunt-begins.mp3" data-next="woods-4-the-hunt.mp3" aria-label="How The Hunt begins"></audio></div>
+<div class="found">By other musicians, to listen to on their pages:<ul>
+<li><a href="https://opengameart.org/content/cathedral-in-the-forest-ambient-loop" target="_blank" rel="noopener">Cathedral in the forest</a> by congusbongus. Pads and bells, loops. CC0.</li>
+<li><a href="https://opengameart.org/content/haunting-chiptune-loop-void-estate" target="_blank" rel="noopener">Void Estate</a> by Zane Little Music. Spooky chiptune, loops. CC0.</li>
+<li><a href="https://opengameart.org/content/creepy-forest-f" target="_blank" rel="noopener">Creepy Forest (F)</a> by Augmentality (Brandon Morris). Dark ambience. CC0 or OGA-BY 3.0.</li>
+</ul></div></section>
+<section><div class="top" style="background-position:0% 44.8%"><h2>Graveyard</h2></div>
+<div class="song"><div><b>1. Organ at Midnight<i>in the game</i></b><span>A church organ waltz with a tolling bell, and later a choir. G minor.</span></div><audio controls loop preload="metadata" src="graveyard-1-organ-at-midnight.mp3" aria-label="Organ at Midnight"></audio></div>
+<div class="song"><div><b>2. Shamble<i>in the game</i></b><span>Tuba, theremin and rattling bones. A lazy zombie blues, A minor with swing.</span></div><audio controls loop preload="metadata" src="graveyard-2-shamble.mp3" aria-label="Shamble"></audio></div>
+<div class="song"><div><b>3. Bone Dance</b><span>Xylophone and fiddle, a fast polka for skeletons. D minor.</span></div><audio controls loop preload="metadata" src="graveyard-3-bone-dance.mp3" aria-label="Bone Dance"></audio></div>
+<div class="found">By other musicians, to listen to on their pages:<ul>
+<li><a href="https://opengameart.org/content/kokopellis-graveyard-theme" target="_blank" rel="noopener">Kokopelli's Graveyard Theme</a> by Cleyton Kauffman. Organ, choir and flute, 1:26, loops. CC0.</li>
+<li><a href="https://opengameart.org/content/rpg-the-graveyard" target="_blank" rel="noopener">RPG - The Graveyard</a> by HitCtrl. Strings, cellos and a little choir, loops. CC-BY 3.0, has to be named.</li>
+</ul></div></section>
+<section><div class="top" style="background-position:100% 44.8%"><h2>Alien Planet</h2></div>
+<div class="song"><div><b>1. Two Moons<i>in the game</i></b><span>Glass, bubbles and wide chords that wander off. Calm and strange.</span></div><audio controls loop preload="metadata" src="planet-1-two-moons.mp3" aria-label="Two Moons"></audio></div>
+<div class="song"><div><b>2. Seven Legs</b><span>A dance with seven steps to the bar. Squelching bass, hand drums, chip lead.</span></div><audio controls loop preload="metadata" src="planet-2-seven-legs.mp3" aria-label="Seven Legs"></audio></div>
+<div class="song"><div><b>3. Hatchery</b><span>Driving techno with a pause full of cracking eggs. F minor.</span></div><audio controls loop preload="metadata" src="planet-3-hatchery.mp3" aria-label="Hatchery"></audio></div>
+<div class="song"><div><b>4. The Landing<i>in the game</i></b><span>"Two Moons" as a march, for the first stage of Alien Planet Coop. E minor.</span></div><audio controls loop preload="metadata" src="planet-4-the-landing.mp3" aria-label="The Landing"></audio></div>
+<div class="song"><div><b>5. Into the Cave<i>in the game</i></b><span>Plucked strings, dripping water and somebody who whistles in the dark, for its second stage. Three beats to the bar, D minor.</span></div><audio controls loop preload="metadata" src="planet-5-into-the-cave.mp3" aria-label="Into the Cave"></audio></div>
+<div class="song"><div><b>6. The Lair<i>in the game</i></b><span>Tuba, choir and drums for the boss, who knows the tune of the hatchery. Fast and heavy, F minor.</span></div><audio controls loop preload="metadata" src="planet-6-the-lair.mp3" aria-label="The Lair"></audio></div>
+<div class="found">By other musicians, to listen to on their pages:<ul>
+<li><a href="https://opengameart.org/content/another-space-background-track" target="_blank" rel="noopener">Another space background track</a> by yd. Relaxed space music, loops. CC0.</li>
+<li><a href="https://opengameart.org/content/planetarium-looping" target="_blank" rel="noopener">Planetarium</a> by Eric Matyas. Wide and slow, 0:48, loops. CC-BY 3.0, has to be named.</li>
+<li><a href="https://opengameart.org/content/dark-sci-fi-audio-pack" target="_blank" rel="noopener">Sector, in the Dark Sci-Fi Audio Pack</a> by Ball Logic. Mysterious alien ambience, made to loop. CC0.</li>
+</ul></div></section>
+<section><div class="top" style="background-position:100% 55.1%"><h2>Skull Cove Coop</h2></div>
+<div class="song"><div><b>1. Skull Beach<i>in the game</i></b><span>A shanty for the beach: a squeezebox, a whistle, and boots on wood.</span></div><audio controls loop preload="metadata" src="pirates-1-skull-beach.mp3" aria-label="Skull Beach"></audio></div>
+<div class="song"><div><b>2. Broadside<i>in the game</i></b><span>Two ships side by side, with all guns firing.</span></div><audio controls loop preload="metadata" src="pirates-2-broadside.mp3" aria-label="Broadside"></audio></div>
+<div class="song"><div><b>3. The Flagship<i>in the game</i></b><span>A storm at night, a captain who laughs, and something with eight arms below.</span></div><audio controls loop preload="metadata" src="pirates-3-the-flagship.mp3" aria-label="The Flagship"></audio></div>
+</section>
+<section><div class="top" style="background-position:0% 65.5%"><h2>Dragon's Keep Coop</h2></div>
+<div class="song"><div><b>1. The Castle Gate<i>in the game</i></b><span>Before the walls at dusk: slow drums, a harp, and a horn.</span></div><audio controls loop preload="metadata" src="dragon-1-the-castle-gate.mp3" aria-label="The Castle Gate"></audio></div>
+<div class="song"><div><b>2. Burning Depths<i>in the game</i></b><span>Below the castle. Five beats to the bar, so nobody's feet are ever quite where they should be.</span></div><audio controls loop preload="metadata" src="dragon-2-burning-depths.mp3" aria-label="Burning Depths"></audio></div>
+<div class="song"><div><b>3. The Dragon<i>in the game</i></b><span>For the one that fills the cave.</span></div><audio controls loop preload="metadata" src="dragon-3-the-dragon.mp3" aria-label="The Dragon"></audio></div>
+</section>
+<section><div class="top" style="background-position:100% 65.5%"><h2>Midnight Express Coop</h2></div>
+<div class="song"><div><b>1. The Last Cars<i>in the game</i></b><span>Somebody plays the banjo in the last car, and doesn't stop when the shooting starts.</span></div><audio controls loop preload="metadata" src="train-1-the-last-cars.mp3" aria-label="The Last Cars"></audio></div>
+<div class="song"><div><b>2. On the Roofs<i>in the game</i></b><span>The moon, the wind, and somebody who whistles before he draws.</span></div><audio controls loop preload="metadata" src="train-2-on-the-roofs.mp3" aria-label="On the Roofs"></audio></div>
+<div class="song"><div><b>3. Full Steam<i>in the game</i></b><span>There is a bridge ahead, and it is broken.</span></div><audio controls loop preload="metadata" src="train-3-full-steam.mp3" aria-label="Full Steam"></audio></div>
+</section>
+<section><div class="top" style="background-position:0% 75.8%"><h2>Lost Valley Coop</h2></div>
+<div class="song"><div><b>1. The Nest<i>in the game</i></b><span>Morning in a jungle: bones and pipes, drums from somewhere, and a wide tune for something with a very long neck.</span></div><audio controls loop preload="metadata" src="valley-1-the-nest.mp3" aria-label="The Nest"></audio></div>
+<div class="song"><div><b>2. Something Behind You<i>in the game</i></b><span>Something very heavy is right behind you, and does not stop.</span></div><audio controls loop preload="metadata" src="valley-2-something-behind-you.mp3" aria-label="Something Behind You"></audio></div>
+<div class="song"><div><b>3. The Tyrant<i>in the game</i></b><span>Below a mountain that burns. It limps along in sevens.</span></div><audio controls loop preload="metadata" src="valley-3-the-tyrant.mp3" aria-label="The Tyrant"></audio></div>
+</section>
+<section><div class="top" style="background-position:100% 75.8%"><h2>Toy Room Coop</h2></div>
+<div class="song"><div><b>1. Past Bedtime<i>in the game</i></b><span>On tiptoe between the pencils, with a cat behind the monitor. Somebody types.</span></div><audio controls loop preload="metadata" src="toys-1-past-bedtime.mp3" aria-label="Past Bedtime"></audio></div>
+<div class="song"><div><b>2. The Carpet Line<i>in the game</i></b><span>A train that runs on time, all day, in a circle.</span></div><audio controls loop preload="metadata" src="toys-2-the-carpet-line.mp3" aria-label="The Carpet Line"></audio></div>
+<div class="song"><div><b>3. Pop Goes the Jack<i>in the game</i></b><span>A waltz of a fair that has closed long ago. It gets wound up, and up.</span></div><audio controls loop preload="metadata" src="toys-3-pop-goes-the-jack.mp3" aria-label="Pop Goes the Jack"></audio></div>
+</section>
+<section><div class="top" style="background-position:0% 86.2%"><h2>Robot Works Coop</h2></div>
+<div class="song"><div><b>1. The Loading Bay<i>in the game</i></b><span>Heavy doors, a crane somewhere above, and something on wheels that has not seen you yet.</span></div><audio controls loop preload="metadata" src="robots-1-the-loading-bay.mp3" aria-label="The Loading Bay"></audio></div>
+<div class="song"><div><b>2. The Assembly Line<i>in the game</i></b><span>Everybody does one thing, again and again, and it all fits together.</span></div><audio controls loop preload="metadata" src="robots-2-the-assembly-line.mp3" aria-label="The Assembly Line"></audio></div>
+<div class="song"><div><b>3. The Core<i>in the game</i></b><span>It has one eye, four mouths, and no doubts.</span></div><audio controls loop preload="metadata" src="robots-3-the-core.mp3" aria-label="The Core"></audio></div>
+</section>
+<section><div class="top" style="background-position:100% 86.2%"><h2>Sunken Temple Coop</h2></div>
+<div class="song"><div><b>1. Light from Above<i>in the game</i></b><span>A boat song, heard from below the boat. Harp, flute and drops of glass.</span></div><audio controls loop preload="metadata" src="temple-1-light-from-above.mp3" aria-label="Light from Above"></audio></div>
+<div class="song"><div><b>2. The Old One<i>in the game</i></b><span>For somebody who has lived there for a thousand years: three steps, two steps, two steps.</span></div><audio controls loop preload="metadata" src="temple-2-the-old-one.mp3" aria-label="The Old One"></audio></div>
+<div class="song"><div><b>3. Something Below<i>in the game</i></b><span>A pretty little light, far below. Come closer.</span></div><audio controls loop preload="metadata" src="temple-3-something-below.mp3" aria-label="Something Below"></audio></div>
+</section>
+<section><div class="top" style="background-position:0% 96.6%"><h2>Sky Harbor Coop</h2></div>
+<div class="song"><div><b>1. The Harbor Wakes<i>in the game</i></b><span>The sun comes up from below, the mills begin to turn, and somebody whistles on the way to work.</span></div><audio controls loop preload="metadata" src="sky-1-the-harbor-wakes.mp3" aria-label="The Harbor Wakes"></audio></div>
+<div class="song"><div><b>2. Losing Height<i>in the game</i></b><span>Four engines, and never all of them.</span></div><audio controls loop preload="metadata" src="sky-2-losing-height.mp3" aria-label="Losing Height"></audio></div>
+<div class="song"><div><b>3. The Storm Roc<i>in the game</i></b><span>A waltz for something that is wider than a house.</span></div><audio controls loop preload="metadata" src="sky-3-the-storm-roc.mp3" aria-label="The Storm Roc"></audio></div>
+</section>
+<section><div class="top" style="background-position:100% 96.6%"><h2>Crooked Carnival Coop</h2></div>
+<div class="song"><div><b>1. Step Right Up<i>in the game</i></b><span>A march for a steam organ that has seen better days.</span></div><audio controls loop preload="metadata" src="carnival-1-step-right-up.mp3" aria-label="Step Right Up"></audio></div>
+<div class="song"><div><b>2. Round and Round<i>in the game</i></b><span>A carousel that goes a little too fast.</span></div><audio controls loop preload="metadata" src="carnival-2-round-and-round.mp3" aria-label="Round and Round"></audio></div>
+<div class="song"><div><b>3. Pick a Hat<i>in the game</i></b><span>For a ringmaster who is never where you look.</span></div><audio controls loop preload="metadata" src="carnival-3-pick-a-hat.mp3" aria-label="Pick a Hat"></audio></div>
+</section>
+<section><div class="top" style="background-image:none;height:44px"><h2>Glutton</h2></div>
+<div class="song"><div><b>1. Table Manners<i>in the game</i></b><span>While the imps are red.</span></div><audio controls loop preload="metadata" src="feast-1-table-manners.mp3" aria-label="Table Manners"></audio></div>
+<div class="song"><div><b>2. Feeding Frenzy<i>in the game</i></b><span>Faster, while they are blue and can be eaten.</span></div><audio controls loop preload="metadata" src="feast-2-feeding-frenzy.mp3" aria-label="Feeding Frenzy"></audio></div>
+</section>
+</main><script>
+const all=[...document.querySelectorAll('audio')];
+all.forEach(a=>{a.volume=.5;
+a.onplay=()=>{all.forEach(b=>b!==a&&b.pause());a.closest('.song').classList.add('on')};
+a.onended=()=>{const b=all.find(b=>b.getAttribute('src')===a.dataset.next);if(b){b.currentTime=0;b.play()}};
+a.onpause=()=>a.closest('.song').classList.remove('on')});
+</script></body></html>

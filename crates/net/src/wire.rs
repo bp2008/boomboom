@@ -2,10 +2,10 @@
 //! checks everything and never trusts a length.
 
 use crate::{Inputs, PlayerName, version};
-use boomboom_rules::{Config, Dir, Level, MAX_PLAYERS, PlayerInput, most_players};
+use boomboom_rules::{Bots, Config, Dir, Experiments, Level, Loot, MAX_PLAYERS, PlayerInput, Rates, most_players};
 
-/// Part of [`version`]. Goes up when messages change.
-pub const PROTOCOL: u64 = 4;
+/// Part of [`version`]. Goes up when messages change, or rules in a way that its rounds do not notice.
+pub const PROTOCOL: u64 = 11;
 const MAGIC: [u8; 4] = *b"BOOM";
 /// Small enough to get everywhere in one piece.
 pub const LONGEST: usize = 1200;
@@ -23,6 +23,8 @@ pub enum Device {
     Unknown,
     Keyboard,
     Gamepad,
+    /// Nobody. The host's computer plays.
+    Bot,
 }
 
 /// Between rounds one person chooses what comes next, and everybody else watches them do it.
@@ -106,6 +108,8 @@ pub struct FromHost {
     pub ties: u32,
     /// Who chooses the next round.
     pub pick: Option<Pick>,
+    /// The only thing they can choose, if there is no more than that.
+    pub only_choice: Option<u8>,
     pub round: Option<RoundNews>,
 }
 
@@ -114,6 +118,8 @@ pub struct RoundNews {
     pub number: u32,
     pub config: Config,
     pub seed: u64,
+    /// What it looks like. Only the game knows what it means.
+    pub looks: [u8; 2],
     /// Which seats take part, a bit each.
     pub slots: u8,
     /// The player of each person at the guest's computer.
@@ -236,6 +242,14 @@ impl Writer {
         let pick = pick.unwrap_or(Pick { slot: Pick::NOBODY, ..Default::default() });
         self.0.extend([pick.slot, pick.choice, pick.hold]);
     }
+    /// Only those that are not as usual.
+    fn rates(&mut self, rates: &Rates) {
+        self.u8(rates.changes().count() as u8);
+        for (what, rate) in rates.changes() {
+            self.u8(what.index() as u8);
+            self.u16(rate);
+        }
+    }
     fn names(&mut self, names: &Option<Names>) {
         self.u8(names.is_some() as u8);
         for name in names.iter().flatten() {
@@ -254,6 +268,14 @@ impl Reader<'_> {
             Pick::HOST => Some(Some(Pick { slot, choice, hold })),
             _ => ((slot as usize) < MAX_PLAYERS).then_some(Some(Pick { slot, choice, hold })),
         }
+    }
+    fn rates(&mut self) -> Option<Rates> {
+        let mut rates = Rates::default();
+        for _ in 0..self.u8()? {
+            let what = *Loot::ALL.get(self.u8()? as usize)?;
+            rates.set(what, self.u16()?);
+        }
+        Some(rates)
     }
     /// Refuses names that nobody could have given themselves.
     fn names(&mut self) -> Option<Option<Names>> {
@@ -274,7 +296,7 @@ impl Reader<'_> {
         Some(Some(names))
     }
     fn device(&mut self) -> Option<Device> {
-        [Device::Unknown, Device::Keyboard, Device::Gamepad].get(self.u8()? as usize).copied()
+        [Device::Unknown, Device::Keyboard, Device::Gamepad, Device::Bot].get(self.u8()? as usize).copied()
     }
 }
 
@@ -484,6 +506,7 @@ impl FromHost {
         }
         w.u32(self.ties);
         w.pick(self.pick);
+        w.u8(self.only_choice.unwrap_or(u8::MAX));
         w.u8(self.round.is_some() as u8);
         if let Some(r) = &self.round {
             w.u32(r.number);
@@ -493,7 +516,11 @@ impl FromHost {
             w.u8(r.config.height as u8);
             w.u8(r.config.veteran as u8);
             w.u8(r.config.smooth as u8);
+            w.u16(r.config.experiments.bits());
+            w.rates(&r.config.rates);
+            w.u32(r.config.bots.bits());
             w.u64(r.seed);
+            w.0.extend(r.looks);
             w.u8(r.slots);
             for player in r.yours {
                 w.u8(player.unwrap_or(u8::MAX));
@@ -521,6 +548,7 @@ impl FromHost {
             wins: Default::default(),
             ties: 0,
             pick: None,
+            only_choice: None,
             round: None,
         };
         for seat in &mut m.seats {
@@ -532,6 +560,7 @@ impl FromHost {
         }
         m.ties = r.u32()?;
         m.pick = r.pick()?;
+        m.only_choice = Some(r.u8()?).filter(|c| *c != u8::MAX);
         if r.bool()? {
             let number = r.u32()?;
             let config = Config {
@@ -541,10 +570,13 @@ impl FromHost {
                 height: r.u8()? as i32,
                 veteran: r.bool()?,
                 smooth: r.bool()?,
+                experiments: Experiments::from_bits(r.u16()?),
+                rates: r.rates()?,
+                bots: Bots::from_bits(r.u32()?),
             };
             let side = |n: i32| (3..=99).contains(&n) && n % 2 == 1;
             let fits = side(config.width) && side(config.height) && (2..=most_players(config.width, config.height)).contains(&config.players);
-            let (seed, slots) = (r.u64()?, r.u8()?);
+            let (seed, looks, slots) = (r.u64()?, r.take()?, r.u8()?);
             if !fits || slots.count_ones() as usize != config.players {
                 return None;
             }
@@ -560,6 +592,7 @@ impl FromHost {
                 number,
                 config,
                 seed,
+                looks,
                 slots,
                 yours,
                 paused: r.bool()?,
@@ -615,10 +648,13 @@ pub mod tests {
             token, number: 5, time: 77, ping: 31, people: 2, gamepads: 0b10, names: Some(["Zoë", "Дмитро", "", "Nguyễn", "", "", "", "ỹỹỹỹỹỹỹỹỹỹỹỹ"].map(PlayerName::new)), next_after: 1, next_choice: 4,
             pick: Some(Pick { slot: 3, choice: 7, hold: 200 }), round: 2, have: 900, steps: any_steps(rng, 40),
         };
+        let mut rates = Rates::default();
+        [Loot::ALL[0], Loot::ALL[7], Loot::Egg].into_iter().for_each(|l| rates.set(l, 1234));
         let round = RoundNews {
             number: 4,
-            config: Config { level: Level::Snow, players: 3, width: 21, height: 11, veteran: true, smooth: true },
+            config: Config { level: Level::Snow, players: 3, width: 21, height: 11, veteran: true, smooth: true, experiments: Experiments::from_bits(0b10_0100_0001), rates, bots: Bots::default().with(1, boomboom_rules::Skill::Hard) },
             seed: token,
+            looks: [3, 200],
             slots: 0b1000_0101,
             yours: [Some(1), None, Some(2), None, None, None, None, None],
             paused: false,
@@ -630,7 +666,7 @@ pub mod tests {
         };
         let from_host = |round: Option<RoundNews>| {
             let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, device: Device::Gamepad, ping: 300 });
-            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, names: round.is_none().then(|| ["ỹỹỹỹỹỹỹỹỹỹỹỹ"; 8].map(PlayerName::new)), wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, round }
+            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, names: round.is_none().then(|| ["ỹỹỹỹỹỹỹỹỹỹỹỹ"; 8].map(PlayerName::new)), wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, only_choice: round.is_some().then_some(6), round }
         };
         (
             vec![ToHost::Ask { nonce: token }, ToHost::Hello { nonce: token, version: 5, people: 8 }, ToHost::Update(from_guest), ToHost::Bye { token }],

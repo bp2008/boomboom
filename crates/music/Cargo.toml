@@ -1,0 +1,8 @@
+[package]
+name = "boomboom-music"
+version.workspace = true
+edition.workspace = true
+description = "Writes the songs of the music library. tools/make-music.ps1 runs it."
+
+[dev-dependencies]
+rodio = { version = "0.23", default-features = false, features = ["mp3", "lewton", "hound"] }

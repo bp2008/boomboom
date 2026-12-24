@@ -4,7 +4,7 @@
 use crate::{
     input::Input,
     line::{Line, show_number},
-    players::Sources,
+    players::{Source, Sources},
     menu::{Menu, Screen},
     round::Round,
     settings::{Scores, Settings},
@@ -237,6 +237,9 @@ impl Wire {
 }
 
 impl Online {
+    pub fn is_guest(&self) -> bool {
+        matches!(self.role, Role::Guest(..))
+    }
     pub fn is_hosting(&self) -> bool {
         matches!(self.role, Role::Host(..))
     }
@@ -421,6 +424,10 @@ pub fn listen(
     } else if online.line.take().is_some() {
         menu.party.listed.clear();
     }
+    if online.is_guest() {
+        // It is up to the host who plays, and their computer plays the bots.
+        input.seats.iter_mut().for_each(|s| *s = s.filter(|s| s.is_person()));
+    }
     let people = input.seats.map(|s| s.is_some());
     input.guests = default();
     match &mut online.role {
@@ -553,8 +560,9 @@ pub fn arrange(host: &mut Host, input: &mut Input) -> usize {
 fn devices(seats: &Sources) -> [Device; MAX_PLAYERS] {
     seats.map(|s| match s {
         None => Device::Unknown,
-        Some(source) if source.is_pad() => Device::Gamepad,
-        Some(_) => Device::Keyboard,
+        Some(Source::Pad(_)) => Device::Gamepad,
+        Some(Source::Keys(_)) => Device::Keyboard,
+        Some(Source::Bot(..)) => Device::Bot,
     })
 }
 

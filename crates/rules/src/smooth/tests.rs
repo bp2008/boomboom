@@ -5,7 +5,7 @@ use crate::{Config, Item, Level, Player, Rng, world::Bomb};
 
 /// A board without blocks, with everybody out of the way in the top row.
 fn arena(players: usize) -> World {
-    let config = Config { level: Level::Forest, players, width: 21, height: 11, veteran: false, smooth: true };
+    let config = Config { level: Level::Forest, players, width: 21, height: 11, veteran: false, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
     let mut w = World::new(config, 1);
     for x in 0..w.width {
         for y in 0..w.height {
@@ -93,16 +93,17 @@ fn stops_anywhere() {
 }
 
 #[test]
-fn walls_stop_in_the_middle_of_the_tile() {
+fn walls_stop_the_body() {
     let mut w = arena(2);
     put(&mut w, 0, 1, 0, 0, 0);
     for dir in [Dir::Up, Dir::Down] {
         run(&mut w, hold(&[dir]), 30);
-        assert_eq!((at(&w.players[0]), w.players[0].facing), ((TILE, 0), dir));
+        let y = if dir == Dir::Up { ROOM } else { -ROOM };
+        assert_eq!((at(&w.players[0]), w.players[0].facing), ((TILE, y), dir));
     }
     w.square_mut(Pos::new(3, 0)).tile = Tile::Block;
     run(&mut w, hold(&[Dir::Right]), 100);
-    assert_eq!(at(&w.players[0]), (2 * TILE, 0));
+    assert_eq!(at(&w.players[0]), (2 * TILE + ROOM, -ROOM));
 }
 
 #[test]
@@ -114,8 +115,8 @@ fn corners_are_rounded() {
         run(&mut w, hold(&[Dir::Up]), 2 * CROSS);
         let (px, py) = at(&w.players[0]);
         match column {
-            Some(c) => assert!(px == c * TILE && py > TILE, "from {x} {dx}: {px} {py}"),
-            None => assert_eq!((px, py), (TILE + dx, 0)),
+            Some(c) => assert!((px - c * TILE).abs() == ROOM && py > TILE, "from {x} {dx}: {px} {py}"),
+            None => assert_eq!((px, py), (TILE + dx, ROOM)),
         }
         assert_eq!(w.players[0].facing, Dir::Up);
     }
@@ -128,15 +129,17 @@ fn two_directions_turn_at_the_first_opening() {
     w.square_mut(Pos::new(2, 1)).tile = Tile::Block;
     w.players[0].heading = Dir::Right;
     run(&mut w, hold(&[Dir::Right, Dir::Up]), 3 * CROSS + 20);
-    assert_eq!(at(&w.players[0]), (4 * TILE, TILE / 2));
+    let (x, y) = at(&w.players[0]);
+    assert!((x - 4 * TILE).abs() <= ROOM && y > TILE / 2, "{x} {y}");
 }
 
 #[test]
 fn sticks_have_a_speed_and_forgive_a_shaky_thumb() {
     let mut w = arena(2);
     put(&mut w, 0, 2, 0, 0, 0);
-    run(&mut w, PlayerInput { stick_x: 100, stick_y: 45, ..default() }, CROSS);
-    assert_eq!(at(&w.players[0]), (3 * TILE, 0));
+    run(&mut w, PlayerInput { stick_x: 100, stick_y: 45, ..default() }, 6 * CROSS);
+    let (x, y) = at(&w.players[0]);
+    assert!(y == ROOM && x > 7 * TILE + TILE / 2, "{x} {y}");
     // Half pushed: 200 + 250 ms per tile, as in steps.
     put(&mut w, 0, 2, 0, 0, 0);
     run(&mut w, PlayerInput { stick_x: 50, ..default() }, 90);
@@ -155,6 +158,74 @@ fn the_last_of_two_opposite_directions_counts() {
         w.step(&[PlayerInput { tapped: Some(tapped), ..hold(&[Dir::Left, Dir::Right]) }]);
         assert_eq!(at(&w.players[0]).0, x);
     }
+}
+
+/// Takes away everything that could be in the way.
+fn field() -> World {
+    let mut w = arena(2);
+    let all: Vec<Pos> = w.squares().map(|(p, _)| p).collect();
+    all.into_iter().for_each(|p| w.square_mut(p).tile = Tile::Empty);
+    w
+}
+
+#[test]
+fn open_ground_can_be_crossed_in_any_direction() {
+    for (x, y) in [(100, 100), (100, 50), (30, 95), (-60, 80), (-100, -7), (0, -100), (71, -71)] {
+        let mut w = field();
+        put(&mut w, 0, 10, 5, 0, 0);
+        run(&mut w, PlayerInput { stick_x: x, stick_y: y, ..default() }, 3 * CROSS);
+        let (px, py) = at(&w.players[0]);
+        let gone = ((px - 10 * TILE) as f64, (py - 5 * TILE) as f64);
+        // As fast as straight on, and exactly where the stick points.
+        assert!((gone.0.hypot(gone.1) - 3.0 * TILE as f64).abs() < 0.02 * TILE as f64, "{x} {y}: {gone:?}");
+        let off = gone.1.atan2(gone.0) - (y as f64).atan2(x as f64);
+        assert!(off.abs() < 0.01, "{x} {y}: {off}");
+    }
+    // Two keys are a diagonal, and the eyes stay where they were.
+    let mut w = field();
+    put(&mut w, 0, 10, 5, 0, 0);
+    run(&mut w, hold(&[Dir::Left]), 1);
+    run(&mut w, hold(&[Dir::Left, Dir::Down]), 2 * CROSS);
+    let (px, py) = at(&w.players[0]);
+    assert!((px + 250 - 10 * TILE - (py - 5 * TILE)).abs() <= 250 + 2 && py < 4 * TILE, "{px} {py}");
+    assert_eq!(w.players[0].facing, Dir::Left);
+}
+
+#[test]
+fn the_body_goes_around_a_lone_barrier() {
+    let mut w = field();
+    w.square_mut(Pos::new(10, 5)).tile = Tile::Barrier;
+    for (x, y) in [(100, 100), (100, 60), (60, 100), (100, 0), (100, 20)] {
+        put(&mut w, 0, 8, 4, 0, 0);
+        for _ in 0..4 * CROSS {
+            run(&mut w, PlayerInput { stick_x: x, stick_y: y, ..default() }, 1);
+            consistent(&w, "around a barrier");
+        }
+        let (px, py) = at(&w.players[0]);
+        assert!(px > 11 * TILE || py > 6 * TILE, "{x} {y}: {px} {py}");
+    }
+}
+
+#[test]
+fn nobody_gets_slow_along_a_wall() {
+    // Above is the edge of the board.
+    for (stick, tiles) in [((100, 100), 4.0), ((71, 71), 4.0), ((60, 100), 4.0), ((10, 100), 0.8), ((0, 100), 0.0)] {
+        let mut w = arena(2);
+        put(&mut w, 0, 2, 10, 0, ROOM);
+        run(&mut w, PlayerInput { stick_x: stick.0, stick_y: stick.1, ..default() }, 4 * CROSS);
+        let gone = (at(&w.players[0]).0 - 2 * TILE) as f64 / TILE as f64;
+        assert!((gone - tiles).abs() < 0.05, "{stick:?}: {gone}");
+    }
+}
+
+#[test]
+fn a_diagonal_leads_through_the_lanes_as_fast_as_straight_ones() {
+    let mut w = arena(2);
+    put(&mut w, 0, 0, 0, 0, 0);
+    run(&mut w, hold(&[Dir::Right, Dir::Up]), 12 * CROSS);
+    let (x, y) = at(&w.players[0]);
+    // Cutting the corners makes up for a little.
+    assert!(x + y >= 12 * TILE && x + y < 14 * TILE && x >= 5 * TILE && y >= 5 * TILE, "{x} {y}");
 }
 
 #[test]
@@ -258,6 +329,7 @@ fn kicked_bombs_roll_until_something_is_in_the_way() {
         let mut w = arena(2);
         put(&mut w, 0, 0, 0, 0, 0);
         w.players[0].kick = 1;
+        w.players[0].offset.x = ROOM;
         let id = bomb(&mut w, 1, 0, 1);
         match obstacle {
             0 => w.square_mut(Pos::new(6, 0)).tile = Tile::Block,
@@ -283,7 +355,7 @@ fn kicked_bombs_roll_until_something_is_in_the_way() {
 #[test]
 fn nobody_walks_into_a_rolling_bomb() {
     let mut w = arena(2);
-    put(&mut w, 0, 0, 0, 0, 0);
+    put(&mut w, 0, 0, 0, ROOM, 0);
     put(&mut w, 1, 9, 0, 0, 0);
     w.players[0].kick = 1;
     let id = bomb(&mut w, 1, 0, 0);
@@ -345,7 +417,7 @@ fn the_hammer_pushes_people_off_but_never_buries_them() {
     assert_eq!(w.square(Pos::new(5, 0)).unwrap().tile, Tile::Hammered);
     // Whatever they try.
     (0..20).for_each(|_| w.step(&[default(), hold(&[Dir::Left])]));
-    assert_eq!(at(&w.players[1]).0, 6 * TILE);
+    assert_eq!(at(&w.players[1]).0, 6 * TILE - ROOM);
 }
 
 #[test]
@@ -399,14 +471,13 @@ fn portals_swap_exact_places() {
 }
 
 #[test]
-fn a_portal_cannot_make_anybody_slide_off_the_lanes() {
+fn a_portal_cannot_make_anybody_slide_into_a_barrier() {
     let mut w = arena(2);
     put(&mut w, 0, 6, 4, 0, -3000);
     w.slip(0, Dir::Right);
     for _ in 0..200 {
         wait(&mut w, 1);
-        let o = w.players[0].offset;
-        assert!(o.x == 0 || o.y == 0);
+        consistent(&w, "sliding");
     }
     assert!(at(&w.players[0]).0 > 10 * TILE && w.players[0].pos.y == 4);
 }
@@ -427,7 +498,7 @@ fn bananas_wait_for_a_middle_and_slide_to_the_next_obstacle() {
     run(&mut w, hold(&[Dir::Right]), 1);
     assert_eq!(w.players[0].slipping, Some(Dir::Right));
     run(&mut w, hold(&[Dir::Left]), 6 * CROSS);
-    assert_eq!(at(&w.players[0]).0, 7 * TILE);
+    assert_eq!(at(&w.players[0]).0, 7 * TILE + ROOM);
 }
 
 // --- Rockets -------------------------------------------------------------------------------------
@@ -435,13 +506,13 @@ fn bananas_wait_for_a_middle_and_slide_to_the_next_obstacle() {
 #[test]
 fn rockets_follow_the_lanes_and_hit_on_touch() {
     let mut w = arena(2);
-    put(&mut w, 0, 0, 0, 3000, 0);
+    put(&mut w, 0, 0, 0, 1500, 1800);
     put(&mut w, 1, 6, 4, 0, 3000);
     w.launch_rocket(0);
     let mut last = at(&w.players[0]);
     while let Some(r) = w.rockets.first() {
         let (o, s) = (r.offset, spot(r.pos, r.offset));
-        assert!(o.x == 0 || o.y == 0);
+        assert!(o.x == 0 || o.y == 0 || r.pos == Pos::new(0, 0));
         assert!((s.x - last.0).abs() + (s.y - last.1).abs() <= 2 * 250, "jumped");
         last = (s.x, s.y);
         wait(&mut w, 1);
@@ -477,6 +548,109 @@ fn rockets_blow_up_on_what_their_nose_runs_into() {
     }
     assert!((22_000 - 300..=22_000).contains(&last), "{last}");
     assert!(w.bombs.iter().all(|b| b.id != id));
+}
+
+/// Pressed against the block it goes into.
+#[test]
+fn rockets_only_break_the_block_they_hit() {
+    for smooth in [true, false] {
+        let mut w = arena(2);
+        w.set_smooth(smooth);
+        put(&mut w, 0, 0, 0, 0, 0);
+        put(&mut w, 1, 6, 0, 0, 0);
+        let block = Pos::new(1, 0);
+        w.square_mut(block).tile = Tile::Block;
+        // Somebody else leans against its other side.
+        put(&mut w, 1, 2, 0, if smooth { -4000 } else { 0 }, 0);
+        w.square_mut(Pos::new(0, 1)).tile = Tile::Barrier;
+        w.launch_rocket(0);
+        while !w.rockets.is_empty() {
+            wait(&mut w, 1);
+            assert!(w.now < 5_000);
+        }
+        assert_eq!(w.square(block).unwrap().tile, Tile::Empty);
+        assert!(w.explosions.is_empty() && !w.has_fire(block));
+        assert_eq!([0, 1].map(|i| w.players[i].health), [100, 100]);
+    }
+}
+
+// --- Flames against blocks -----------------------------------------------------------------------
+
+/// A block in the middle of a flame ends it there, and survives.
+#[test]
+fn a_new_block_stops_the_flames() {
+    let mut w = arena(2);
+    put(&mut w, 0, 4, 2, 0, 0);
+    w.players[1].power = 8;
+    let far = Pos::new(9, 0);
+    w.square_mut(far).tile = Tile::Block;
+    bomb(&mut w, 2, 0, 1);
+    while w.explosions.is_empty() {
+        wait(&mut w, 1);
+    }
+    let burning = |w: &World| (0..12).filter(|x| w.has_fire(Pos::new(*x, 0))).collect::<Vec<_>>();
+    assert_eq!(burning(&w), (0..=9).collect::<Vec<_>>());
+    wait(&mut w, 2);
+    w.hammer(Pos::new(6, 0));
+    assert_eq!(burning(&w), (0..=5).collect::<Vec<_>>());
+    // On the other side, and up from the bomb, it goes on.
+    assert!(w.has_fire(Pos::new(2, 5)));
+    wait(&mut w, 200);
+    assert!(w.explosions.is_empty());
+    assert_eq!(w.square(Pos::new(6, 0)).unwrap().tile, Tile::Hammered);
+    assert_eq!(w.square(far).unwrap().tile, Tile::Empty, "this one was already burning");
+}
+
+/// However many bombs there are in line, and whichever is older: only flames that can be seen set them off.
+#[test]
+fn only_flames_set_off_other_bombs() {
+    for smooth in [true, false] {
+        for level in Level::ALL {
+            for power in 1..=9 {
+                for is_older in [true, false] {
+                    let mut w = arena(2);
+                    (w.smooth, w.level) = (smooth, level);
+                    put(&mut w, 0, 4, 2, 0, 0);
+                    w.players[1].power = power;
+                    // The first tile without a flame, and the last one with one.
+                    let (spared, hit) = (Pos::new(2 + power, 0), Pos::new(2, power - 1));
+                    let others: Vec<Pos> = [spared, hit].into_iter().filter(|p| w.square(*p).is_some() && *p != Pos::new(2, 0)).collect();
+                    if is_older {
+                        others.iter().for_each(|p| w.add_bomb(*p, 1));
+                    }
+                    w.add_bomb(Pos::new(2, 0), 1);
+                    if !is_older {
+                        others.iter().for_each(|p| w.add_bomb(*p, 1));
+                    }
+                    let now = w.now;
+                    for b in &mut w.bombs {
+                        b.explodes_at = Some(now + if b.pos == Pos::new(2, 0) { 100 } else { 60_000 });
+                    }
+                    wait(&mut w, 150);
+                    let note = format!("{level:?}, smooth {smooth}, power {power}, older {is_older}");
+                    assert!(!w.has_bomb(Pos::new(2, 0)), "{note}");
+                    for p in others {
+                        assert_eq!(w.has_bomb(p), p == spared, "{note}: {p:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the bomb was there is nothing to stop.
+#[test]
+fn a_new_block_on_the_bomb_burns_up() {
+    let mut w = arena(2);
+    put(&mut w, 0, 4, 2, 0, 0);
+    bomb(&mut w, 2, 0, 1);
+    while w.explosions.is_empty() {
+        wait(&mut w, 1);
+    }
+    wait(&mut w, 2);
+    w.hammer(Pos::new(2, 0));
+    wait(&mut w, 200);
+    assert_eq!(w.square(Pos::new(2, 0)).unwrap().tile, Tile::Empty);
 }
 
 // --- The big ones --------------------------------------------------------------------------------
@@ -538,21 +712,35 @@ fn an_earthquake_puts_everything_in_the_middle_of_a_tile() {
 fn consistent(w: &World, note: &str) {
     let lane = |pos: Pos, o: Offset| {
         assert!((o.x == 0 || o.y == 0) && o.x.abs() <= HALF && o.y.abs() <= HALF, "{note}: {pos:?} {o:?}");
-        if let Some(d) = o.direction() {
+        if let Some(d) = Dir::ALL.into_iter().find(|d| o.along(*d) > 0) {
             let next = w.square(pos + d).unwrap_or_else(|| panic!("{note}: hangs over the edge at {pos:?}"));
             assert_ne!(next.tile, Tile::Barrier, "{note}: in a barrier at {pos:?}");
         }
     };
     for p in &w.players {
-        lane(p.pos, p.offset);
+        let o = p.offset;
+        assert!(o.x.abs() <= HALF && o.y.abs() <= HALF, "{note}: {p:?}");
+        let sides: Vec<Dir> = Dir::ALL.into_iter().filter(|d| o.along(*d) > ROOM).collect();
+        let corner = sides.iter().fold(p.pos, |at, d| at + *d);
+        for at in sides.iter().map(|d| p.pos + *d).chain([corner]) {
+            assert!(w.square(at).is_some_and(|s| s.tile != Tile::Barrier), "{note}: in a barrier or over the edge at {at:?}: {p:?}");
+        }
         assert_eq!(w.square(p.pos).unwrap().tile, Tile::Empty, "{note}: buried at {:?}", p.pos);
     }
     for b in &w.bombs {
         lane(b.pos, b.offset);
         assert_eq!(w.square(b.pos).unwrap().bomb, Some(b.id), "{note}: {b:?} is not on the board");
     }
-    for r in &w.rockets {
+    for r in w.rockets.iter().filter(|r| r.launched_from != Some(r.pos)) {
         lane(r.pos, r.offset);
+    }
+    if let Some(wolf) = &w.wolf {
+        lane(wolf.pos, wolf.offset);
+        assert!(!w.has_wolf(wolf.pos) || w.square(wolf.pos).unwrap().tile == Tile::Empty, "{note}: the werewolf is buried");
+    }
+    for (pos, s) in w.squares() {
+        let flames = w.explosions.iter().filter(|e| e.pos == pos).count();
+        assert_eq!(s.fires as usize, flames, "{note}: fire at {pos:?}");
     }
     for (pos, s) in w.squares() {
         let Some(id) = s.bomb else { continue };
@@ -563,14 +751,14 @@ fn consistent(w: &World, note: &str) {
 }
 
 /// Mashes buttons and scatters items. `switch` changes the way of moving every now and then.
-fn play(seed: u64, switch: bool) -> (u64, [bool; 26], i32) {
+fn play(seed: u64, switch: bool) -> (u64, [bool; ItemKind::ALL.len()], i32) {
     let mut chance = Rng::new(!seed);
     let players = 2 + (seed % 7) as usize;
     let (width, height) = [(21, 11), (13, 9), (31, 15)][(seed % 3) as usize];
-    let level = Level::ALL[(seed % 7) as usize];
-    let mut w = World::new(Config { level, players, width, height, veteran: seed % 2 == 0, smooth: true }, seed);
+    let level = Level::ALL[(seed % 8) as usize];
+    let mut w = World::new(Config { level, players, width, height, veteran: seed % 2 == 0, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() }, seed);
     let mut inputs = vec![PlayerInput::default(); players];
-    let mut used = [false; 26];
+    let mut used = [false; ItemKind::ALL.len()];
     let mut quakes = 0;
     for step in 0..12_000 {
         for input in &mut inputs {
@@ -578,8 +766,8 @@ fn play(seed: u64, switch: bool) -> (u64, [bool; 26], i32) {
             if chance.below(60) == 0 {
                 *input = PlayerInput { use_held: chance.below(2) == 0, ..default() };
                 if chance.below(4) == 0 {
-                    (input.stick_x, input.stick_y) = (chance.below(201) as i8, chance.below(101) as i8);
-                    input.stick_x = input.stick_x.clamp(-100, 100);
+                    let mut any = || (chance.below(201) as i32 - 100) as i8;
+                    (input.stick_x, input.stick_y) = (any(), any());
                 }
                 for _ in 0..chance.below(3) {
                     let dir = Dir::ALL[chance.below(4) as usize];
@@ -595,6 +783,14 @@ fn play(seed: u64, switch: bool) -> (u64, [bool; 26], i32) {
             let pos = Pos::new(chance.below(width as u32) as i32, chance.below(height as u32) as i32);
             let kind = 1 + chance.below(25) as usize;
             w.place_item(pos, ItemKind::ALL[kind]);
+        }
+        // Somebody becomes a werewolf now and then, and dashes about.
+        if seed % 6 == 5 && step % 2500 == 2400 {
+            let pos = w.players[step / 2500 % players].pos;
+            w.place_item(pos, ItemKind::WerewolfHead);
+        }
+        if step == 2000 {
+            w.close_eyes();
         }
         if step % 1500 == 0 {
             w.players.iter_mut().for_each(|p| p.health = 100);
@@ -623,4 +819,59 @@ fn random_rounds_never_break_the_rules() {
     }
     assert!(results.iter().map(|r| r.2).sum::<i32>() > 10, "hardly any earthquakes");
     assert_eq!(play(7, true).0, results[7].0, "the same inputs give the same round");
+}
+
+#[test]
+fn rockets_hurry_on_straight_stretches_and_slow_down_for_corners() {
+    let mut w = arena(2);
+    put(&mut w, 0, 0, 0, 0, 0);
+    // Far along the bottom, and then up between the barriers.
+    put(&mut w, 1, 14, 8, 0, 0);
+    give(&mut w, 0, ItemKind::Heatseeker);
+    w.launch_rocket(0);
+    let (mut fastest, mut turns, mut heading) = (0, 0, None);
+    // Only now does it know where to.
+    wait(&mut w, 1);
+    let mut last = w.rockets[0].pace;
+    while let Some(r) = w.rockets.first() {
+        assert!((Rocket::SLOWEST..=FASTEST as i32).contains(&r.pace));
+        if heading.is_some_and(|h| h != r.heading) {
+            turns += 1;
+            // It had already slowed down when it got there.
+            assert!(last < 1_250 && r.pace <= 1_100, "{last} {}", r.pace);
+        }
+        (heading, last, fastest) = (Some(r.heading), r.pace, fastest.max(r.pace));
+        wait(&mut w, 1);
+        assert!(w.now < 60_000);
+    }
+    // Around one corner, although there are many other ways that are just as short.
+    assert!(turns == 1 && fastest > 2_000, "{turns} {fastest}");
+    assert!(w.players[1].health < 100);
+}
+
+#[test]
+fn the_straightest_way_is_as_short_as_any() {
+    for seed in 0..30 {
+        let config = Config { level: Level::Forest, players: 4, width: 21, height: 11, veteran: false, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
+        let w = World::new(config, seed);
+        let cost = |path: &[Pos]| path[1..].iter().map(|p| if w.square(*p).unwrap().tile == Tile::Empty { 1 } else { 15 }).sum::<i32>();
+        let turns = |path: &[Pos]| path.windows(3).filter(|t| (t[1].x - t[0].x, t[1].y - t[0].y) != (t[2].x - t[1].x, t[2].y - t[1].y)).count();
+        for (from, to) in [(0, 1), (1, 2), (2, 3), (3, 0)].map(|(a, b)| (w.players[a].pos, w.players[b].pos)) {
+            let (usual, straight) = (path::find(&w, from, to), path::straightest(&w, from, to, None));
+            assert!(straight[0] == from && straight.last() == Some(&to) && straight.windows(2).all(|t| t[0].distance(t[1]) == 1));
+            assert_eq!(cost(&usual), cost(&straight));
+            assert!(turns(&straight) <= turns(&usual), "{seed}");
+        }
+    }
+}
+
+/// Whoever is sick drops bombs all the time, but still has another button.
+#[test]
+fn sick_players_can_use_items() {
+    let mut w = arena(2);
+    put(&mut w, 0, 4, 0, 4000, 0);
+    give(&mut w, 0, ItemKind::Teleporter);
+    w.players[0].sick_since = Some(w.now);
+    run(&mut w, USE, 1);
+    assert_eq!(w.players[0].pos, w.players[0].spawn);
 }

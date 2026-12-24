@@ -1,10 +1,12 @@
 use crate::{
-    Dir, Item, ItemKind, Level, Offset, Player, PlayerInput, Pos, Rng, TICK_MS, exact_step_delay, path, step_delay,
+    Bots, Coop, Dir, Experiments, Feast, Floor, Item, ItemKind, Level, Morsel, Npc, Offset, Player, PlayerInput, Pos, Rates, Rng, Spray, Stopwatch,
+    Shot, Storm, Strike, TICK_MS, Terrain, Thing, Werewolf, coop, exact_step_delay, path, step_delay,
 };
 
 /// How long an explosion stays at each strength on its way down to nothing.
 pub const FADE_MS: i64 = 50;
-const MAX_STRENGTH: i32 = 8;
+/// Of the flames of a bomb, at their hottest. Their damage goes with it.
+pub const MAX_STRENGTH: i32 = 8;
 const ROCKET_DAMAGE: i32 = 20;
 const MAX_DAMAGE_AT_ONCE: i32 = 3;
 const QUAKE_MS: i64 = 1_000;
@@ -21,6 +23,18 @@ pub struct Config {
     pub veteran: bool,
     /// Glide between tiles instead of jumping. See docs/smooth-movement.md.
     pub smooth: bool,
+    pub experiments: Experiments,
+    pub rates: Rates,
+    /// Who is no person. That only matters for when a round is over.
+    pub bots: Bots,
+}
+
+/// How a round ended for somebody.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Standing {
+    Won,
+    Tied,
+    Lost,
 }
 
 /// Everybody has a colour and controls of their own, which is all that keeps this from being higher.
@@ -52,7 +66,7 @@ pub fn spawns(width: i32, height: i32, players: usize) -> Vec<Pos> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { level: Level::Forest, players: 2, width: 21, height: 11, veteran: false, smooth: false }
+        Config { level: Level::Forest, players: 2, width: 21, height: 11, veteran: false, smooth: false, experiments: Experiments::NONE, rates: Rates::default(), bots: Default::default() }
     }
 }
 
@@ -78,11 +92,56 @@ pub struct Square {
     pub(crate) bomb: Option<u32>,
     pub(crate) fires: i32,
     was_burning: bool,
+    /// A block that looks back at you. See wolf.rs. In the graveyard, a stone with a curse on it.
+    pub has_eyes: bool,
+    /// What is left of the ground.
+    pub floor: Floor,
+    /// When it gives way under somebody, or 0.
+    pub gives_way: i64,
+    /// Something to eat for a glutton.
+    pub morsel: Option<Morsel>,
+    /// No part of the board, but only there because that is not a rectangle. For the rules it is a barrier.
+    pub is_outside: bool,
+    pub terrain: Terrain,
+    /// This block has the relic of the level in it.
+    pub has_relic: bool,
+    /// And this one a piece of the puzzle.
+    pub has_piece: bool,
+    /// A conveyor belt, and which way it runs. See robots.rs.
+    pub belt: Option<Dir>,
+    /// Bubbles rise there, on a level under water. See temple.rs.
+    pub has_air: bool,
 }
 
 impl Square {
+    pub(crate) fn new(block_look: u8, barrier_look: u8) -> Self {
+        Square {
+            tile: Tile::Empty,
+            item: Item::new(ItemKind::None, 0),
+            banana_peel: false,
+            block_look,
+            barrier_look,
+            bomb: None,
+            fires: 0,
+            was_burning: false,
+            has_eyes: false,
+            floor: Floor::Whole,
+            gives_way: 0,
+            morsel: None,
+            is_outside: false,
+            terrain: Terrain::Land,
+            has_relic: false,
+            has_piece: false,
+            belt: None,
+            has_air: false,
+        }
+    }
     pub fn is_burning(&self) -> bool {
         self.fires > 0
+    }
+    /// Without any bomb or fire.
+    pub(crate) fn put_out(&mut self) {
+        (self.bomb, self.fires, self.was_burning) = (None, 0, false);
     }
 }
 
@@ -99,6 +158,12 @@ pub struct Bomb {
     pub kicked: Option<Dir>,
     pub(crate) kick_delay: i64,
     pub(crate) next_kick_move: i64,
+    /// A belt moves it, and only as far as the next tile.
+    pub(crate) is_carried: bool,
+    /// Has a shell, so that nothing from outside sets it off.
+    pub shelled: bool,
+    /// Goes through the floor.
+    pub digs: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -128,7 +193,21 @@ pub struct Explosion {
     pub strength: i32,
     pub shape: Shape,
     pub kind: ExplosionKind,
-    next_fade: i64,
+    pub(crate) next_fade: i64,
+    /// All flames of one bomb or shot have the same number.
+    burst: u32,
+    /// The way they run from where they started, unless it is right there.
+    pub way: Option<Dir>,
+    /// How many tiles from there.
+    pub reach: i32,
+}
+
+/// Where a flame comes from. See the same fields of [`Explosion`].
+#[derive(Clone, Copy)]
+struct Origin {
+    burst: u32,
+    way: Option<Dir>,
+    reach: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -137,9 +216,14 @@ pub struct Rocket {
     pub pos: Pos,
     pub offset: Offset,
     pub owner: usize,
+    /// Whom it chases while nobody is a werewolf.
     pub target: usize,
     pub heading: Dir,
     pub(crate) move_delay: i64,
+    /// How fast it is, in thousandths of the speed it starts with. Only for smooth movement.
+    pub pace: i32,
+    /// How far it is to where it has to turn, or [`i32::MAX`] if it goes straight on to the end.
+    pub(crate) straight: i32,
     pub(crate) last_move: i64,
     /// Until it has left that tile. Only for smooth movement.
     pub(crate) launched_from: Option<Pos>,
@@ -194,6 +278,264 @@ pub enum Sound {
     Freeze,
     Slip,
     Earthquake,
+    // Those of the woods.
+    Howl,
+    Growl,
+    Leap,
+    Bite,
+    Claw,
+    /// A block falls to pieces.
+    Smash,
+    WolfHurt,
+    WolfDies,
+    /// Somebody becomes a werewolf.
+    Transform,
+    /// And rushes ahead.
+    Dash,
+    TorchesOut,
+    TorchesLit,
+    // Those of the experiments, and of the graveyard.
+    TimeStops,
+    TimeGoesOn,
+    FeastBegins,
+    CandyEaten,
+    ChiliEaten,
+    ImpEaten,
+    GluttonCaught,
+    FeastEnds,
+    FloorCracks,
+    FloorBreaks,
+    /// Somebody falls into a hole.
+    Fall,
+    EggLaid,
+    EggHatches,
+    /// Somebody has a facehugger.
+    Caught,
+    AlienBorn,
+    AlienBites,
+    AlienHurt,
+    AlienDies,
+    Spray,
+    Siren,
+    Steal,
+    MommetPlaced,
+    MommetGone,
+    /// Something hits a turtle shell.
+    Clank,
+    DeadRise,
+    ZombieMoans,
+    ZombieDies,
+    // Later ones.
+    BusterLaid,
+    BusterBlast,
+    // Those of the co-op levels.
+    /// Some more of them are on their way.
+    AliensCome,
+    /// Somebody is back.
+    Resurrected,
+    /// Everybody has got to the end of a stage.
+    StageLeft,
+    BossRoars,
+    BossHurt,
+    BossDies,
+    /// Nobody is left, and it is over.
+    AllDead,
+    // Those of the later ones. See maps.rs.
+    CannonFires,
+    TentacleRises,
+    TentacleSlams,
+    RockCracks,
+    RockFalls,
+    DragonBreathesIn,
+    DragonBreathes,
+    DragonHurt,
+    DragonDies,
+    TrainWhistles,
+    GantryPasses,
+    TrainBrakes,
+    TargetHit,
+    /// There is a way on now.
+    WayOpens,
+    TimeRunsOut,
+    RelicFound,
+    HandCannonFires,
+    Thunder,
+    RevolverFires,
+    RevolverLoads,
+    FoesCome,
+    PirateHurt,
+    PirateDies,
+    Slash,
+    GunAims,
+    GunFires,
+    BonesHurt,
+    BonesFall,
+    BonesRise,
+    WhelpHurt,
+    WhelpDies,
+    WhelpSpits,
+    RaptorsCall,
+    RaptorLeaps,
+    RaptorHurt,
+    RaptorDies,
+    Spits,
+    NestHurt,
+    NestLost,
+    RexSteps,
+    RexRoars,
+    RexBites,
+    BeastSnarls,
+    BeastRuns,
+    BeastCrashes,
+    BeastHurt,
+    BeastDies,
+    LavaBombFalls,
+    LavaBombLands,
+    BoomerangFlies,
+    KeyPressed,
+    WordTyped,
+    CatGrowls,
+    CatSlams,
+    ToysCome,
+    CorkPops,
+    TinHurt,
+    TinDies,
+    MouseSqueaks,
+    MouseWinds,
+    MouseDies,
+    PieceFound,
+    ToyTrainWhistles,
+    ToyTrainRolls,
+    ToyTrainHits,
+    JackRattles,
+    JackPops,
+    JackAims,
+    JackPunches,
+    JackHurt,
+    JackDies,
+    BallFlies,
+    BallLands,
+    BubbleBlown,
+    BubblePops,
+    RobotsCome,
+    RobotHurt,
+    RobotDies,
+    SawTurns,
+    SawCuts,
+    DroneZaps,
+    RamHisses,
+    RamSlams,
+    LiftCharges,
+    CellTaken,
+    CellPlaced,
+    CellDropped,
+    GateBurns,
+    RailGunFires,
+    CoreOpens,
+    CoreSwallows,
+    CoreShuts,
+    CoreHurt,
+    CoreDies,
+    BeltsTurn,
+    BeamHums,
+    SlagBoils,
+    SlagFlows,
+    WeldAims,
+    WeldSparks,
+    AirTaken,
+    AirLow,
+    AirGone,
+    MirrorTurns,
+    EyeLit,
+    TurtleSings,
+    TurtleHurt,
+    TurtleLost,
+    SeaFolkCome,
+    CrabPinches,
+    CrabHurt,
+    CrabDies,
+    JellyGlows,
+    JellyZaps,
+    JellyDies,
+    TridentWave,
+    CrystalRings,
+    AnglerGrowls,
+    AnglerRushes,
+    AnglerSucks,
+    AnglerSnaps,
+    AnglerDazzled,
+    AnglerFalls,
+    AnglerHurt,
+    AnglerDies,
+    WindRises,
+    FireLit,
+    FireOut,
+    SkyFolkCome,
+    GremlinGnaws,
+    GremlinHurt,
+    GremlinDies,
+    BuzzardScreams,
+    BuzzardDies,
+    EngineStops,
+    EngineStarts,
+    ShipSinks,
+    ShipLost,
+    GrapnelFires,
+    GrapnelHolds,
+    BoltCrackles,
+    BoltStrikes,
+    RodCharged,
+    RocScreams,
+    RocBeats,
+    RocDives,
+    RocFalls,
+    RocLands,
+    RocHurt,
+    RocDies,
+    ShowFolkCome,
+    DuckQuacks,
+    DuckHit,
+    GoldDuckHit,
+    MusicStops,
+    SeatTaken,
+    CrowdCheers,
+    Buzzer,
+    ClownHonks,
+    PieFlies,
+    PieSplats,
+    ClownHurt,
+    ClownDies,
+    HoundSqueaks,
+    BalloonPops,
+    RabbitMade,
+    RabbitGone,
+    WandWaved,
+    HatsLand,
+    HatsSwap,
+    HatEmpty,
+    HoopLit,
+    HoopRolls,
+    CardsFan,
+    CardsFly,
+    BallsJuggled,
+    RingmasterLaughs,
+    RingmasterCaught,
+    RingmasterHurt,
+    RingmasterVanishes,
+    RingmasterDies,
+    ClawLifted,
+    ClawSlams,
+    TailSwings,
+    TailSweeps,
+    WingsSpread,
+    WingsBeat,
+    CaptainSwings,
+    GatlingWinds,
+    GatlingFires,
+    DynamiteLit,
+    RelicDropped,
+    HammerSwings,
+    HammerSlams,
 }
 
 /// Something the player should hear or see, reported once.
@@ -204,9 +546,11 @@ pub enum Event {
     FuseLit(u32),
     /// This bomb's fuse stopped, by exploding or by turning into a detonator bomb.
     FuseOut(u32),
+    /// This player picked something up.
+    Picked(usize, ItemKind),
 }
 
-const ITEMS: usize = ItemKind::ALL.len();
+pub(crate) const ITEMS: usize = ItemKind::ALL.len();
 
 /// What has happened so far, for statistics and replays. Nothing in the game depends on it.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -226,12 +570,29 @@ pub struct Deeds {
     pub died_at: Option<i64>,
 }
 
+impl Default for Deeds {
+    fn default() -> Self {
+        Deeds { bombs: 0, picked: [0; ITEMS], used: [0; ITEMS], died_at: None }
+    }
+}
+
 impl Level {
-    pub(crate) fn footstep(self) -> Sound {
+    pub(crate) fn footstep(self, stage: u8) -> Sound {
         match self {
             Level::Snow => Sound::FootstepsSnow,
-            Level::Forest => Sound::FootstepsGrass,
-            Level::Desert | Level::Wasteland => Sound::FootstepsGravel,
+            Level::Forest | Level::Woods | Level::Graveyard => Sound::FootstepsGrass,
+            Level::Desert | Level::Wasteland | Level::Planet | Level::PlanetCoop => Sound::FootstepsGravel,
+            // Sand and rock first, then planks and boards.
+            Level::ValleyCoop => if stage == 0 { Sound::FootstepsGrass } else { Sound::FootstepsGravel },
+            Level::PirateCoop if stage == 0 => Sound::FootstepsGravel,
+            Level::DragonCoop if stage == 1 => Sound::FootstepsGravel,
+            // The floor of the abyss is sand.
+            Level::TempleCoop if stage == 2 => Sound::FootstepsGravel,
+            Level::SkyCoop => [Sound::FootstepsGrass, Sound::FootstepsTile, Sound::FootstepsGravel][stage.min(2) as usize],
+            Level::CarnivalCoop => [Sound::FootstepsGravel, Sound::FootstepsTile, Sound::FootstepsGravel][stage.min(2) as usize],
+            // On a carpet nothing is to be heard but a rustle.
+            Level::ToyCoop if stage == 1 => Sound::FootstepsGrass,
+            Level::PirateCoop | Level::DragonCoop | Level::TrainCoop | Level::ToyCoop | Level::FactoryCoop | Level::TempleCoop => Sound::FootstepsTile,
             Level::Temple | Level::Retro | Level::BoomBoom => Sound::FootstepsTile,
         }
     }
@@ -260,37 +621,62 @@ pub struct World {
     pub explosions: Vec<Explosion>,
     pub angel: Option<Angel>,
     pub quake: Option<Quake>,
+    pub wolf: Option<Werewolf>,
+    /// What walks by itself, but for the werewolf. See npc.rs.
+    pub npcs: Vec<Npc>,
+    /// What stands around and has health. See things.rs.
+    pub things: Vec<Thing>,
+    /// Foam in the air.
+    pub sprays: Vec<Spray>,
+    /// What is about to hit somewhere. See threats.rs.
+    pub strikes: Vec<Strike>,
+    pub shots: Vec<Shot>,
+    pub storms: Vec<Storm>,
+    pub slugs: Vec<crate::Slug>,
+    pub waves: Vec<crate::Wave>,
+    pub hooks: Vec<crate::Hook>,
+    pub spells: Vec<crate::Spell>,
+    pub stopwatch: Option<Stopwatch>,
+    pub feast: Option<Box<Feast>>,
+    /// Who has picked it up during this step.
+    pub(crate) next_feast: Option<usize>,
+    /// Which stage it is, and what else there is only where everybody is on the same side.
+    pub coop: Option<Coop>,
+    /// So long everything stands still, in milliseconds.
+    pub pause: i64,
+    pub experiments: Experiments,
+    /// How often everything comes out of blocks.
+    pub rates: Rates,
+    pub bots: Bots,
+    pub(crate) next_npc_id: u32,
     /// What happened during the last step.
     pub events: Vec<Event>,
     pub tally: Tally,
     pub(crate) rng: Rng,
-    squares: Vec<Square>,
+    pub(crate) squares: Vec<Square>,
+    /// How many of them have eyes.
+    pub(crate) eyes: usize,
+    /// The werewolf of the woods has been called. Stays so when it is dead.
+    pub was_hunted: bool,
     angel_item_used: bool,
     next_bomb_id: u32,
     next_rocket_id: u32,
+    next_burst: u32,
+    /// Keeps to the rules of the Java game where they have changed since.
+    is_original: bool,
 }
 
 impl World {
     pub fn new(config: Config, seed: u64) -> Self {
-        let Config { level, players, width, height, veteran, smooth } = config;
+        let Config { level, players, width, height, veteran, smooth, experiments, rates, bots } = config;
+        let (width, height) = level.size().unwrap_or((width, height));
         assert!(width >= 3 && height >= 3 && width % 2 == 1 && height % 2 == 1, "bad board size {width}x{height}");
         let most = most_players(width, height);
         assert!((2..=most).contains(&players), "{players} players on a board for 2 to {most}");
         let mut rng = Rng::new(seed);
 
-        let mut squares: Vec<Square> = vec![
-            Square {
-                tile: Tile::Empty,
-                item: Item::new(ItemKind::None, 0),
-                banana_peel: false,
-                block_look: 0,
-                barrier_look: 0,
-                bomb: None,
-                fires: 0,
-                was_burning: false,
-            };
-            (width * height) as usize
-        ];
+        let coop = level.is_coop().then(|| coop::begin(level, players, &mut rng));
+        let mut squares = vec![Square::new(0, 0); (width * height) as usize];
         // Column by column, in this and all other loops over the board, as in the original.
         for sq in &mut squares {
             sq.block_look = rng.below(3) as u8;
@@ -318,8 +704,12 @@ impl World {
                 }
             }
         }
+        let (squares, spawns, coop) = match coop {
+            Some((squares, spawns, coop)) => (squares, spawns, Some(coop)),
+            None => (squares, spawns, None),
+        };
 
-        World {
+        let mut world = World {
             level,
             width,
             height,
@@ -331,36 +721,119 @@ impl World {
             explosions: vec![],
             angel: None,
             quake: None,
+            wolf: None,
+            npcs: vec![],
+            things: vec![],
+            sprays: vec![],
+            strikes: vec![],
+            shots: vec![],
+            storms: vec![],
+            slugs: vec![],
+            waves: vec![],
+            hooks: vec![],
+            spells: vec![],
+            stopwatch: None,
+            feast: None,
+            next_feast: None,
+            coop,
+            pause: 0,
+            experiments,
+            rates,
+            bots,
+            next_npc_id: 0,
             events: vec![],
             tally: Tally {
                 appeared: [0; ITEMS],
-                players: vec![Deeds { bombs: 0, picked: [0; ITEMS], used: [0; ITEMS], died_at: None }; players],
+                players: vec![Deeds::default(); players],
             },
             rng,
             squares,
+            eyes: 0,
+            was_hunted: false,
             angel_item_used: false,
             next_bomb_id: 0,
             next_rocket_id: 0,
-        }
+            next_burst: 0,
+            is_original: false,
+        };
+        world.open_eyes();
+        world.furnish();
+        world
+    }
+
+    /// Only for the comparison with the Java game: undoes the few changes to its rules.
+    #[doc(hidden)]
+    pub fn follow_original(&mut self) {
+        self.is_original = true;
     }
 
     /// Moves the game on by [`TICK_MS`]. Missing inputs count as untouched controls.
     pub fn step(&mut self, inputs: &[PlayerInput]) {
         self.now += TICK_MS;
         self.events.clear();
+        if self.pause > 0 {
+            self.pause -= TICK_MS;
+            return self.shift_all(TICK_MS);
+        }
+        if self.is_howling() {
+            self.stand_still(TICK_MS);
+            self.update_wolf();
+            return;
+        }
+        if self.feast.is_some() {
+            return self.update_feast(inputs);
+        }
+        if let Some(owner) = self.stopwatch.as_ref().filter(|_| self.is_time_stopped()).map(|w| w.owner) {
+            let input = self.input_of(owner, inputs);
+            self.update_stopped(&input);
+            return self.begin_feast();
+        }
         self.update_quake();
         self.clear_burnt_squares();
         self.spread_disease();
+        let are_foes_held = self.are_foes_held();
+        if are_foes_held {
+            self.hold_foes();
+        }
         for i in 0..self.players.len() {
-            self.update_player(i, inputs.get(i).unwrap_or(&PlayerInput::default()));
+            if are_foes_held && self.players[i].is_boss() {
+                continue;
+            }
+            let input = self.input_of(i, inputs);
+            self.update_player(i, &input);
         }
         self.update_angel();
         self.update_rockets();
+        self.run_belts();
         self.update_bombs();
         self.update_explosions();
+        self.update_wolf();
+        if self.has_news() {
+            self.update_aliens_inside();
+            self.update_npcs();
+            self.update_things();
+            self.update_floor();
+            self.update_sprays();
+            self.update_shots();
+            self.update_strikes();
+            self.update_waves();
+        }
+        self.count_eyes();
+        self.begin_feast();
+        self.update_coop();
+    }
+
+    /// Whether anything of the graveyard or the experiments can happen at all.
+    pub(crate) fn has_news(&self) -> bool {
+        matches!(self.level, Level::Graveyard | Level::Planet) || self.level.is_coop() || self.experiments != Experiments::NONE
     }
 
     // --- Looking at the board --------------------------------------------------------------------
+
+    /// What it sounds like to walk here.
+    pub(crate) fn footstep(&self) -> Sound {
+        self.level.footstep(self.coop.as_ref().map_or(0, |c| c.stage))
+    }
 
     fn index(&self, p: Pos) -> Option<usize> {
         (p.x >= 0 && p.y >= 0 && p.x < self.width && p.y < self.height).then(|| (p.x * self.height + p.y) as usize)
@@ -380,16 +853,45 @@ impl World {
     pub fn alive(&self) -> usize {
         self.players.iter().filter(|p| p.is_alive()).count()
     }
-    /// One player or nobody is left. The game keeps running so the winner can celebrate.
-    pub fn is_over(&self) -> bool {
-        self.alive() < 2
+    /// Those who have not died yet, not even once.
+    pub fn humans(&self) -> usize {
+        self.players.iter().filter(|p| p.is_human()).count()
     }
+    /// One player or nobody is left. The game keeps running so the winner can celebrate. Zombies can't win, but as
+    /// long as there are any, nobody else has won yet either. Where everybody is on the same side, all of them have
+    /// died or the boss has.
+    ///
+    /// Bots who are left when all people are dead share the round.
+    pub fn is_over(&self) -> bool {
+        if let Some(coop) = &self.coop {
+            return coop.outcome.is_some();
+        }
+        let humans = self.humans();
+        humans == 0 || humans == 1 && self.alive() == 1 || self.is_up_to_bots()
+    }
+    /// Nobody wants to watch bots who are the only ones left. Unless there was nobody else from the start.
+    fn is_up_to_bots(&self) -> bool {
+        let mut people = self.players.iter().enumerate().filter(|(i, p)| !self.bots.has(*i) && !p.is_boss()).peekable();
+        people.peek().is_some() && people.all(|(_, p)| !p.is_alive())
+    }
+    /// What a round that is over was for this player. Whoever is left without having won shares it, and if nobody is
+    /// left, everybody does.
+    pub fn standing(&self, player: usize) -> Standing {
+        match self.winner() {
+            Some(winner) if winner == player => Standing::Won,
+            None if self.players[player].is_human() || self.humans() == 0 => Standing::Tied,
+            _ => Standing::Lost,
+        }
+    }
+    /// Only if nobody else is left.
     pub fn winner(&self) -> Option<usize> {
-        if self.alive() == 1 { self.players.iter().position(|p| p.is_alive()) } else { None }
+        let mut left = self.players.iter().enumerate().filter(|(_, p)| p.is_human()).map(|(i, _)| i);
+        let first = left.next().filter(|_| self.is_over() && self.coop.is_none())?;
+        left.next().is_none().then_some(first)
     }
 
-    pub(crate) fn is_walkable(&self, p: Pos) -> bool {
-        self.square(p).is_some_and(|s| s.tile == Tile::Empty && s.bomb.is_none())
+    pub fn is_walkable(&self, p: Pos) -> bool {
+        self.square(p).is_some_and(|s| s.tile == Tile::Empty && s.bomb.is_none()) && !self.has_thing(p)
     }
     pub(crate) fn has_bomb(&self, p: Pos) -> bool {
         self.square(p).is_some_and(|s| s.bomb.is_some())
@@ -397,15 +899,16 @@ impl World {
     pub(crate) fn has_fire(&self, p: Pos) -> bool {
         self.square(p).is_some_and(|s| s.fires > 0)
     }
-    fn has_player(&self, p: Pos) -> bool {
+    pub(crate) fn has_player(&self, p: Pos) -> bool {
         self.players.iter().any(|pl| pl.pos == p)
     }
     /// Rolling and line bombs stop at blocks, bombs, players and items.
     pub(crate) fn bomb_can_enter(&self, p: Pos) -> bool {
-        self.is_walkable(p) && !self.has_player(p) && self.square(p).is_some_and(|s| s.item.kind == ItemKind::None)
+        self.is_walkable(p) && !self.has_player(p) && !self.has_wolf(p) && !self.has_npc(p) && self.square(p).is_some_and(|s| s.item.kind == ItemKind::None)
     }
+    /// Bunker busters don't count.
     pub(crate) fn bombs_of(&self, player: usize) -> i32 {
-        self.bombs.iter().filter(|b| b.owner == player).count() as i32
+        self.bombs.iter().filter(|b| b.owner == player && !b.digs).count() as i32
     }
 
     pub(crate) fn sound(&mut self, sound: Sound) {
@@ -414,12 +917,19 @@ impl World {
 
     // --- Board -----------------------------------------------------------------------------------
 
-    fn random_item(&mut self) -> Item {
+    pub(crate) fn random_item(&mut self) -> Item {
+        if self.needs_resurrection() {
+            self.tally.appeared[ItemKind::Resurrection as usize] += 1;
+            return Item::new(ItemKind::Resurrection, self.now);
+        }
         loop {
-            let kind = ItemKind::random(self.level, &mut self.rng);
+            let mut kind = self.rates.draw(self.level, self.experiments, &mut self.rng);
             if kind == ItemKind::AngelOfDeath {
-                if self.angel_item_used {
-                    continue; // only one per round
+                // Only one per round.
+                if self.angel_item_used && !self.rates.is_only_angels(self.level, self.experiments) {
+                    continue;
+                } else if self.angel_item_used {
+                    kind = ItemKind::None;
                 }
                 self.angel_item_used = true;
             }
@@ -434,10 +944,11 @@ impl World {
             let burning = sq.fires > 0;
             if sq.was_burning && !burning && matches!(sq.tile, Tile::Block | Tile::Hammered) {
                 self.squares[i].tile = Tile::Empty;
-                self.squares[i].item = self.random_item();
+                self.squares[i].item = self.item_inside(Pos::new(i as i32 / self.height, i as i32 % self.height));
+                self.maybe_lay_egg(i);
             }
             let sq = &mut self.squares[i];
-            if burning && sq.item.kind != ItemKind::None {
+            if burning && sq.item.kind != ItemKind::WerewolfHead && !sq.item.kind.is_precious() && sq.item.kind != ItemKind::None {
                 sq.item = Item::new(ItemKind::None, self.now);
             }
             sq.was_burning = burning;
@@ -462,13 +973,21 @@ impl World {
 
     pub(crate) fn hammer(&mut self, p: Pos) {
         let Some(sq) = self.square(p) else { return };
-        if sq.item.kind != ItemKind::None || sq.bomb.is_some() || self.has_player(p) {
+        if sq.item.kind != ItemKind::None || sq.bomb.is_some() || self.has_player(p) || self.has_wolf(p) || self.has_npc(p) || self.has_thing(p) {
             return;
+        }
+        if sq.floor == Floor::Hole {
+            // Boards across it.
+            self.square_mut(p).floor = Floor::Whole;
+            return self.sound(Sound::HammerCreate);
+        }
+        if sq.has_relic || sq.has_piece {
+            return self.open_block(p);
         }
         let mut hit_rocket = false;
         while let Some(i) = self.rockets.iter().position(|r| r.pos == p) {
             let rocket = self.rockets.remove(i);
-            self.explode_rocket(p, None, Self::rocket_spot(&rocket));
+            self.explode_rocket(p, None, Self::rocket_spot(&rocket), None, rocket.owner);
             hit_rocket = true;
         }
         if hit_rocket {
@@ -484,30 +1003,134 @@ impl World {
         };
         self.square_mut(p).tile = tile;
         self.sound(sound);
+        if tile == Tile::Hammered && !self.is_original {
+            self.stop_fire(p);
+        }
+    }
+
+    /// Somebody put a block right into the flames. They end there now, and the block survives, unless
+    /// it stands where they started.
+    fn stop_fire(&mut self, p: Pos) {
+        let cuts: Vec<Origin> = (self.explosions.iter().filter(|e| e.pos == p && e.way.is_some()))
+            .map(|e| Origin { burst: e.burst, way: e.way, reach: e.reach })
+            .collect();
+        let mut list = std::mem::take(&mut self.explosions);
+        list.retain(|e| {
+            let is_cut = cuts.iter().any(|c| c.burst == e.burst && c.way == e.way && c.reach <= e.reach);
+            if is_cut {
+                self.square_mut(e.pos).fires -= 1;
+            }
+            !is_cut
+        });
+        self.explosions = list;
+        let sq = self.square_mut(p);
+        sq.was_burning &= sq.fires > 0;
     }
 
     // --- Players ---------------------------------------------------------------------------------
 
-    pub(crate) fn hurt(&mut self, i: usize, mut amount: i32, kind: ExplosionKind) {
-        let p = &mut self.players[i];
+    pub(crate) fn damage(amount: i32, kind: ExplosionKind) -> i32 {
+        match kind {
+            ExplosionKind::Angel => amount * 2,
+            ExplosionKind::Rocket => amount,
+            _ => amount.min(MAX_DAMAGE_AT_ONCE),
+        }
+    }
+
+    /// `way` is where it was going, if it came from anywhere.
+    pub(crate) fn hurt(&mut self, i: usize, amount: i32, kind: ExplosionKind, way: Option<Dir>) {
+        let p = &self.players[i];
         let holy = matches!(kind, ExplosionKind::Aura | ExplosionKind::Angel);
         if !p.is_alive() || (holy && p.item.kind == ItemKind::HolyChalice) {
             return;
         }
-        match kind {
-            ExplosionKind::Angel => amount *= 2,
-            ExplosionKind::Rocket => {}
-            _ => amount = amount.min(MAX_DAMAGE_AT_ONCE),
+        self.harm_from(i, Self::damage(amount, kind), way);
+    }
+
+    /// The same for flames and rockets, which a turtle shell keeps off if they come from behind.
+    fn burn(&mut self, i: usize, amount: i32, kind: ExplosionKind, way: Option<Dir>) {
+        if !way.is_some_and(|way| self.shell_stops(i, way)) {
+            self.hurt(i, amount, kind, way);
         }
+    }
+
+    /// The same for claws and teeth.
+    pub(crate) fn strike(&mut self, i: usize, amount: i32, way: Dir) {
+        if !self.shell_stops(i, way) {
+            self.harm_from(i, amount, Some(way));
+        }
+    }
+
+    /// Whether a turtle shell is in the way of something that comes that way.
+    fn shell_stops(&mut self, i: usize, way: Dir) -> bool {
+        let p = &mut self.players[i];
+        let stops = p.item.kind == ItemKind::TurtleShell && p.is_alive() && way == p.facing;
+        if stops && self.now >= p.clanked + 300 {
+            p.clanked = self.now;
+            self.sound(Sound::Clank);
+        }
+        stops
+    }
+
+    /// Whatever it was, somebody alive loses this much health.
+    pub(crate) fn harm(&mut self, i: usize, amount: i32) {
+        self.harm_from(i, amount, None);
+    }
+
+    /// The same for something that came that way. If it hits their face, it kills what sits there.
+    pub(crate) fn harm_from(&mut self, i: usize, amount: i32, way: Option<Dir>) {
+        let now = self.now;
+        if self.is_time_stopped() && self.stopwatch.as_ref().is_some_and(|w| w.owner == i) || self.players[i].is_rising(now) || self.is_safe(i) {
+            return;
+        }
+        let p = &mut self.players[i];
+        if way == Some(p.facing.opposite()) && p.has_hugger(now) {
+            p.alien = None;
+            self.sound(Sound::AlienDies);
+        }
+        let p = &mut self.players[i];
+        let amount = if p.is_ghostly(now) { p.half_of(amount) } else { amount };
         p.health = (p.health - amount).max(0);
-        if p.health == 0 {
-            self.tally.players[i].died_at = Some(self.now);
+        let sound = match (p.is_werewolf(), p.health) {
+            _ if p.is_boss() => Sound::BossHurt,
+            (false, _) => Sound::Hurt,
+            (true, 0) => Sound::WolfDies,
+            (true, _) => Sound::WolfHurt,
+        };
+        self.sound(sound);
+        if self.players[i].health == 0 {
+            self.die(i);
         }
-        self.sound(Sound::Hurt);
+    }
+
+    /// Somebody has no health left. In the graveyard that is not the end, but only once.
+    pub fn die(&mut self, i: usize) {
+        self.players[i].health = 0;
+        self.players[i].fell = None;
+        if self.feast.is_some() {
+            return; // which is dealt with when everything is back
+        }
+        if self.players[i].alien.take().is_some() {
+            self.hatch_alien(i);
+        }
+        if self.level == Level::Graveyard && self.players[i].undead.is_none() {
+            return self.turn_undead(i);
+        }
+        self.tally.players[i].died_at = Some(self.now);
+        self.drop_relic(i);
+        self.put_down(i);
+        if self.level.is_coop() {
+            // Nobody else has their detonator, and the others still need the way.
+            for bomb in 0..self.bombs.len() {
+                if self.bombs[bomb].owner == i && self.bombs[bomb].explodes_at.is_none() {
+                    self.set_fuse(bomb, ItemKind::None);
+                }
+            }
+        }
     }
 
     fn random_enemy(&mut self, of: usize) -> Option<usize> {
-        let enemies: Vec<usize> = (0..self.players.len()).filter(|j| *j != of && self.players[*j].is_alive()).collect();
+        let enemies: Vec<usize> = (0..self.players.len()).filter(|j| *j != of && self.players[*j].is_alive() && !self.are_friends(of, *j)).collect();
         if enemies.is_empty() {
             return None;
         }
@@ -525,6 +1148,12 @@ impl World {
             (self.players[i].pos, self.players[i].offset) = (self.players[other].pos, self.players[other].offset);
             (self.players[other].pos, self.players[other].offset) = (here, offset);
             (self.players[i].trail, self.players[other].trail) = (None, None);
+            // The other one may have been flying.
+            for who in [i, other] {
+                if self.is_hole(self.players[who].pos) && !self.players[who].has_angel {
+                    self.land(who, self.players[who].pos);
+                }
+            }
         }
     }
 
@@ -532,11 +1161,29 @@ impl World {
     pub(crate) fn teleport(&mut self, i: usize) {
         let mut to = self.players[i].spawn;
         if self.players[i].pos == to {
-            let Some(enemy) = self.random_enemy(i) else { return };
-            to = self.players[enemy].spawn;
+            if self.level.is_coop() {
+                // All start at the same place, so it leads to somebody.
+                let others: Vec<usize> = (0..self.players.len()).filter(|j| *j != i && self.players[*j].is_alive()).collect();
+                let friends: Vec<usize> = others.iter().copied().filter(|j| self.are_friends(i, *j)).collect();
+                let from = if friends.is_empty() { others } else { friends };
+                let Some(other) = from.get(self.rng.below(from.len().max(1) as u32) as usize) else { return };
+                to = self.players[*other].pos;
+            } else {
+                let Some(enemy) = self.random_enemy(i) else { return };
+                to = self.players[enemy].spawn;
+            }
         }
-        let nearest = self.squares().filter(|(_, s)| s.tile == Tile::Empty).min_by_key(|(p, _)| p.distance(to));
-        self.players[i].pos = nearest.map_or(to, |(p, _)| p);
+        self.land(i, to);
+    }
+
+    /// Puts a player there, or as close as there is room. Never onto a hole, and onto cracks only if there is
+    /// nothing else.
+    pub(crate) fn land(&mut self, i: usize, to: Pos) {
+        let nearest = |floor: Floor| {
+            let is_free = |(p, s): &(Pos, &Square)| s.tile == Tile::Empty && s.floor == floor && !self.has_thing(*p);
+            self.squares().filter(is_free).min_by_key(|(p, _)| p.distance(to)).map(|(p, _)| p)
+        };
+        self.players[i].pos = nearest(Floor::Whole).or_else(|| nearest(Floor::Cracked)).unwrap_or(to);
         (self.players[i].offset, self.players[i].trail) = (Offset::default(), None);
     }
 
@@ -548,6 +1195,29 @@ impl World {
 
     pub(crate) fn add_bomb(&mut self, pos: Pos, owner: usize) {
         self.sound(Sound::ItemOther);
+        let kind = self.players[owner].item.kind;
+        self.put_bomb(pos, owner, false).shelled = kind == ItemKind::BombShell;
+        self.set_fuse(self.bombs.len() - 1, kind);
+        self.tally.players[owner].bombs += 1;
+        if matches!(kind, ItemKind::ShortFuse | ItemKind::RandomFuse | ItemKind::BombShell) {
+            self.used(owner, kind);
+        }
+    }
+
+    /// Lays one that goes through the floor, next to whatever other bombs the player has.
+    pub(crate) fn lay_buster(&mut self, owner: usize) -> bool {
+        let pos = self.players[owner].pos;
+        if self.has_bomb(pos) || self.has_fire(pos) || self.has_thing(pos) || self.is_hole(pos) {
+            return false;
+        }
+        self.players[owner].item.charges -= 1;
+        self.sound(Sound::BusterLaid);
+        self.put_bomb(pos, owner, true);
+        self.set_fuse(self.bombs.len() - 1, ItemKind::BunkerBuster);
+        true
+    }
+
+    fn put_bomb(&mut self, pos: Pos, owner: usize, digs: bool) -> &mut Bomb {
         let id = self.next_bomb_id;
         self.next_bomb_id += 1;
         self.bombs.push(Bomb {
@@ -561,14 +1231,12 @@ impl World {
             kicked: None,
             kick_delay: 0,
             next_kick_move: 0,
+            is_carried: false,
+            shelled: false,
+            digs,
         });
-        let kind = self.players[owner].item.kind;
-        self.set_fuse(self.bombs.len() - 1, kind);
-        self.tally.players[owner].bombs += 1;
-        if matches!(kind, ItemKind::ShortFuse | ItemKind::RandomFuse) {
-            self.used(owner, kind);
-        }
         self.square_mut(pos).bomb = Some(id);
+        self.bombs.last_mut().expect("just made")
     }
 
     fn set_fuse(&mut self, bomb: usize, kind: ItemKind) {
@@ -589,7 +1257,8 @@ impl World {
         let new = self.players[owner].item.kind;
         for i in 0..self.bombs.len() {
             let old = self.bombs[i].kind;
-            if self.bombs[i].owner == owner && old != new && (old == ItemKind::Detonator || new == ItemKind::Detonator) {
+            // Bunker busters are drilling already, and don't wait for anybody.
+            if self.bombs[i].owner == owner && !self.bombs[i].digs && old != new && (old == ItemKind::Detonator || new == ItemKind::Detonator) {
                 self.set_fuse(i, new);
             }
         }
@@ -616,73 +1285,139 @@ impl World {
         self.square_mut(to).bomb = Some(id);
     }
 
+    /// One tile further.
+    /// The same for a wave, which rolls it on as if it had been kicked.
+    pub(crate) fn push_bomb(&mut self, i: usize, dir: Dir) {
+        (self.bombs[i].kick_delay, self.bombs[i].kicked) = (crate::WAVE_MS, Some(dir));
+    }
+    pub(crate) fn carry_bomb(&mut self, i: usize, dir: Dir, pace: i64) {
+        self.bombs[i].kick_delay = pace;
+        if self.smooth {
+            (self.bombs[i].kicked, self.bombs[i].is_carried) = (Some(dir), true);
+        } else {
+            self.roll_bomb(i, self.bombs[i].pos + dir);
+        }
+    }
+
     fn update_bombs(&mut self) {
         let mut i = 0;
         while i < self.bombs.len() {
             let b = &self.bombs[i];
-            if b.explodes_at.is_some_and(|t| t <= self.now) || self.has_fire(b.pos) {
+            if b.explodes_at.is_some_and(|t| t <= self.now) || (self.has_fire(b.pos) && !b.shelled) {
                 let bomb = self.bombs.remove(i);
                 self.explode_bomb(bomb);
                 continue;
             }
-            if self.smooth {
-                self.roll_smoothly(i);
-            } else if let Some(dir) = b.kicked
-                && b.next_kick_move <= self.now
-            {
-                let to = b.pos + dir;
-                if self.bomb_can_enter(to) {
-                    self.roll_bomb(i, to);
-                } else {
-                    self.bombs[i].kicked = None;
-                }
-            }
+            self.roll_on(i);
             i += 1;
+        }
+    }
+
+    pub(crate) fn roll_on(&mut self, i: usize) {
+        let b = &self.bombs[i];
+        if self.smooth {
+            self.roll_smoothly(i);
+        } else if let Some(dir) = b.kicked
+            && b.next_kick_move <= self.now
+        {
+            let to = b.pos + dir;
+            if self.bomb_can_enter(to) {
+                self.roll_bomb(i, to);
+            } else {
+                self.bombs[i].kicked = None;
+            }
+        }
+    }
+
+    /// Explodes the bomb with this number at once, if there is one.
+    pub(crate) fn set_off(&mut self, bomb: Option<u32>) {
+        if let Some(i) = bomb.and_then(|id| self.bombs.iter().position(|b| b.id == id)) {
+            let bomb = self.bombs.remove(i);
+            self.explode_bomb(bomb);
         }
     }
 
     fn explode_bomb(&mut self, bomb: Bomb) {
         let Player { power, has_angel, .. } = self.players[bomb.owner];
         self.events.push(Event::FuseOut(bomb.id));
-        self.sound(if power < 5 { Sound::Firecracker } else { Sound::Bomb });
+        self.sound(match power {
+            _ if bomb.digs => Sound::BusterBlast,
+            ..5 => Sound::Firecracker,
+            _ => Sound::Bomb,
+        });
         let kind = if has_angel { ExplosionKind::Blue } else { ExplosionKind::Normal };
-        self.add_explosion(bomb.pos, power, Shape::Cross, kind);
-        for dir in [Dir::Down, Dir::Up, Dir::Left, Dir::Right] {
-            let shape = if dir.is_vertical() { Shape::Vertical } else { Shape::Horizontal };
-            let (mut at, mut strength) = (bomb.pos, power);
-            loop {
-                at = at + dir;
-                strength -= 1;
-                // Faithful to the original: past the visible flames the blast runs on at zero
-                // strength for the rest of this tick. That harms nobody, but it does set off
-                // younger bombs anywhere along the line.
-                if !self.spread_fire(at, strength, shape, kind) {
-                    break;
-                }
-            }
-        }
+        self.explode(bomb.pos, power, kind);
         self.square_mut(bomb.pos).bomb = None;
         if self.smooth {
             self.release_bomb(bomb.id, bomb.pos);
+        }
+        if bomb.digs {
+            self.dig(bomb.pos);
+        }
+    }
+
+    /// Flames that go from here to all sides.
+    pub(crate) fn explode(&mut self, from: Pos, power: i32, kind: ExplosionKind) {
+        self.hold_up(from);
+        self.derail(from);
+        let burst = self.new_burst();
+        self.add_explosion(from, power, Shape::Cross, kind, Origin { burst, way: None, reach: 0 });
+        for dir in [Dir::Down, Dir::Up, Dir::Left, Dir::Right] {
+            let shape = if dir.is_vertical() { Shape::Vertical } else { Shape::Horizontal };
+            let (mut at, mut strength) = (from, power);
+            loop {
+                at = at + dir;
+                strength -= 1;
+                // In the original, the blast ran on past its flames at zero strength for the rest of this
+                // tick. That harmed nobody, but set off younger bombs anywhere along the line, which
+                // looked like bombs going off for no reason.
+                if strength <= 0 && !self.is_original {
+                    break;
+                }
+                if !self.spread_fire(at, strength, shape, kind, Origin { burst, way: Some(dir), reach: power - strength }) {
+                    break;
+                }
+            }
         }
     }
 
     // --- Fire ------------------------------------------------------------------------------------
 
-    fn add_explosion(&mut self, pos: Pos, strength: i32, shape: Shape, kind: ExplosionKind) {
+    fn new_burst(&mut self) -> u32 {
+        self.next_burst += 1;
+        self.next_burst
+    }
+
+    fn add_explosion(&mut self, pos: Pos, strength: i32, shape: Shape, kind: ExplosionKind, from: Origin) {
         let strength = strength.min(MAX_STRENGTH);
-        self.explosions.push(Explosion { pos, strength, shape, kind, next_fade: self.now + FADE_MS });
-        self.square_mut(pos).fires += 1;
+        let Origin { burst, way, reach } = from;
+        self.explosions.push(Explosion { pos, strength, shape, kind, next_fade: self.now + FADE_MS, burst, way, reach });
+        let sq = self.square_mut(pos);
+        sq.fires += 1;
+        if sq.floor == Floor::Cracked && strength > 0 && sq.tile == Tile::Empty {
+            self.break_floor(pos);
+        }
     }
 
     /// Sets a tile on fire if possible. True if the fire can carry on to the next one.
-    fn spread_fire(&mut self, at: Pos, strength: i32, shape: Shape, kind: ExplosionKind) -> bool {
-        let Some(tile) = self.square(at).map(|s| s.tile) else { return false };
-        if tile == Tile::Barrier {
+    fn spread_fire(&mut self, at: Pos, strength: i32, shape: Shape, kind: ExplosionKind, from: Origin) -> bool {
+        let Some((tile, is_deep)) = self.square(at).map(|s| (s.tile, s.terrain == Terrain::Deep)) else { return false };
+        if is_deep {
+            // Across water and the like.
+            self.add_explosion(at, strength, shape, kind, from);
+            return true;
+        }
+        if tile == Tile::Barrier || self.has_shelled_bomb(at) {
             return false;
         }
-        self.add_explosion(at, strength, shape, kind);
-        tile == Tile::Empty
+        self.add_explosion(at, strength, shape, kind, from);
+        tile == Tile::Empty && !self.has_fixture(at)
+    }
+
+    /// Sets just this tile on fire.
+    pub(crate) fn set_fire(&mut self, at: Pos, strength: i32, shape: Shape, kind: ExplosionKind, way: Option<Dir>) {
+        let burst = self.new_burst();
+        self.spread_fire(at, strength, shape, kind, Origin { burst, way, reach: 1 });
     }
 
     fn update_explosions(&mut self) {
@@ -695,9 +1430,14 @@ impl World {
                         let p = &self.players[i];
                         let immune = p.has_angel && matches!(e.kind, ExplosionKind::Angel | ExplosionKind::Blue);
                         if p.pos == e.pos && !immune {
-                            self.hurt(i, e.strength, e.kind);
+                            self.burn(i, e.strength, e.kind, e.way);
                         }
                     }
+                    if self.has_wolf(e.pos) {
+                        self.hurt_wolf(e.strength, e.kind);
+                    }
+                    let is_here = |pos: Pos, _: Offset| pos == e.pos;
+                    self.hurt_others(is_here, Self::damage(e.strength, e.kind));
                 }
                 e.strength -= 1;
             }
@@ -709,16 +1449,16 @@ impl World {
         self.explosions = list;
     }
 
-    pub(crate) fn fire_beam(&mut self, i: usize, laser: bool) -> Blocked {
-        let Player { pos, facing, .. } = self.players[i];
+    pub(crate) fn fire_beam(&mut self, pos: Pos, facing: Dir, laser: bool) -> Blocked {
         let shape = if facing.is_vertical() { Shape::Vertical } else { Shape::Horizontal };
         let kind = if laser { ExplosionKind::Laser } else { ExplosionKind::Flamethrower };
         let mut at = pos + facing;
         if self.square(at).is_none_or(|s| s.tile == Tile::Barrier) {
             return Blocked::AtOnce;
         }
-        for _ in 0..if laser { 8 } else { 4 } {
-            if !self.spread_fire(at, MAX_STRENGTH, shape, kind) {
+        let burst = self.new_burst();
+        for reach in 1..=if laser { 8 } else { 4 } {
+            if !self.spread_fire(at, MAX_STRENGTH, shape, kind, Origin { burst, way: Some(facing), reach }) {
                 break;
             }
             at = at + facing;
@@ -729,8 +1469,14 @@ impl World {
 
     // --- Rockets ---------------------------------------------------------------------------------
 
-    pub(crate) fn launch_rocket(&mut self, i: usize) {
-        let Some(target) = self.random_enemy(i) else { return };
+    /// False if there is nobody to aim at.
+    pub(crate) fn launch_rocket(&mut self, i: usize) -> bool {
+        let target = match self.random_enemy(i) {
+            Some(target) => target,
+            // It goes for one of those who are no players, whoever is nearest.
+            None if self.level.is_coop() && (self.npcs.iter().any(|n| n.kind.is_foe()) || self.beast().is_some()) => i,
+            None => return false,
+        };
         self.next_rocket_id += 1;
         self.rockets.push(Rocket {
             id: self.next_rocket_id,
@@ -742,8 +1488,35 @@ impl World {
             // Half the speed of whoever fired it.
             move_delay: (exact_step_delay(self.players[i].speed_ups) * 2.0).ceil() as i64,
             last_move: -1000,
+            pace: Rocket::SLOWEST,
+            straight: 0,
             launched_from: Some(self.players[i].pos),
         });
+        true
+    }
+
+    /// Where this rocket wants to go. A werewolf on the board comes before everybody else, but whoever became
+    /// one is safe from their own.
+    pub(crate) fn rocket_goal(&self, r: &Rocket) -> Pos {
+        if let Some(w) = self.wolf.as_ref().filter(|w| w.is_on_board()) {
+            return w.pos;
+        }
+        if self.level.is_coop() {
+            // Whoever is on the board comes before those who are still on their way.
+            let nearest = self.npcs.iter().filter(|n| n.kind.is_foe()).min_by_key(|n| (n.is_entering(self.now), n.pos.distance(r.pos)));
+            return match nearest {
+                Some(alien) if !self.players[r.owner].is_boss() => alien.pos,
+                _ if self.beast().is_some() && !self.players[r.owner].is_boss() => self.beast().map_or(r.pos, |b| b.pos),
+                // Nobody is left for it.
+                _ if r.target == r.owner => r.pos,
+                _ => self.players[r.target].pos,
+            };
+        }
+        if let Some(alien) = self.npcs.iter().find(|n| n.kind == crate::NpcKind::Alien) {
+            return alien.pos;
+        }
+        let is_wolf = |(i, p): &(usize, &Player)| *i != r.owner && p.is_werewolf() && p.is_alive();
+        self.players.iter().enumerate().find(is_wolf).map_or(self.players[r.target].pos, |(_, p)| p.pos)
     }
 
     fn update_rockets(&mut self) {
@@ -759,9 +1532,9 @@ impl World {
         let r = &self.rockets[i];
         let (mut pos, owner) = (r.pos, r.owner);
         if self.now >= r.last_move + r.move_delay {
-            let path = path::find(self, pos, self.players[r.target].pos);
+            let path = path::find(self, pos, self.rocket_goal(r));
             let Some(next) = path.get(1).copied() else {
-                self.explode_rocket(pos, None, Offset::default());
+                self.explode_rocket(pos, None, Offset::default(), None, owner);
                 return false;
             };
             let r = &mut self.rockets[i];
@@ -775,37 +1548,50 @@ impl World {
             || sq.fires > 0
             || matches!(sq.tile, Tile::Block | Tile::Hammered)
             || (sq.tile == Tile::Empty && sq.item.kind != ItemKind::None)
-            || (0..self.players.len()).any(|j| j != owner && self.players[j].pos == pos);
+            || (0..self.players.len()).any(|j| j != owner && self.players[j].pos == pos && !self.are_friends(owner, j))
+            || self.has_wolf(pos);
+        let hit = hit || self.has_npc(pos) || self.has_thing(pos);
         let bomb = sq.bomb;
         if hit {
-            self.explode_rocket(pos, bomb, Offset::default());
+            let heading = self.rockets[i].heading;
+            self.explode_rocket(pos, bomb, Offset::default(), Some(heading), owner);
         }
         !hit
     }
 
     /// Setting off a bomb is only for rockets that ran into one.
-    /// `spot` is where exactly the rocket was, for smooth movement.
-    pub(crate) fn explode_rocket(&mut self, pos: Pos, bomb: Option<u32>, spot: Offset) {
+    /// `spot` is where exactly the rocket was, for smooth movement, and `way` where it was going.
+    pub(crate) fn explode_rocket(&mut self, pos: Pos, bomb: Option<u32>, spot: Offset, way: Option<Dir>, owner: usize) {
         self.sound(Sound::Bomb);
         let sq = self.square(pos).expect("rockets stay on the board");
-        let (tile, has_item) = (sq.tile, sq.item.kind != ItemKind::None);
+        let (tile, has_item) = (sq.tile, !matches!(sq.item.kind, ItemKind::None | ItemKind::WerewolfHead) && !sq.item.kind.is_precious());
         if matches!(tile, Tile::Block | Tile::Hammered) {
-            let item = self.random_item();
+            let item = self.item_inside(pos);
             let sq = self.square_mut(pos);
             sq.tile = Tile::Empty;
             sq.item = item;
+            let i = self.index(pos).expect("on the board");
+            self.maybe_lay_egg(i);
+            // The block takes all of it, even if somebody is pressed against it.
+            return;
         } else if tile == Tile::Empty && has_item {
             self.square_mut(pos).item = Item::new(ItemKind::None, self.now);
         }
-        if let Some(i) = bomb.and_then(|id| self.bombs.iter().position(|b| b.id == id)) {
-            let bomb = self.bombs.remove(i);
-            self.explode_bomb(bomb);
+        if !self.has_shelled_bomb(pos) {
+            self.set_off(bomb);
         }
         for i in 0..self.players.len() {
-            if self.in_rocket_blast(i, pos, spot) {
-                self.hurt(i, ROCKET_DAMAGE, ExplosionKind::Rocket);
+            // It knows its friends, and whose it is.
+            if self.in_rocket_blast(i, pos, spot) && !self.are_friends(owner, i) {
+                self.burn(i, ROCKET_DAMAGE, ExplosionKind::Rocket, way);
             }
         }
+        if self.has_wolf(pos) || self.wolf_touches(spot) {
+            self.hurt_wolf(ROCKET_DAMAGE, ExplosionKind::Rocket);
+        }
+        let smooth = self.smooth;
+        let is_hit = |at: Pos, offset: Offset| at == pos || smooth && crate::smooth::close(spot, crate::smooth::spot(at, offset));
+        self.hurt_others(is_hit, ROCKET_DAMAGE);
     }
 
     // --- Angel of Death --------------------------------------------------------------------------
@@ -840,16 +1626,19 @@ impl World {
     }
 
     /// Clears a strip five tiles wide from top to bottom, barriers included.
-    fn angel_fire(&mut self, target: Pos) {
+    pub(crate) fn angel_fire(&mut self, target: Pos) {
         self.sound(Sound::AngelFire);
+        let burst = self.new_burst();
         for x in (target.x - 2).max(0)..=(target.x + 2).min(self.width - 1) {
             for y in 0..self.height {
                 let pos = Pos::new(x, y);
                 let empty = Item::new(ItemKind::None, self.now);
                 let sq = self.square_mut(pos);
                 sq.tile = Tile::Empty;
-                sq.item = empty;
-                self.add_explosion(pos, MAX_STRENGTH, Shape::Vertical, ExplosionKind::Angel);
+                if sq.item.kind != ItemKind::WerewolfHead {
+                    sq.item = empty;
+                }
+                self.add_explosion(pos, MAX_STRENGTH, Shape::Vertical, ExplosionKind::Angel, Origin { burst, way: None, reach: 0 });
             }
         }
     }
@@ -878,6 +1667,9 @@ impl World {
         if self.smooth {
             self.settle();
         }
+        // This one always glides.
+        self.wolf.iter_mut().for_each(|w| w.offset = Offset::default());
+        self.npcs.iter_mut().for_each(|n| n.offset = Offset::default());
         // Try again if the living players ended up walled off from each other.
         for _ in 0..25 {
             self.shuffle();
@@ -908,6 +1700,9 @@ impl World {
                 self.bombs.iter_mut().for_each(|e| swap(&mut e.pos));
                 self.explosions.iter_mut().for_each(|e| swap(&mut e.pos));
                 self.players.iter_mut().for_each(|e| swap(&mut e.pos));
+                self.wolf.iter_mut().for_each(|e| swap(&mut e.pos));
+                self.npcs.iter_mut().for_each(|e| swap(&mut e.pos));
+                self.things.iter_mut().for_each(|e| swap(&mut e.pos));
             }
         }
     }
@@ -969,6 +1764,19 @@ impl World {
         out(self.quake.as_ref().map_or(-1, |q| q.shuffled as i64));
         if self.smooth {
             self.write_offsets(out);
+        }
+        if !self.is_original {
+            self.write_wolf(out);
+            self.write_news(out);
+            self.write_coop(out);
+            self.write_threats(out);
+        }
+    }
+
+    /// For tests and tools: takes away everything that can be broken.
+    pub fn clear_blocks(&mut self) {
+        for square in self.squares.iter_mut().filter(|s| s.tile != Tile::Barrier) {
+            square.tile = Tile::Empty;
         }
     }
 

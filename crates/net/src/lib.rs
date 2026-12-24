@@ -26,7 +26,7 @@ pub use host::Host;
 pub use name::{LONGEST_NAME, PlayerName, is_allowed};
 pub use wire::{Device, Found, NOBODY, Names, Pick, Seat, THE_HOST, ask, found};
 
-use boomboom_rules::{Config, Level, MAX_PLAYERS, PlayerInput, Rng, World};
+use boomboom_rules::{Config, Experiments, Level, MAX_PLAYERS, PlayerInput, Rng, World};
 use std::{
     hash::{BuildHasher, Hasher},
     sync::OnceLock,
@@ -85,12 +85,14 @@ pub fn version() -> u64 {
     static VERSION: OnceLock<u64> = OnceLock::new();
     *VERSION.get_or_init(|| {
         let mut sum = wire::PROTOCOL;
-        for smooth in [false, true] {
-            let mut world = World::new(Config { level: Level::Temple, players: 4, width: 9, height: 7, veteran: false, smooth }, 5);
-            for kind in boomboom_rules::ItemKind::ALL {
-                for x in 0..9 {
-                    world.place_item(boomboom_rules::Pos::new(x, kind as i32 % 7), kind);
-                }
+        let (none, all) = (Experiments::NONE, Experiments::ALL);
+        let rounds = [(Level::Temple, none), (Level::Woods, none), (Level::Graveyard, none), (Level::Planet, none), (Level::PlanetCoop, none), (Level::PirateCoop, none), (Level::DragonCoop, none), (Level::TrainCoop, none), (Level::ValleyCoop, none), (Level::ToyCoop, none), (Level::FactoryCoop, none), (Level::TempleCoop, none), (Level::SkyCoop, none), (Level::CarnivalCoop, none), (Level::Temple, all), (Level::Graveyard, all)];
+        for ((level, experiments), smooth) in rounds.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            let mut world = World::new(Config { level, players: 4, width: 9, height: 7, veteran: false, smooth, experiments, rates: Default::default(), bots: Default::default() }, 5);
+            world.close_eyes();
+            for i in 0..63 {
+                let kinds = boomboom_rules::ItemKind::ALL;
+                world.place_item(boomboom_rules::Pos::new(i / 7, i % 7), kinds[i as usize % kinds.len()]);
             }
             let mut rng = Rng::new(6);
             let mut inputs = [PlayerInput::default(); 4];

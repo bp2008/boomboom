@@ -7,13 +7,12 @@ use crate::{
     input::{Input, Press},
     names::Naming,
     online::Party,
-    players::{Hand, PATIENCE, Source, slot_of, stand_up},
+    players::{Hand, PATIENCE, Source, is_bot, slot_of, stand_up},
     round::call,
     settings::Settings,
 };
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
-use boomboom_net::PlayerName;
-use boomboom_rules::{MAX_PLAYERS, most_players, spawns};
+use boomboom_rules::{MAX_PLAYERS, Skill, most_players, spawns};
 
 /// Per second, with a stick pushed all the way.
 const SPEED: f32 = 1100.0;
@@ -31,8 +30,10 @@ struct Pointer {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Slot(usize),
-    /// The head of a card, which leads to a name.
+    /// The button on a card that leads to a name, or that puts a bot there.
     Name(usize),
+    /// The box for names that belong to the slots.
+    BySlot,
     Bench,
     Done,
 }
@@ -47,6 +48,8 @@ pub struct Roster {
     doomed: Option<(usize, f32)>,
     /// That has happened, for somebody else to see to.
     pub removed: Option<usize>,
+    /// Names are to belong to something else, which is for somebody else to see to as well.
+    pub is_swapped: bool,
     /// Somebody says who they are. Everything else waits meanwhile.
     pub naming: Option<Naming>,
 }
@@ -60,9 +63,13 @@ fn card(slot: usize) -> Rect {
     let top = 958.0 - row * (CARD.y + GAP);
     Rect::new(left, top - CARD.y, left + CARD.x, top)
 }
-fn head(slot: usize) -> Rect {
+/// For the name, in the head of a card.
+fn button(slot: usize) -> Rect {
     let card = card(slot);
-    Rect::new(card.min.x, card.max.y - 66.0, card.max.x, card.max.y)
+    Rect::new(card.max.x - 150.0, card.max.y - 57.0, card.max.x - 10.0, card.max.y - 9.0)
+}
+fn by_slot() -> Rect {
+    Rect::new(card(3).min.x - 90.0, 978.0, card(3).max.x, 1036.0)
 }
 fn bench() -> Rect {
     Rect::new(card(0).min.x, 96.0, card(6).max.x, 266.0)
@@ -76,9 +83,11 @@ fn spot(at: Vec2) -> Option<Spot> {
         Some(Spot::Done)
     } else if bench().contains(at) {
         Some(Spot::Bench)
+    } else if by_slot().contains(at) {
+        Some(Spot::BySlot)
     } else {
         let slot = (0..MAX_PLAYERS).find(|i| card(*i).contains(at))?;
-        Some(if head(slot).contains(at) { Spot::Name(slot) } else { Spot::Slot(slot) })
+        Some(if button(slot).contains(at) { Spot::Name(slot) } else { Spot::Slot(slot) })
     }
 }
 
@@ -86,6 +95,10 @@ impl Roster {
     /// Nobody has moved yet.
     pub fn open(&mut self) {
         *self = Roster::default();
+    }
+    #[cfg(test)]
+    pub fn go_to_name(&mut self, source: Source, slot: usize) {
+        self.pointers.iter_mut().filter(|p| p.source == source).for_each(|p| p.at = button(slot).center());
     }
     /// `at` counts from the corner of the 1920 x 1080 in the middle.
     pub fn point(&mut self, at: Vec2, input: &Input, settings: &Settings) {
@@ -155,12 +168,26 @@ impl Roster {
             (Spot::Done, _) => return true,
             (Spot::Bench, Some(who)) => stand_up(&mut input.seats, who),
             (Spot::Bench, None) => {}
+            (Spot::BySlot, _) => self.is_swapped = true,
+            (Spot::Name(slot), _) if can_have_bot(input, party, slot) => input.seats[slot] = next_bot(slot, input.seats[slot]),
+            (Spot::Slot(slot), None) if is_bot(&input.seats, slot) => input.seats[slot] = next_bot(slot, input.seats[slot]),
             // Only the mouse may speak for others.
             (Spot::Name(slot), None) if input.seats[slot].is_some() => {
                 self.naming = input.seats[slot].map(|source| Naming::new(source, input, settings, now));
             }
             (Spot::Slot(slot) | Spot::Name(slot), _) => match (input.seats[slot], who) {
-                (Some(there), Some(who)) if there == who => self.naming = Some(Naming::new(who, input, settings, now)),
+                (Some(there), Some(who)) if there == who => {
+                    if matches!(spot, Spot::Name(_)) {
+                        self.naming = Some(Naming::new(who, input, settings, now));
+                    } else {
+                        // Too easy to do by accident, right after taking the place.
+                        self.note = Some(("This is your place.  To change your name, point at \"Name\" on it.".into(), now + NOTE_SECONDS));
+                    }
+                }
+                (Some(there), Some(who)) if !there.is_person() => {
+                    stand_up(&mut input.seats, who);
+                    input.seats[slot] = Some(who);
+                }
                 (Some(there), _) if self.is_idle(there, now) => stand_up(&mut input.seats, there),
                 (Some(there), _) => self.note = Some((format!("{} is in use.", there.name()), now + NOTE_SECONDS)),
                 (None, _) if party.is_host && party.seats[slot].is_some() => {
@@ -200,12 +227,13 @@ impl Roster {
             let face = if is_dim { [0.03, 0.03, 0.06, 1.0] } else { [0.1, 0.11, 0.2, 1.0] };
             boxed(canvas, area, edge, face);
         };
-        let (own_names, nobody) = (input.names(), PlayerName::default());
+        let own_names = input.names();
         for slot in 0..MAX_PLAYERS {
             let area = card(slot);
             let area = Rect::from_corners(area.min + corner, area.max + corner);
             let remote = party.seats[slot].as_deref().filter(|_| party.is_host && input.seats[slot].is_none());
             let (who, is_idle) = match (input.seats[slot], remote) {
+                (Some(Source::Bot(..)), _) => ("Computer".into(), false),
                 (Some(source), _) => (source.name(), self.is_idle(source, now)),
                 (None, Some(remote)) => (format!("Other computer ({remote})"), false),
                 (None, None) => ("Free".into(), false),
@@ -215,17 +243,38 @@ impl Roster {
             let light = if is_free { 0.35 } else { 1.0 };
             canvas.fill(area.min.x + 4.0, area.max.y - 62.0, CARD.x - 8.0, 58.0, fade(METER_COLOURS[slot], light));
             let is_here = input.seats[slot].is_some();
-            let name = call(slot, if is_here { &own_names[slot] } else if remote.is_some() { &party.names[slot] } else { &nobody });
+            let name = call(slot, if is_here { &own_names[slot] } else if remote.is_some() { &party.names[slot] } else { &input.slot_names[slot] });
             let middle_of_head = area.max.y - 33.0;
-            let scale = font.fit(&name, if is_here { 262.0 } else { 380.0 }, 0.52);
+            let label = match input.seats[slot] {
+                _ if can_have_bot(input, party, slot) => Some("Bot"),
+                Some(_) => Some("Name"),
+                None => None,
+            };
+            let scale = font.fit(&name, if label.is_some() { 238.0 } else { 380.0 }, 0.52);
             font.draw_scaled(canvas, &name, area.min.x + 20.0, middle_of_head + font.cap * scale / 2.0, scale, fade(WHITE, light.max(0.6)));
-            if is_here {
+            if let Some(label) = label {
                 let is_on = hovered.iter().any(|h| h.0 == Spot::Name(slot));
-                let button = Rect::new(area.max.x - 122.0, area.max.y - 54.0, area.max.x - 12.0, area.max.y - 12.0);
-                let size = button.size();
-                canvas.fill(button.min.x, button.min.y, size.x, size.y, if is_on { WHITE } else { [0.0, 0.0, 0.0, 0.45] });
-                let at = button.center() + Vec2::new(-font.width("Name"), font.cap) * 0.4 / 2.0;
-                font.draw_scaled(canvas, "Name", at.x, at.y, 0.4, if is_on { [0.0, 0.0, 0.0, 1.0] } else { WHITE });
+                let button = button(slot);
+                let button = Rect::from_corners(button.min + corner, button.max + corner);
+                let (edge, face, ink) = if is_on { ([0.0, 0.0, 0.0, 1.0], WHITE, [0.0, 0.0, 0.0, 1.0]) } else { ([0.8, 0.8, 0.86, 1.0], [0.07, 0.07, 0.13, 1.0], WHITE) };
+                boxed(canvas, button, edge, face);
+                if label == "Name" {
+                    let pencil = crate::canvas::Region { picture: Picture::Pencil, rect: None };
+                    canvas.draw(pencil, button.min.x + 12.0, button.center().y - 14.0, 28.0, 28.0, ink);
+                } else {
+                    // A plus, or an arrow to the next kind.
+                    let middle = Vec2::new(button.min.x + 26.0, button.center().y);
+                    if is_here {
+                        let plain = crate::canvas::Region { picture: Picture::Plain, rect: None };
+                        for (turn, side) in [(45.0, 4.5), (-45.0, -4.5)] {
+                            canvas.draw_turned(plain, middle.x - 9.0, middle.y - 2.5 - side, 18.0, 5.0, turn, ink);
+                        }
+                    } else {
+                        canvas.fill(middle.x - 11.0, middle.y - 2.5, 22.0, 5.0, ink);
+                        canvas.fill(middle.x - 2.5, middle.y - 11.0, 5.0, 22.0, ink);
+                    }
+                }
+                font.draw_scaled(canvas, label, button.min.x + 48.0, button.center().y + font.cap * 0.42 / 2.0, 0.42, ink);
             }
             let person = Vec2::new(area.min.x + 14.0, area.min.y + 64.0);
             if is_free {
@@ -245,6 +294,21 @@ impl Roster {
         }
 
         let area = |r: Rect| Rect::from_corners(r.min + corner, r.max + corner);
+        let choice = area(by_slot());
+        let tick = Rect::from_corners(choice.min + 11.0, choice.min + Vec2::new(47.0, 47.0));
+        frame(canvas, choice, Spot::BySlot, true);
+        boxed(canvas, tick, [0.8, 0.8, 0.86, 1.0], [0.0, 0.0, 0.0, 1.0]);
+        if input.by_slot {
+            // Two strokes of a tick.
+            for (from, to) in [(Vec2::new(8.0, 18.0), Vec2::new(15.0, 10.0)), (Vec2::new(14.0, 10.0), Vec2::new(28.0, 27.0))] {
+                let (way, middle) = (to - from, tick.min + (from + to) / 2.0);
+                let size = Vec2::new(way.length() + 3.0, 5.0);
+                let plain = crate::canvas::Region { picture: Picture::Plain, rect: None };
+                canvas.draw_turned(plain, middle.x - size.x / 2.0, middle.y - size.y / 2.0, size.x, size.y, way.to_angle().to_degrees(), WHITE);
+            }
+        }
+        font.draw_scaled(canvas, "Names follow player numbers", tick.max.x + 14.0, choice.center().y + font.cap * 0.44 / 2.0, 0.44, WHITE);
+
         let (rest, out) = (area(bench()), area(done()));
         frame(canvas, rest, Spot::Bench, true);
         font.draw_scaled(canvas, "Not Playing", rest.min.x + 20.0, rest.max.y - 20.0, 0.5, WHITE);
@@ -258,7 +322,7 @@ impl Roster {
             Some((note, _)) => note.as_str(),
             None if party.is_guest => "The host decides who gets which character.",
             None if input.known().next().is_none() => "Press any button of a controller, or a key such as W, A, S or D.",
-            None => "Bomb button: take a place, name yourself there, or free that of an idle device.  Item button: leave.",
+            None => "Bomb button: take a place, press \"Name\" on yours, press \"Bot\" on a free one, or free that of an idle device.  Item button: leave.",
         };
         font.draw_scaled(canvas, help, middle - font.width(help) * 0.22, corner.y + 60.0, 0.44, WHITE);
 
@@ -274,6 +338,21 @@ impl Roster {
             draw_hand(canvas, font, corner + p.at, Points::Up, colour(slot_of(&input.seats, p.source)), &p.source.name(), strength);
         }
     }
+}
+
+/// Only the host of a game has bots, or whoever plays without others.
+fn can_have_bot(input: &Input, party: &Party, slot: usize) -> bool {
+    let is_free = input.seats[slot].is_none() && !(party.is_host && party.seats[slot].is_some());
+    !party.is_guest && (is_free || is_bot(&input.seats, slot))
+}
+
+/// From nobody through all of them back to nobody.
+fn next_bot(slot: usize, now: Option<Source>) -> Option<Source> {
+    let next = match now {
+        Some(Source::Bot(_, skill)) => skill as usize + 1,
+        _ => 0,
+    };
+    Skill::ALL.get(next).map(|skill| Source::Bot(slot, *skill))
 }
 
 fn fade(colour: Rgba, strength: f32) -> Rgba {
@@ -364,8 +443,8 @@ fn bar(p: Vec2, a: Vec2, b: Vec2, radius: f32) -> f32 {
     p.distance(a + (b - a) * along) - radius
 }
 
-/// Draws the hand, as nobody else has: once for the outline and once for what is inside.
-pub fn pictures() -> [Image; 2] {
+/// Draws the hand, as nobody else has: once for the outline and once for what is inside. And a pencil, and a disc.
+pub fn pictures() -> [Image; 4] {
     const SIZE: usize = 128;
     let v = Vec2::new;
     // Seen from the back, the finger up, with the other fingers folded and the thumb to the left.
@@ -402,7 +481,17 @@ pub fn pictures() -> [Image; 2] {
     };
     let edge = draw(&|p| (1.0, 5.0 - shape(p)));
     let inside = draw(&|p| (0.45 + 0.55 * (lines(p) + 0.5).clamp(0.0, 1.0), 0.5 - shape(p)));
-    [edge, inside]
+    // From its tip at the bottom left to the rubber, with gaps between the parts.
+    let pencil = draw(&|p| {
+        let way = v(1.0, -1.0).normalize();
+        let (along, across) = ((p - v(10.0, 118.0)).dot(way), (p - v(10.0, 118.0)).perp_dot(way).abs());
+        let part = |from: f32, to: f32| (from - along).max(along - to).max(across - 17.0);
+        let tip = (along - 33.0).max((across - along * 0.5) * 0.9);
+        (1.0, 0.5 - tip.min(part(39.0, 112.0)).min(part(118.0, 138.0)))
+    });
+    // Its edge is soft, as it is always drawn much smaller.
+    let disc = draw(&|p| (1.0, (64.0 - p.distance(v(64.0, 64.0))) / 5.0));
+    [edge, inside, pencil, disc]
 }
 
 #[cfg(test)]
@@ -429,7 +518,8 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_sticks_out() {
-        let all: Vec<Rect> = (0..MAX_PLAYERS).map(card).chain([bench(), done()]).collect();
+        let all: Vec<Rect> = (0..MAX_PLAYERS).map(card).chain([bench(), done(), by_slot()]).collect();
+        assert!((0..MAX_PLAYERS).all(|i| card(i).union(button(i)) == card(i)));
         for (i, a) in all.iter().enumerate() {
             assert!(a.min.min_element() >= 0.0 && a.max.x <= 1920.0 && a.max.y <= 1080.0, "{a:?}");
             assert!(all[..i].iter().all(|b| a.intersect(*b).is_empty()), "{i}");
@@ -457,6 +547,50 @@ mod tests {
         assert_eq!(input.seated(), 0);
         go(&mut roster, PAD, done().center());
         assert!(press(&mut input, &mut roster, PAD, Press::Bomb, 8.0));
+    }
+
+    #[test]
+    fn only_the_button_leads_to_a_name() {
+        let (mut input, mut roster) = two();
+        let mut press = |roster: &mut Roster, at: Vec2| {
+            go(roster, PAD, at);
+            roster.press(&mut input, &Settings::default(), &Party::default(), Hand::Source(PAD), Press::Bomb, 1.0);
+            roster.naming.take().map(|n| n.source)
+        };
+        let beside = Vec2::new(card(1).min.x + 30.0, button(1).center().y);
+        assert_eq!([card(1).center(), beside].map(|at| press(&mut roster, at)), [None, None]);
+        assert_eq!(press(&mut roster, button(1).center()), Some(PAD));
+        // Not for others.
+        assert_eq!(press(&mut roster, button(0).center()), None);
+        assert!(!roster.is_swapped);
+        assert_eq!(press(&mut roster, by_slot().center()), None);
+        assert!(roster.is_swapped);
+        assert_eq!(input.seats[1], Some(PAD));
+    }
+
+    #[test]
+    fn free_places_can_have_bots() {
+        let (mut input, mut roster) = two();
+        let mut press = |input: &mut Input, party: &Party, hand: Hand, at: Vec2| {
+            go(&mut roster, PAD, at);
+            roster.point(at, input, &Settings::default());
+            roster.press(input, &Settings::default(), party, hand, if hand == Hand::Desk { Press::Click } else { Press::Bomb }, 9.0);
+            input.seats[4]
+        };
+        let (pad, alone) = (Hand::Source(PAD), Party::default());
+        let kinds = [0; 4].map(|_| press(&mut input, &alone, pad, button(4).center()));
+        assert_eq!(kinds, [Some(Skill::Easy), Some(Skill::Medium), Some(Skill::Hard), None].map(|s| s.map(|s| Source::Bot(4, s))));
+        // The mouse can press anywhere on it.
+        press(&mut input, &alone, Hand::Desk, button(4).center());
+        assert_eq!(press(&mut input, &alone, Hand::Desk, card(4).center()), Some(Source::Bot(4, Skill::Medium)));
+        assert_eq!(input.names()[4].to_string(), "Medium bot");
+        // Whoever wants the place gets it.
+        assert_eq!(press(&mut input, &alone, pad, card(4).center()), Some(PAD));
+        assert_eq!(input.seats[1], None);
+        // Guests have no say in it.
+        input.seats[4] = None;
+        press(&mut input, &Party { is_guest: true, ..default() }, Hand::Desk, button(4).center());
+        assert_eq!(input.seats[4], None);
     }
 
     #[test]

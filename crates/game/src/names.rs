@@ -4,8 +4,10 @@
 use crate::{
     canvas::{Canvas, Font, Fonts, Rgba, WHITE},
     input::{Input, Press},
-    players::{Hand, PATIENCE, Source, slot_of},
+    menu::Menu,
+    players::{Hand, Keys, PATIENCE, Source, slot_of},
     pointers::{boxed, colour},
+    round::Round,
     settings::Settings,
 };
 use bevy::prelude::*;
@@ -107,7 +109,7 @@ impl Naming {
         let start = if self.is_old { String::new() } else { self.text.to_lowercase() };
         let mut known: Vec<PlayerName> = vec![];
         let played = settings.scores.named.iter().filter(|r| r.is_local).map(|r| r.name);
-        for name in played.chain(settings.keyboard_names) {
+        for name in played.chain(settings.slot_names) {
             let is_new = !name.is_empty() && !known.iter().any(|k| k.is_same(&name));
             if is_new && name.to_string().to_lowercase().starts_with(&start) && self.other(&name, input).is_none() {
                 known.push(name);
@@ -259,7 +261,10 @@ impl Naming {
             let scale = font.fit(text, width, scale);
             font.draw_scaled(canvas, text, corner.x + x, corner.y + middle + font.cap * scale / 2.0, scale, colour);
         };
-        let title = format!("Who plays with {}?", self.source.name());
+        let title = match slot_of(&input.seats, self.source).filter(|_| input.by_slot) {
+            Some(slot) => format!("Who is Player {}?", slot + 1),
+            None => format!("Who plays with {}?", self.source.name()),
+        };
         left(canvas, &title, FIELD.min.x, 914.0, FIELD.width(), 0.6, WHITE);
         let grey = [0.62, 0.62, 0.7, 1.0];
         left(canvas, "Has played here", Key::Known(0).place().min.x, 844.0, 460.0, 0.42, grey);
@@ -314,23 +319,63 @@ fn write_in(canvas: &mut Canvas, font: &Font, text: &str, area: Rect, scale: f32
 
 /// Gives this name to somebody here. If somebody who does not play has it, they lose it.
 pub fn give(input: &mut Input, settings: &mut Settings, source: Source, name: PlayerName) {
-    for other in input.known().chain(crate::players::Keys::ALL.map(Source::Keys)).collect::<Vec<_>>() {
-        if other != source && input.name(other).is_same(&name) {
-            input.set_name(other, PlayerName::default());
-        }
-    }
-    input.set_name(source, name);
+    assign(input, source, name);
     if !name.is_empty() {
         settings.scores.meet(name, true);
     }
-    settings.keyboard_names = crate::players::Keys::ALL.map(|k| input.name(Source::Keys(k)));
+    remember(input, settings);
+}
+
+fn assign(input: &mut Input, source: Source, name: PlayerName) {
+    if input.by_slot {
+        input.slot_names.iter_mut().filter(|n| n.is_same(&name)).for_each(|n| *n = PlayerName::default());
+    } else {
+        for other in input.known().chain(Keys::ALL.map(Source::Keys)).collect::<Vec<_>>() {
+            if other != source && input.name(other).is_same(&name) {
+                input.forget_name(other);
+            }
+        }
+    }
+    input.set_name(source, name);
+}
+
+fn remember(input: &Input, settings: &mut Settings) {
+    (settings.names_by_slot, settings.slot_names) = (input.by_slot, input.slot_names);
     settings.save();
+}
+
+/// Keeps the names of the slots until the next time the game is started. A name that was there from last time
+/// stays with its slot at first, as controllers are not always switched on in the same order, and people
+/// may have to change places. Once they have played a round with it, it is theirs and goes along with them.
+pub fn keep(mut input: ResMut<Input>, mut settings: ResMut<Settings>, menu: Res<Menu>, round: Res<Round>) {
+    if menu.is_playing() && round.rules.is_some() && !input.by_slot {
+        for source in input.sources.into_iter().flatten() {
+            let name = input.name(source);
+            if !name.is_empty() && !input.has_own_name(source) {
+                assign(&mut input, source, name);
+            }
+        }
+    }
+    input.name_slots();
+    if settings.slot_names != input.slot_names {
+        remember(&input, &mut settings);
+    }
+}
+
+/// Lets names belong to the slots, or again to what somebody plays with. Those who are there and have a
+/// name keep it.
+pub fn swap_owner(input: &mut Input, settings: &mut Settings) {
+    let here: Vec<(Source, PlayerName)> = input.seats.iter().flatten().map(|s| (*s, input.name(*s))).filter(|n| !n.1.is_empty()).collect();
+    input.by_slot = !input.by_slot;
+    for (source, name) in here {
+        assign(input, source, name);
+    }
+    remember(input, settings);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::players::Keys;
 
     const PAD: Source = Source::Pad(0);
     const WASD: Source = Source::Keys(Keys::Wasd);
@@ -446,7 +491,68 @@ mod tests {
         input.seats[0] = None;
         assert_eq!(naming.press(&input, &settings, Hand::Desk, Press::Enter, 0.0), Some(Answer::Name(PlayerName::new("BEN"))));
         give(&mut input, &mut settings, PAD, PlayerName::new("BEN"));
-        assert!(input.name(WASD).is_empty() && settings.keyboard_names[0].is_empty());
+        assert!(input.name(WASD).is_empty() && settings.slot_names[0].is_empty());
+    }
+
+    #[test]
+    fn names_can_belong_to_the_slots() {
+        let (mut input, mut settings) = two();
+        let show = |input: &Input| input.names()[..3].iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        give(&mut input, &mut settings, PAD, PlayerName::new("Anna"));
+        // They go along with the controller.
+        input.seats.swap(1, 2);
+        assert_eq!(show(&input), ",,Anna");
+        // Nobody loses theirs by the change, but from now on it stays where it is.
+        swap_owner(&mut input, &mut settings);
+        assert_eq!((show(&input).as_str(), settings.names_by_slot), (",,Anna", true));
+        input.seats.swap(1, 2);
+        assert_eq!(show(&input), ",,");
+        assert_eq!(input.slot_names[2], PlayerName::new("Anna"));
+        // A name is only there once, also if nobody has that slot now.
+        give(&mut input, &mut settings, PAD, PlayerName::new("ANNA"));
+        assert_eq!((show(&input).as_str(), input.slot_names[2].is_empty()), (",ANNA,", true));
+        input.seats[2] = Some(Source::Pad(1));
+        give(&mut input, &mut settings, Source::Pad(1), PlayerName::new("Ben"));
+        // Both are there the next time, whatever they play with then.
+        let mut later = Input::with_names(&Settings { ..settings.clone() });
+        (later.seats[1], later.seats[2]) = (Some(Source::Pad(4)), Some(WASD));
+        assert_eq!(show(&later), ",ANNA,Ben");
+        // And back again.
+        swap_owner(&mut input, &mut settings);
+        input.seats.swap(0, 2);
+        input.name_slots();
+        assert_eq!((show(&input).as_str(), settings.names_by_slot), ("Ben,ANNA,", false));
+    }
+
+    #[test]
+    fn slots_are_called_like_last_time() {
+        let show = |input: &Input| input.names()[..4].iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let (mut input, mut settings) = two();
+        give(&mut input, &mut settings, WASD, PlayerName::new("Anna"));
+        give(&mut input, &mut settings, PAD, PlayerName::new("Ben"));
+        // Whoever goes is still remembered, but nobody is in two places.
+        input.seats[0] = None;
+        input.seats.swap(1, 2);
+        input.name_slots();
+        assert_eq!(input.slot_names[..3], ["Anna", "", "Ben"].map(PlayerName::new));
+        remember(&input, &mut settings);
+
+        // The next time it does not matter what anybody plays with.
+        let mut later = Input::with_names(&settings);
+        let pads = [0, 1, 2].map(Source::Pad);
+        (later.seats[0], later.seats[2]) = (Some(pads[0]), Some(WASD));
+        assert_eq!(show(&later), "Anna,,Ben,");
+        // They were in the wrong places. One steps aside so that they can change.
+        later.seats = default();
+        later.seats[3] = Some(pads[0]);
+        later.name_slots();
+        assert_eq!(show(&later), ",,,");
+        (later.seats[0], later.seats[2], later.seats[3]) = (Some(WASD), Some(pads[0]), None);
+        later.name_slots();
+        assert_eq!(show(&later), "Anna,,Ben,");
+        // Who wants no name has none, and that is remembered as well.
+        give(&mut later, &mut settings, WASD, PlayerName::default());
+        assert_eq!((show(&later).as_str(), settings.slot_names[0].is_empty()), (",,Ben,", true));
     }
 
     #[test]

@@ -19,3 +19,10 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+# The largest ones. In one piece each, they keep a single processor core busy for up to two minutes while
+# all others wait. "lto" still inlines across the pieces, and the game was measured to be as fast.
+[profile.dist.package]
+boomboom.codegen-units = 16
+bevy_pbr.codegen-units = 16
+bevy_render.codegen-units = 16
+bevy_sprite_render.codegen-units = 16

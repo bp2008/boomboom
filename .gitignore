@@ -2,6 +2,9 @@
 /dist/
 /target/
 
+# What Python keeps from the scripts that make sounds
+__pycache__/
+
 # Settings of editors
 .idea/
 .vs/

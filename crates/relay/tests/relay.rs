@@ -169,8 +169,8 @@ impl Computer {
     }
     fn start(&mut self) {
         let host = self.host.as_mut().unwrap();
-        let config = Config { level: Level::Temple, players: host.players(), width: 13, height: 9, veteran: false, smooth: true };
-        host.start(config, 9);
+        let config = Config { level: Level::Temple, players: host.players(), width: 13, height: 9, veteran: false, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
+        host.start(config, 9, [0, 0]);
         self.world = Some(World::new(config, 9));
     }
 }

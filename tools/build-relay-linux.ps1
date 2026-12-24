@@ -2,8 +2,8 @@
 # does the same.
 param([switch]$Arm)
 . "$PSScriptRoot\build.ps1"
-Invoke-Build {
-    $arch = if ($Arm) { 'aarch64' } else { 'x86_64' }
+$arch = if ($Arm) { 'aarch64' } else { 'x86_64' }
+Invoke-Build "boomboom-relay-linux-$arch.tar.gz" {
     $target = "$arch-unknown-linux-musl"
     if ((& rustup target list --installed) -notcontains $target) {
         "Rust's part for $target is missing. This downloads it once."

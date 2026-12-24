@@ -2,10 +2,11 @@
 //! made when something is first drawn, which would otherwise leave the first round black for a while.
 
 use super::{
-    Belongs, make,
+    Belongs, creatures, make, moon,
     kit::{Kit, Metal},
     scenery,
     stage::solid,
+    tracks,
 };
 use crate::settings::{Quality, Settings};
 use bevy::{
@@ -62,6 +63,7 @@ pub fn warm_up(
     settings: Res<Settings>,
     kit: Option<Res<Kit>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut skies: ResMut<Assets<moon::NightSky>>,
 ) {
     let Some(kit) = kit.filter(|_| settings.scene && !warm.is_ready(&settings)) else {
         if let Some(samples) = warm.samples.take() {
@@ -86,6 +88,7 @@ pub fn warm_up(
             (ball, &kit.eyes),
             (&kit.ring, &kit.halo_gold),
             (&kit.rod, &kit.beam),
+            (ball, &kit.ember),
             (&kit.hull, &kit.steel),
             (chunk, &kit.ice),
             (&kit.items[0], &kit.art_lit),
@@ -93,14 +96,21 @@ pub fn warm_up(
         ] {
             put(mesh, material);
         }
+        for (mesh, material) in creatures::samples(&kit) {
+            commands.spawn((solid(&mesh, &material, Transform::default()), ChildOf(root)));
+        }
+        commands.spawn((Mesh3d(meshes.add(moon::dome())), MeshMaterial3d(skies.add(moon::sky(Vec4::ZERO))), NotShadowCaster, ChildOf(root)));
+        commands.spawn((Transform::default(), Visibility::Inherited, ChildOf(root))).with_children(|p| kit.pelt.trophy(p));
+        let print = meshes.add(tracks::mesh(&[(Vec3::ZERO, 0.0, 1.0)]));
+        commands.spawn((solid(&print, &kit.track, Transform::from_rotation(Quat::from_rotation_x(0.8))), NotShadowCaster, ChildOf(root)));
         let ground = meshes.add(make::ground(Vec2::ONE, 4.0));
         for theme in &kit.themes {
             for model in [&theme.blocks[0], &theme.barriers[0], &theme.hammered] {
-                scenery::put(&mut commands, root, model, Transform::default(), false);
+                scenery::put(&mut commands, root, model, Transform::default(), false, true);
             }
             if let Some(s) = &theme.scenery {
                 for model in s.border.iter().take(1).chain(s.lamp.iter().map(|l| &l.model)).chain(s.back.iter().take(1)) {
-                    scenery::put(&mut commands, root, model, Transform::default(), false);
+                    scenery::put(&mut commands, root, model, Transform::default(), false, true);
                 }
             }
             for water in [&theme.floor, &theme.ground] {
@@ -115,7 +125,10 @@ pub fn warm_up(
                 commands.spawn((solid(chunk, &rubble.skins[0], Transform::default()), NotShadowCaster, ChildOf(root)));
             }
         }
-        commands.spawn((PointLight::default(), Transform::from_xyz(0.0, 1.0, 1.0), ChildOf(root)));
+        for (shadow_maps_enabled, x) in [(false, 0.0), (true, 1.0)] {
+            let light = PointLight { shadow_maps_enabled, ..default() };
+            commands.spawn((light, Transform::from_xyz(x, 1.0, 1.0), ChildOf(root)));
+        }
         return;
     }
     warm.quiet = if pending.0.load(Ordering::Relaxed) == 0 { warm.quiet + 1 } else { 0 };

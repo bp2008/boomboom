@@ -60,6 +60,7 @@ struct Round {
     number: u32,
     config: Config,
     seed: u64,
+    looks: [u8; 2],
     slots: u8,
     now: u32,
     /// Everything pressed so far. The last entry is that of step `now`.
@@ -80,6 +81,8 @@ pub struct Host {
     names: Names,
     /// Who chooses the next round.
     pick: Option<Pick>,
+    /// The only thing they can choose, if there is no more than that.
+    only_choice: Option<u8>,
     /// To be sent.
     out: Vec<(SocketAddr, Vec<u8>)>,
 }
@@ -200,25 +203,25 @@ impl Host {
         self.name_everybody();
     }
 
-    /// The people here come first, so it is others who get a number behind theirs.
+    /// The people here come first, so it is others who get a number behind theirs. Bots are all the same.
     fn name_everybody(&mut self) {
         self.names = Names::default();
         for is_here in [true, false] {
             for i in (0..MAX_PLAYERS).filter(|i| (self.seats[*i].owner == THE_HOST) == is_here) {
-                let Seat { owner, index, .. } = self.seats[i];
+                let Seat { owner, index, device, .. } = self.seats[i];
                 let own = if is_here {
                     self.own_names[i]
                 } else {
                     self.guests.iter().find(|g| g.id == owner).map_or(PlayerName::default(), |g| g.names[index as usize])
                 };
-                self.names[i] = own.apart_from(&self.names);
+                self.names[i] = if device == Device::Bot { own } else { own.apart_from(&self.names) };
             }
         }
     }
 
-    /// Begins a round for everybody who has a seat. `config` must be for exactly that many. Returns
-    /// the slot of each player.
-    pub fn start(&mut self, config: Config, seed: u64) -> Vec<usize> {
+    /// Begins a round for everybody who has a seat. `config` must be for exactly that many, and
+    /// `looks` is passed on as it is. Returns the slot of each player.
+    pub fn start(&mut self, config: Config, seed: u64, looks: [u8; 2]) -> Vec<usize> {
         let slots: Vec<usize> = (0..MAX_PLAYERS).filter(|i| self.seats[*i].owner != NOBODY).collect();
         assert_eq!(slots.len(), config.players);
         for guest in &mut self.guests {
@@ -235,6 +238,7 @@ impl Host {
             number: self.rounds,
             config,
             seed,
+            looks,
             slots: slots.iter().fold(0, |bits, i| bits | 1 << i),
             now: 0,
             history: VecDeque::new(),
@@ -265,6 +269,10 @@ impl Host {
     /// Lets everybody see who chooses, and what.
     pub fn set_pick(&mut self, pick: Option<Pick>) {
         self.pick = pick;
+    }
+    /// Tells everybody that there is nothing else to choose, or that there is.
+    pub fn set_only_choice(&mut self, choice: Option<u8>) {
+        self.only_choice = choice;
     }
 
     /// What a guest wants to go on with after the current round. The one who chooses comes first, and
@@ -312,7 +320,8 @@ impl Host {
     /// Tells everybody the news, if it is time. To be called every frame.
     pub fn tell(&mut self, now: f64, paused: bool, wins: &[u32; MAX_PLAYERS], ties: u32) {
         self.guests.retain(|g| now - g.last_heard < PATIENCE);
-        let every = if self.round.is_some() && !paused { PLAYING_EVERY } else { WAITING_EVERY };
+        // Somebody who chooses a level is watched by everybody.
+        let every = if self.round.is_some() && (!paused || self.pick.is_some()) { PLAYING_EVERY } else { WAITING_EVERY };
         for guest in self.guests.iter_mut().filter(|g| g.is_in && now - g.last_sent >= every) {
             guest.last_sent = now;
             guest.written += 1;
@@ -327,6 +336,7 @@ impl Host {
                 wins: *wins,
                 ties,
                 pick: self.pick,
+                only_choice: self.only_choice,
                 round: None,
             };
             let mut steps = (0, None);
@@ -335,6 +345,7 @@ impl Host {
                     number: r.number,
                     config: r.config,
                     seed: r.seed,
+                    looks: r.looks,
                     slots: r.slots,
                     yours: guest.yours,
                     paused,

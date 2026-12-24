@@ -4,7 +4,7 @@
 //! hand when the game crashes. The list is made from the linker's map file, see `main.rs`.
 #![forbid(unsafe_code)]
 
-use std::{fs::File, io, io::Read, io::Seek, io::SeekFrom, path::Path};
+use std::{collections::HashSet, fs::File, io, io::Read, io::Seek, io::SeekFrom, path::Path};
 
 const MARK: &[u8; 8] = b"BMBRSYM1";
 /// The length of the list, then [`MARK`].
@@ -15,16 +15,26 @@ const TAIL: usize = 16;
 pub struct Symbols(Vec<(u32, String)>);
 
 impl Symbols {
-    /// Reads what the linker writes with /MAP. Its lines are `section:offset name address f object`.
+    /// Reads what a linker writes with /MAP: first the sections as `section:offset length name class`, then
+    /// what is in them as `section:offset name address object`. Only Microsoft's marks functions with an
+    /// `f` before the object, so they are told by the class of their section.
     pub fn from_map(text: &str) -> Self {
         let hex = |t: &str| u64::from_str_radix(t, 16).ok();
         let base = text.lines().find_map(|l| hex(l.trim().strip_prefix("Preferred load address is ")?)).unwrap_or(0);
+        let section = |place: &str| place.split_once(':').map(|(section, _)| section.to_string());
+        let code: HashSet<String> = text
+            .lines()
+            .filter_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                [place, _, _, "CODE"] => section(place),
+                _ => None,
+            })
+            .collect();
         let mut found: Vec<(u32, String)> = text
             .lines()
             .filter_map(|line| {
                 let mut words = line.split_whitespace();
-                let (section, name, address, kind) = (words.next()?, words.next()?, words.next()?, words.next()?);
-                let is_function = kind == "f" && section.contains(':');
+                let (place, name, address, _object) = (words.next()?, words.next()?, words.next()?, words.next()?);
+                let is_function = code.contains(&section(place)?);
                 Some((u32::try_from(hex(address)?.checked_sub(base)?).ok().filter(|_| is_function)?, name.to_string()))
             })
             .collect();
@@ -158,6 +168,8 @@ mod tests {
     #[test]
     fn finds_functions_after_a_round_trip() {
         let made = Symbols::from_map(MAP);
+        // As Rust's own linker writes it.
+        assert_eq!(Symbols::from_map(&MAP.replace(" f  ", "    ")), made);
         assert_eq!(made.len(), 3);
         let packed = made.pack();
         let back = Symbols::unpack(&packed[..packed.len() - TAIL]).unwrap();

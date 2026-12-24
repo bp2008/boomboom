@@ -57,6 +57,7 @@ pub struct Guest {
     next: (u32, u8),
     own_pick: Option<Pick>,
     pick: Option<Pick>,
+    only_choice: Option<u8>,
     game: Option<Game>,
     out: Vec<Vec<u8>>,
 }
@@ -66,6 +67,8 @@ pub struct Game {
     pub number: u32,
     pub config: Config,
     pub seed: u64,
+    /// See [`crate::Host::start`].
+    pub looks: [u8; 2],
     /// The slot of each player.
     pub slots: Vec<usize>,
     pub paused: bool,
@@ -132,6 +135,7 @@ impl Guest {
             next: (0, 0),
             own_pick: None,
             pick: None,
+            only_choice: None,
             game: None,
             out: vec![],
         }
@@ -188,6 +192,10 @@ impl Guest {
     pub fn pick(&self) -> Option<Pick> {
         self.pick
     }
+    /// The only thing to choose, if there is no more than that.
+    pub fn only_choice(&self) -> Option<u8> {
+        self.only_choice
+    }
     /// Somebody here is choosing, or would like to.
     pub fn set_pick(&mut self, pick: Option<Pick>) {
         if pick.is_some() != self.own_pick.is_some() {
@@ -234,7 +242,7 @@ impl Guest {
         }
         (self.you, self.seats, self.wins, self.ties) = (news.you, news.seats, news.wins, news.ties);
         self.names = news.names.unwrap_or(self.names);
-        self.pick = news.pick;
+        (self.pick, self.only_choice) = (news.pick, news.only_choice);
         let Some(round) = news.round else {
             self.game = None;
             return;
@@ -269,7 +277,7 @@ impl Guest {
             }
             State::In(_) if now - self.last_heard > PATIENCE => self.state = State::Over(Reason::Lost),
             State::In(token) => {
-                let every = if self.game.as_ref().is_some_and(|g| !g.paused) { PLAYING_EVERY } else { WAITING_EVERY };
+                let every = if self.game.as_ref().is_some_and(|g| !g.paused || self.own_pick.is_some()) { PLAYING_EVERY } else { WAITING_EVERY };
                 if now - self.last_sent < every {
                     return;
                 }
@@ -336,6 +344,7 @@ impl Game {
             number: news.number,
             config: news.config,
             seed: news.seed,
+            looks: news.looks,
             slots: (0..MAX_PLAYERS).filter(|i| news.slots >> i & 1 == 1).collect(),
             paused: false,
             real: world.clone(),

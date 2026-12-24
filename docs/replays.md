@@ -1,10 +1,28 @@
 # Replays
 
-The game records every round, always.  Nothing in the game shows the recordings yet.  They are meant for a replay viewer, for finding rounds again, and for training computer players.
+The game records every round, always.  They are there to be watched again, to find out what happened, and for training computer players.
 
 The files are in `%APPDATA%\BoomBoom\replays`, one folder per month, such as `2026-12\2026-12-22 20-15-31 Temple 4 players.bbreplay`.  `crates/replay` writes and reads them.
 
-## Looking at one
+## Watching one
+
+"Replays" in the main menu lists all of them, the latest first: when, where, how long, who, and who won.  Left and right turn the page.
+
+| Gamepad or keys | Mouse | |
+|---|---|---|
+| Bomb, Enter or Space | Click outside the bar | Pause and go on.  At the end: from the start |
+| Left, right | Drag on the bar | Go to another moment; 5 seconds with each press |
+| Up, down | Wheel | Speed, from a quarter to 16 times |
+| Item | Right click | To 2 seconds before the next event |
+| Menu or Escape | | Back to the list |
+
+The bar has a mark for everything that matters: a cross in the player's color where somebody dies, a plus where somebody comes back, the picture of an item where a very rare one is used, a number where a stage begins, and a star where somebody wins.  Point at a mark to read what it is.  Very rare are Laser, Earthquake, Angel of Death, Werewolf Head, Glutton and Stopwatch.  The treasures of the co-op levels have a mark where somebody picks them up.
+
+If the round was recorded with older rules, the bar is red from where it is known to go another way, and it says so.
+
+**How it can go back:** the rules only run forwards, but fast: a whole round takes a few hundredths of a second.  So opening one plays all of it, notes the events and keeps a copy of the round every 5 seconds.  Going anywhere takes the last copy before that and plays the rest.
+
+## Looking at one without the game
 
 ```
 cargo run --release -p boomboom-replay -- FILE...
@@ -18,7 +36,7 @@ The rules always give the same round for the same settings, seed and presses.  S
 
 A round takes 200 steps per second, but people change what they press only a few times in one.  Only the changes are written, and an arithmetic coder that learns the habits of each player squeezes them.  That makes about 600 bytes per player and minute.  A thousand rounds of four players and three minutes are about 7 MB.
 
-**Only the same rules play a recording the same way.**  Every file holds a number made from the behavior of the rules.  If it differs from that of the program, the facts can still be read, but the round may go differently.  A later viewer can keep older rules, or skip those rounds.
+**Only the same rules play a recording the same way.**  Every file holds a number made from the behavior of the rules.  If it differs from that of the program, the facts can still be read, but the round may go differently.  The game shows such rounds as well, and says where they go wrong.
 
 ## Writing
 
@@ -57,8 +75,11 @@ All numbers are little-endian.  The first part has the facts and the last one th
 | 10 | Seed, 8 bytes |
 | 11 | Whether the level was chosen at random |
 | 12 | Recorded by: 0 a game on one computer, 1 a host, 2 a guest |
-| 13 | Any further setting: 1 name, 2 value.  For later additions such as weather |
+| 13 | Any further setting: 1 name, 2 value.  So far `time_of_day` and `weather`, when they are not the level's own |
 | 14 | One for each player: 1 slot, 2 name, 3 name of the computer player (missing for people), 4 device (0 unknown, 1 keyboard, 2 gamepad, 3 none), 5 whether at another computer |
+| 15 | Experiments: one bit for each that was on, in the order of the menu.  Missing if there were none |
+| 16 | Item drop rates that were not the usual ones: for each, one byte that says which, in the order of the rules, and its number.  Missing if all were as usual |
+| 17 | Bots: two bits for each player, the first one lowest: 0 a person, 1 easy, 2 medium, 3 hard.  They decide when the round is over.  What bots pressed is recorded like everybody's |
 
 | Summary | |
 |---|---|

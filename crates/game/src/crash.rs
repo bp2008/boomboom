@@ -137,7 +137,7 @@ impl std::fmt::Display for Doing {
         let sources: Vec<_> = self.sources.iter().enumerate().filter_map(|(i, s)| s.map(|s| format!("{} {}", i + 1, s.name()))).collect();
         writeln!(f, "Players:  {}{}", if sources.is_empty() { "none here".into() } else { sources.join(", ") }, if self.is_online { ", online" } else { "" })?;
         match &self.round {
-            Some((plan, now)) => writeln!(f, "Round:    {:?}, seed {:#018x}, {:.3} s in", plan.config, plan.seed, *now as f64 / 1000.0),
+            Some((plan, now)) => writeln!(f, "Round:    {:?}, {:?}, seed {:#018x}, {:.3} s in", plan.config, plan.conditions, plan.seed, *now as f64 / 1000.0),
             None => writeln!(f, "Round:    none"),
         }
     }
@@ -380,10 +380,10 @@ mod tests {
 
     #[test]
     fn a_report_says_what_the_game_was_doing() {
-        let config = boomboom_rules::Config { level: boomboom_rules::Level::Snow, players: 2, width: 21, height: 11, veteran: false, smooth: true };
+        let config = boomboom_rules::Config { level: boomboom_rules::Level::Snow, players: 2, width: 21, height: 11, veteran: false, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
         *DOING.lock().unwrap() = Some(Doing {
             screen: "Playing".into(),
-            round: Some((Plan { config, seed: 77, is_random: true }, 12_345)),
+            round: Some((Plan { config, seed: 77, conditions: default(), is_random: true }, 12_345)),
             sources: std::array::from_fn(|i| (i == 2).then_some(crate::players::Source::Pad(0))),
             is_online: false,
             look: (true, Quality::High, true, Display::Fullscreen),

@@ -25,6 +25,10 @@ fn show(path: &Path) -> bool {
         Role::Guest => "over the network, recorded by a guest",
     };
     println!("  {:?}{}, {} x {}, {} players, {role}", c.level, if m.is_random_level { " (random)" } else { "" }, c.width, c.height, c.players);
+    let on: Vec<_> = boomboom_rules::Experiment::ALL.into_iter().filter(|e| c.experiments.has(*e)).map(|e| e.name()).collect();
+    println!("  experiments: {}", if on.is_empty() { "none".into() } else { on.join(", ") });
+    let rates: Vec<_> = c.rates.changes().map(|(what, rate)| format!("{} {rate}", what.key())).collect();
+    println!("  item rates: {}", if rates.is_empty() { "as usual".into() } else { rates.join(", ") });
     println!("  veteran {}, smooth {}, seed {:#018x}, game {}, started {} s after 1970", c.veteran, c.smooth, m.seed, m.game, m.started);
     for (name, value) in &m.extras {
         println!("  {name}: {value}");
@@ -33,7 +37,11 @@ fn show(path: &Path) -> bool {
         None => "never finished".to_string(),
         Some(s) => match (s.end, s.winner) {
             (End::Decided, Some(w)) => format!("won by player {}", m.players.get(w as usize).map_or(0, |p| p.slot + 1)),
-            (End::Decided, None) => "a tie".into(),
+            (End::Decided, None) => match s.is_won {
+                Some(true) => "won together".into(),
+                Some(false) => "lost together".into(),
+                None => "a tie".into(),
+            },
             (End::Stopped, _) => "stopped early".into(),
             (End::Crashed, _) => "the game crashed".into(),
             (End::Lost, _) => "the connection was lost".into(),

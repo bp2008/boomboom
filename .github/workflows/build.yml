@@ -3,7 +3,7 @@
 name: Build
 on:
   push:
-    branches: [bevy]
+    branches: [master]
   workflow_dispatch:
 
 permissions:

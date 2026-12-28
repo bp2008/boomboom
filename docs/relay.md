@@ -35,6 +35,7 @@ It asks whether to install, update or remove the server.  `-i` and `-u` do that 
 * Program: `/opt/boomboom-relay/boomboom-relay`, with `status` to see what it is doing
 * Settings: `/etc/boomboom-relay.conf`
 * Log: `journalctl -u boomboom-relay`
+* Licences of what is inside: `/opt/boomboom-relay/boomboom-relay licences`
 
 The program needs no other packages.  It runs as a user that only exists while it runs, sees almost nothing of the system, and may use at most 256 MB of memory.
 

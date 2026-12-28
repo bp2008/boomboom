@@ -12,7 +12,7 @@ On Windows, install [Rust](https://rustup.rs/) together with the C++ build tools
 | `build-relay-windows.cmd` | `BoomBoom-Relay.exe`, the relay server for Windows |
 | `build-relay-linux.cmd` | `boomboom-relay-linux-x86_64.tar.gz`, the relay server for Linux with its installer.  With `-Arm` it is for ARM computers |
 
-The Windows ones also make a zip with the licence, for downloads.  The first build of the game downloads the engine and takes a while.  Later ones only do what has changed.  Everything is made in `target` and then copied to `dist`.  If the last version is still running there, close it and start the script again, which takes seconds.  On Linux, `tools/build-relay-linux.sh` builds the relay server.
+The Windows ones also make a zip with the licences, for downloads.  The first build of the game downloads the engine and takes a while.  Later ones only do what has changed.  Everything is made in `target` and then copied to `dist`.  If the last version is still running there, close it and start the script again, which takes seconds.  On Linux, `tools/build-relay-linux.sh` builds the relay server.
 
 While working on the game:
 
@@ -33,8 +33,20 @@ GitHub builds and tests every push to `master`, see `.github/workflows/build.yml
 | `crates/relay` | The server for games over the internet |
 | `crates/replay` | Writes and reads the recordings of rounds |
 | `crates/symbols` | Gives crash reports the names of functions |
+| `crates/notices` | Collects the licences of the open-source software inside the programs |
+| `licences` | What it has collected |
 | `docs` | How things work, and what was decided |
 | `tools` | What the build scripts do, and helpers for development |
+
+## Licences
+
+BoomBoom contains open-source software by many other people, whose licences want their notices passed on.  These are inside the programs, so each can be handed around as a single file:
+
+* In the game, open "Credits" and choose "Open-Source Licences".
+* `boomboom-relay licences` prints those of the relay server.
+* The downloads also have them as `NOTICES.txt`, and here they are in the folder [`licences`](../licences).
+
+After a change to the dependencies, `cargo run --release -p boomboom-notices` writes them anew.  The tests and the build scripts stop when that has been forgotten.
 
 ## Pictures, music and sounds
 

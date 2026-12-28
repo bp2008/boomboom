@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "boomboom"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "bevy",
  "boomboom-net",
@@ -1690,22 +1690,26 @@ dependencies = [
 
 [[package]]
 name = "boomboom-music"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "rodio",
 ]
 
 [[package]]
 name = "boomboom-net"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "boomboom-rules",
  "sha2",
 ]
 
 [[package]]
+name = "boomboom-notices"
+version = "2.0.1"
+
+[[package]]
 name = "boomboom-relay"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "boomboom-net",
  "boomboom-rules",
@@ -1714,18 +1718,18 @@ dependencies = [
 
 [[package]]
 name = "boomboom-replay"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "boomboom-rules",
 ]
 
 [[package]]
 name = "boomboom-rules"
-version = "2.0.0"
+version = "2.0.1"
 
 [[package]]
 name = "boomboom-symbols"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "miniz_oxide 0.9.1",
  "rustc-demangle",

@@ -4,6 +4,7 @@ Invoke-Build 'BoomBoom.exe' {
     'Building the game. The first time, this downloads the engine and takes a while.'
     # No Visual C++ runtime needed on the player's computer.
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    Test-Notices 'BoomBoom'
     # Told from here, or every look at the repository with git would make cargo build the game again.
     $commit = if (Get-Command git -ErrorAction SilentlyContinue) { & git rev-parse --short=10 HEAD }
     if ($commit) {

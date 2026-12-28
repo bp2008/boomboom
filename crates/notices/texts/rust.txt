@@ -1,0 +1,11 @@
+The Rust standard library is part of every program written in Rust.
+
+Copyright The Rust Project Developers (see https://thanks.rust-lang.org)
+Copyright 2014 Alex Crichton (library/backtrace)
+Copyright 2019 The Crossbeam Project Developers (library/std/src/sync/mpmc)
+Copyright 2003-2019 University of Illinois at Urbana-Champaign (parts from LLVM)
+
+It is under the Apache License 2.0 or the MIT licence, parts of it with the LLVM exception, and is used here
+under the Apache License 2.0. The tables in library/core/src/unicode are under the Unicode License v3. The crates
+inside it are used under the Apache License 2.0 too, except for memchr and the mathematical functions of
+compiler_builtins, which come from libm and are under the MIT licence.

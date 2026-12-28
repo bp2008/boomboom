@@ -12,6 +12,7 @@ use crate::{
     conditions::{Conditions, Hour, Kind, Weather},
     input::{Input, Press, Reach},
     levels::{self, CHOICES, Hold, Selector, Show},
+    licences,
     marks::objective,
     lounge::{Lounge, World},
     online::{self, Online, Party},
@@ -139,6 +140,8 @@ enum Act {
     MoreReplays,
     About(ItemKind),
     Visit(&'static str),
+    /// Shows the licences of everything in the game.
+    Licences,
 }
 
 impl Act {
@@ -676,6 +679,7 @@ impl Menu {
                 with("Eric Skiff", "ericskiff.com", Act::Visit("http://www.ericskiff.com/")),
                 Gap,
                 Heading("Font of the menus: Fira Sans, (c) The Mozilla Foundation and Telefonica S.A.".into()),
+                with("Open-Source Licences", "Everything else inside", Act::Licences),
                 Gap,
                 back(),
             ],
@@ -810,6 +814,7 @@ impl Menu {
             Act::ShowPickups => "Whenever you pick something up, a message above you says what it is.",
             Act::Outlines => "Draws a box around everything that no bomb can break.",
             Act::Visit(_) => "Opens the website in your browser.",
+            Act::Licences => "Opens a text with the licences of the game and of all software in it.",
             Act::Width | Act::Height => {
                 return format!("Type an odd number from {} to {}, or press left and right.", SIDES.start(), SIDES.end());
             }
@@ -863,6 +868,7 @@ fn players(n: usize) -> String {
     if n == 1 { "1 player".into() } else { format!("{n} players") }
 }
 
+/// Opens a website or a file with whatever is usual for it.
 fn visit(address: &str) {
     let (program, first): (_, &[&str]) = if cfg!(windows) {
         ("rundll32", &["url.dll,FileProtocolHandler"])
@@ -1433,6 +1439,10 @@ pub fn control(
                     settings.save();
                 }
                 Act::Visit(address) => visit(address),
+                Act::Licences => match licences::save(&std::env::temp_dir()) {
+                    Ok(path) => visit(&path.to_string_lossy()),
+                    Err(e) => warn!("Could not write the licences to a file: {e}"),
+                },
                 _ => {}
             },
         }

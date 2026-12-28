@@ -16,6 +16,7 @@ mod hud;
 mod input;
 mod lan;
 mod levels;
+mod licences;
 mod line;
 mod lounge;
 mod marks;

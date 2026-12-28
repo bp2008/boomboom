@@ -38,9 +38,9 @@ Get **BoomBoom** for Windows from the [latest release](https://github.com/bp2008
 
 I originally released BoomBoom on the Ouya console in 2013.  Like the Ouya console, this game was very unpopular.
 
-* **Version 2.0.0** is a complete rewrite in Rust, and **was built with AI** (Claude).
+* **Version 2.0.1** is a complete rewrite in Rust, and **was built with AI** (Claude).
 * **Version 1.0** predates AI.  It was written in Java, and its source is still available in the [legacy-1.x](https://github.com/bp2008/boomboom/tree/legacy-1.x) branch.
 
 ## License
 
-[GNU General Public License v3.0](LICENSE)
+[GNU General Public License v3.0](LICENSE).  The game contains open-source software with [licenses of its own](licences/BoomBoom.txt).

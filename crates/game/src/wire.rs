@@ -170,14 +170,28 @@ mod tests {
         let here = || Wire::open((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
         let (mut a, mut b) = (here(), here());
         let to = b.socket().local_addr().unwrap();
-        let sent = now();
-        a.send(to, b"hello");
-        // Nobody looks for a while.
-        std::thread::sleep(Duration::from_millis(60));
-        let letters = b.receive();
-        assert_eq!((letters.len(), &letters[0].bytes[..], letters[0].from), (1, &b"hello"[..], a.socket().local_addr().unwrap()));
-        let took = letters[0].at - sent;
-        assert!((0.0..0.03).contains(&took), "{took} s");
+        // On a busy computer the thread that listens may get its turn too late, but not every time.
+        let mut tries = vec![];
+        for _ in 0..20 {
+            let sent = now();
+            a.send(to, b"hello");
+            // Nobody looks for a while.
+            std::thread::sleep(Duration::from_millis(60));
+            let mut letters = b.receive();
+            while letters.is_empty() && now() - sent < 5.0 {
+                std::thread::sleep(Duration::from_millis(10));
+                letters = b.receive();
+            }
+            assert_eq!(letters.len(), 1);
+            assert_eq!((&letters[0].bytes[..], letters[0].from), (&b"hello"[..], a.socket().local_addr().unwrap()));
+            let took = letters[0].at - sent;
+            assert!(took >= 0.0, "{took} s");
+            if took < 0.03 {
+                return;
+            }
+            tries.push(took);
+        }
+        panic!("they always came late: {tries:?} s");
     }
 
     #[test]

@@ -62,6 +62,11 @@ function Invoke-Build([string]$Name, [scriptblock]$Work) {
     exit $result
 }
 
+# Stops if the licences in a program are not those of what is in it.
+function Test-Notices([string]$Name) {
+    Invoke-Program cargo @('run', '--release', '--locked', '-p', 'boomboom-notices', '--', 'check', $Name)
+}
+
 # Whether both are the same version of a file. Copying keeps the time.
 function Test-Same([string]$One, [string]$Other) {
     if (-not ((Test-Path $One) -and (Test-Path $Other))) { return $false }
@@ -81,16 +86,17 @@ function Copy-ToDist([string]$From, [string]$Name) {
     }
 }
 
-# Packs a finished program with the licence, and copies both to dist. Everything is made in target first,
+# Packs a finished program with the licences, and copies both to dist. Everything is made in target first,
 # so if the last one is still running, only the copying is left for the next time.
 function Publish-Windows([string]$From, [string]$Name) {
     $folder = "target\package\$Name"
     $zip = "target\package\$Name-windows.zip"
-    if (-not ((Test-Same $From "$folder\$Name.exe") -and (Test-Same LICENSE "$folder\LICENSE.txt") -and (Test-Path $zip))) {
+    if (-not ((Test-Same $From "$folder\$Name.exe") -and (Test-Same LICENSE "$folder\LICENSE.txt") -and (Test-Same "licences\$Name.txt" "$folder\NOTICES.txt") -and (Test-Path $zip))) {
         if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
         if (Test-Path $zip) { Remove-Item $zip -Force }
         New-Item -ItemType Directory -Force $folder | Out-Null
         Copy-Item LICENSE "$folder\LICENSE.txt"
+        Copy-Item "licences\$Name.txt" "$folder\NOTICES.txt"
         if ($Name -eq 'BoomBoom') { Copy-Item assets\fonts\Menu-LICENSE.txt "$folder\LICENSE of the font Fira Sans.txt" }
         Copy-Item $From "$folder\$Name.exe"
         # Under another name until it is whole.
@@ -101,5 +107,5 @@ function Publish-Windows([string]$From, [string]$Name) {
     Copy-ToDist "$folder\$Name.exe" "$Name.exe"
     Copy-ToDist $zip "$Name-windows.zip"
     "`ndist\$Name.exe is all that is needed to run it ({0:N1} MB)." -f ((Get-Item "dist\$Name.exe").Length / 1MB)
-    "dist\$Name-windows.zip is the same with the licence, for downloads ({0:N1} MB)." -f ((Get-Item "dist\$Name-windows.zip").Length / 1MB)
+    "dist\$Name-windows.zip is the same with the licences, for downloads ({0:N1} MB)." -f ((Get-Item "dist\$Name-windows.zip").Length / 1MB)
 }

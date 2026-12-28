@@ -1,0 +1,5 @@
+[package]
+name = "boomboom-notices"
+description = "Writes down which open-source software is inside our programs, with the licences of all of it"
+version.workspace = true
+edition.workspace = true

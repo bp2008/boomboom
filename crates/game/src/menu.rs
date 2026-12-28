@@ -2720,6 +2720,8 @@ pub mod tests {
         let join = |p: &mut Player| p.choose(Id::Game(p.menu().party.games[0].host));
         join(&mut all[1]);
         assert_eq!(all[1].screen(), Screen::Network, "until the host has answered");
+        // So that it gets the second place, also on a slow computer.
+        wait(&mut all, "second player", |a| a[0].menu().party.players() == 2);
         all[2].open(Screen::Network);
         all[2].choose(Id::ByAddress);
         all[2].write("127..1");

@@ -15,7 +15,7 @@ pub fn since_1970() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs())
 }
 
-/// Local time on Windows. Elsewhere UTC, as the standard library cannot tell the difference.
+/// Local time.
 pub fn now() -> Moment {
     #[cfg(windows)]
     {
@@ -23,8 +23,16 @@ pub fn now() -> Moment {
         unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
         Moment { year: t.wYear, month: t.wMonth, day: t.wDay, hour: t.wHour, minute: t.wMinute, second: t.wSecond }
     }
-    #[cfg(not(windows))]
-    of(since_1970())
+    #[cfg(unix)]
+    {
+        let seconds = since_1970() as libc::time_t;
+        // SAFETY: all of it may be zero, and the system only fills it in.
+        let mut t: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&seconds, &mut t) }.is_null() {
+            return of(since_1970());
+        }
+        Moment { year: (t.tm_year + 1900) as u16, month: (t.tm_mon + 1) as u16, day: t.tm_mday as u16, hour: t.tm_hour as u16, minute: t.tm_min as u16, second: t.tm_sec as u16 }
+    }
 }
 
 /// How far local time is ahead of UTC, in minutes.

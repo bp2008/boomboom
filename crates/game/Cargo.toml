@@ -12,7 +12,6 @@ capture = []
 boomboom-net = { path = "../net" }
 boomboom-replay = { path = "../replay" }
 boomboom-rules = { path = "../rules" }
-boomboom-symbols = { path = "../symbols" }
 # Without Bevy's own layer on top, which goes silent for good when the sound device changes.
 rodio = { version = "0.23", default-features = false, features = ["playback", "tracing", "mp3", "lewton", "hound"] }
 
@@ -20,6 +19,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "t
 boomboom-relay = { path = "../relay" }
 
 [target.'cfg(windows)'.dependencies]
+boomboom-symbols = { path = "../symbols" }
 # For crash reports, the clipboard and the addresses of this computer.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -37,6 +37,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+# For the addresses of this computer and local time.
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 [dependencies.bevy]
 # A development commit, as HDR display output came after 0.20.

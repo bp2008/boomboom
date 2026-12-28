@@ -28,6 +28,20 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
+  # On an old system, as the game then runs on all newer ones too.
+  linux-game:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: cargo test --release --locked -p boomboom
+      - run: ./tools/build-game-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoomBoom-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   linux:
     needs: windows
     strategy:

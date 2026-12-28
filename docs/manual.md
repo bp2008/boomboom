@@ -126,8 +126,8 @@ Nothing is encrypted, and without a password whoever knows the address can join.
 
 ## Settings, scores and replays
 
-Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, and a small recording of every round in the folder `replays` next to it.  "Replays" in the main menu shows them, at any speed.
+Settings and scores are kept in `%APPDATA%\BoomBoom\settings.txt`, on Linux in `~/.config/BoomBoom/settings.txt`, and a small recording of every round in the folder `replays` next to it.  "Replays" in the main menu shows them, at any speed.
 
 On its first start the game copies the scores from the `settings.txt` of version 1, if that is in the current folder or next to the program.
 
-Should the game crash, a window shows what happened, and the folder `logs` has the same as a file.
+Should the game crash, a window shows what happened, and the folder `logs` has the same as a file.  On Linux there is only the file.

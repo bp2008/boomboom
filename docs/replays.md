@@ -2,7 +2,7 @@
 
 The game records every round, always.  They are there to be watched again, to find out what happened, and for training computer players.
 
-The files are in `%APPDATA%\BoomBoom\replays`, one folder per month, such as `2026-12\2026-12-22 20-15-31 Temple 4 players.bbreplay`.  `crates/replay` writes and reads them.
+The files are in `%APPDATA%\BoomBoom\replays`, on Linux in `~/.config/BoomBoom/replays`, one folder per month, such as `2026-12\2026-12-22 20-15-31 Temple 4 players.bbreplay`.  `crates/replay` writes and reads them.
 
 ## Watching one
 

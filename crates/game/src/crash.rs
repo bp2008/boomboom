@@ -24,12 +24,13 @@ use bevy::{
     prelude::*,
     render::error_handler::{RenderError, RenderErrorHandler, RenderErrorPolicy},
 };
+#[cfg(windows)]
 use boomboom_symbols::Symbols;
 use std::{
     fmt::Write as _,
     fs::{self, File},
     io::{self, Write as _},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -155,13 +156,14 @@ pub fn at_end(save: fn()) {
 }
 
 /// One place on the way to the crash: where in memory, in which file, how far from its start.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 struct Frame {
     module: String,
     offset: usize,
     is_own: bool,
 }
 
+#[cfg(windows)]
 fn describe(frames: &[Frame]) -> String {
     let symbols = std::env::current_exe().ok().and_then(|exe| Symbols::read(&exe));
     let mut text = String::new();
@@ -254,7 +256,7 @@ pub fn prepare() -> bool {
     if args.next().is_some_and(|a| a == "--crash-report") {
         #[cfg(windows)]
         if let Some(path) = args.next() {
-            windows::show(Path::new(&path));
+            windows::show(std::path::Path::new(&path));
         }
         return false;
     }

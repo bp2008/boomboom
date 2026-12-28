@@ -192,15 +192,17 @@ fn is_paused(round: &Round) -> bool {
     round.paused
 }
 
+// Not within the tests, as Linux finds no way through a folder that is not there.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../rules/tests/common/mod.rs"]
+mod games;
+
 #[cfg(test)]
 mod tests {
     use super::{people::Person, stage::Debris, *};
     use crate::{input::Input, menu::{Menu, Screen}, round::Dice};
     use boomboom_rules::{Experiments, Level, MAX_PLAYERS, Rng};
-
-    #[allow(dead_code)]
-    #[path = "../../../../rules/tests/common/mod.rs"]
-    mod games;
 
     /// Plays at random on every level and compares what is shown with the rules after every frame.
     #[test]

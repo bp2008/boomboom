@@ -1678,12 +1678,14 @@ dependencies = [
 name = "boomboom"
 version = "2.0.1"
 dependencies = [
+ "arboard",
  "bevy",
  "boomboom-net",
  "boomboom-relay",
  "boomboom-replay",
  "boomboom-rules",
  "boomboom-symbols",
+ "libc",
  "rodio",
  "windows-sys 0.61.2",
 ]

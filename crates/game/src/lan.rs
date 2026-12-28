@@ -51,6 +51,8 @@ fn watcher(passage: &Arc<Mutex<Passage>>) -> Watcher {
 struct Door {
     address: Address,
     wire: Wire,
+    /// Hears questions to everybody. On Windows the other one does that too.
+    ear: Option<Wire>,
 }
 
 /// Where guests from this network come in.
@@ -73,16 +75,18 @@ fn addresses(adapters: &[Adapter], off: &[String]) -> Vec<Address> {
 }
 
 fn open_door(address: Address, port: u16, passage: &Arc<Mutex<Passage>>) -> std::io::Result<Door> {
-    let place = match address.ip {
-        // Only Windows also passes on what was meant for everybody to those with an address of their own.
-        ip if !cfg!(windows) && !ip.is_loopback() && ip.is_ipv4() => (Ipv4Addr::UNSPECIFIED, port).into(),
-        _ => address.with_port(port),
+    let wire = Wire::open_watched(address.with_port(port), Some(watcher(passage)))?;
+    let everybody: Option<SocketAddr> = match address.ip {
+        IpAddr::V4(_) => address.broadcast().map(|all| (all, port).into()),
+        IpAddr::V6(_) => address.is_link_local().then(|| SocketAddrV6::new(GROUP, port, 0, address.scope).into()),
     };
-    let wire = Wire::open_watched(place, Some(watcher(passage)))?;
+    // Only Windows passes on what was meant for everybody to those with an address of their own. If two
+    // adapters are in the same network, one ear is enough, and there can be no other.
+    let ear = if cfg!(windows) { None } else { everybody.and_then(|all| Wire::open(all).ok()) };
     if address.ip.is_ipv6() && address.is_link_local() {
-        _ = wire.socket().join_multicast_v6(&GROUP, address.scope);
+        _ = ear.as_ref().unwrap_or(&wire).socket().join_multicast_v6(&GROUP, address.scope);
     }
-    Ok(Door { address, wire })
+    Ok(Door { address, wire, ear })
 }
 
 impl Reception {
@@ -123,7 +127,12 @@ impl Reception {
 
     /// Together with the door where each came in.
     pub fn receive(&mut self) -> Vec<(IpAddr, Letter)> {
-        self.doors.iter_mut().flat_map(|d| d.wire.receive().into_iter().map(|l| (d.address.ip, l))).collect()
+        let mut all = vec![];
+        for door in &mut self.doors {
+            let heard = door.ear.iter_mut().flat_map(Wire::receive);
+            all.extend(door.wire.receive().into_iter().chain(heard).map(|l| (door.address.ip, l)));
+        }
+        all
     }
     /// From now on they get answers from this door. Somebody who looks for games asks at all of them, so this
     /// goes before every message.
@@ -449,6 +458,25 @@ pub fn parse_address(text: &str) -> Option<(String, u16)> {
 mod tests {
     use super::*;
     use boomboom_net::Host;
+
+    /// This computer has an address for everybody in it as well, but only Linux passes on what it gets.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn questions_to_everybody_are_heard() {
+        let own = Address { ip: Ipv4Addr::LOCALHOST.into(), prefix: 8, scope: 0 };
+        for _ in 0..3 {
+            // The same port again, as nothing may stay open.
+            let port = PORT + PORTS + 7;
+            let mut door = open_door(own, port, &Arc::default()).unwrap();
+            let mut guest = Wire::open((own.ip, 0).into()).unwrap();
+            guest.socket().set_broadcast(true).unwrap();
+            guest.send((own.broadcast().unwrap(), port).into(), b"anybody?");
+            guest.send((own.ip, port).into(), b"you?");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(door.ear.as_mut().unwrap().receive().iter().map(|l| &l.bytes[..]).collect::<Vec<_>>(), [b"anybody?"]);
+            assert_eq!(door.wire.receive().iter().map(|l| &l.bytes[..]).collect::<Vec<_>>(), [b"you?"]);
+        }
+    }
 
     #[test]
     fn addresses_can_be_typed_in_many_ways() {

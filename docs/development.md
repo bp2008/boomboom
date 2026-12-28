@@ -12,7 +12,14 @@ On Windows, install [Rust](https://rustup.rs/) together with the C++ build tools
 | `build-relay-windows.cmd` | `BoomBoom-Relay.exe`, the relay server for Windows |
 | `build-relay-linux.cmd` | `boomboom-relay-linux-x86_64.tar.gz`, the relay server for Linux with its installer.  With `-Arm` it is for ARM computers |
 
-The Windows ones also make a zip with the licences, for downloads.  The first build of the game downloads the engine and takes a while.  Later ones only do what has changed.  Everything is made in `target` and then copied to `dist`.  If the last version is still running there, close it and start the script again, which takes seconds.  On Linux, `tools/build-relay-linux.sh` builds the relay server.
+The Windows ones also make a zip with the licences, for downloads.  The first build of the game downloads the engine and takes a while.  Later ones only do what has changed.  Everything is made in `target` and then copied to `dist`.  If the last version is still running there, close it and start the script again, which takes seconds.
+
+On Linux, these do the same:
+
+| Script | Makes |
+|---|---|
+| `tools/build-game-linux.sh` | `BoomBoom-linux-x86_64.tar.gz`, the game.  It says which packages it needs.  The result runs on systems that are as new as this one or newer, so releases are built on Ubuntu 22.04 |
+| `tools/build-relay-linux.sh` | The relay server with its installer |
 
 While working on the game:
 

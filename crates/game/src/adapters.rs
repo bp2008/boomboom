@@ -2,7 +2,7 @@
 
 use crate::wire::STAYS_HERE;
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6, UdpSocket},
     thread::JoinHandle,
 };
 
@@ -99,13 +99,104 @@ pub fn list() -> Vec<Adapter> {
     all
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn ask_system() -> Vec<Raw> {
     vec![]
 }
 
+#[cfg(target_os = "linux")]
+fn ask_system() -> Vec<Raw> {
+    use std::ffi::CStr;
+    let mut found: Vec<Raw> = vec![];
+    let mut first = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut first) } != 0 {
+        return found;
+    }
+    let mut next = first.cast_const();
+    // SAFETY: this is a list that ends with null, and stays there until it is given back.
+    while let Some(a) = unsafe { next.as_ref() } {
+        next = a.ifa_next;
+        let is_up = a.ifa_flags & (libc::IFF_UP | libc::IFF_RUNNING) as u32 == (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+        if !is_up || a.ifa_flags & libc::IFF_LOOPBACK as u32 != 0 {
+            continue;
+        }
+        let name = unsafe { CStr::from_ptr(a.ifa_name) }.to_string_lossy().into_owned();
+        let at = found.iter().position(|raw| raw.adapter.name == name).unwrap_or_else(|| {
+            found.push(Raw { adapter: Adapter { key: name.clone(), name, has_gateway: false, addresses: vec![] }, gateways: vec![], metric: u32::MAX });
+            found.len() - 1
+        });
+        if a.ifa_addr.is_null() || a.ifa_netmask.is_null() || i32::from(unsafe { (*a.ifa_addr).sa_family }) != libc::AF_INET {
+            continue;
+        }
+        let bits = |place: *mut libc::sockaddr| u32::from_be(unsafe { (*place.cast::<libc::sockaddr_in>()).sin_addr.s_addr });
+        let ip = Ipv4Addr::from_bits(bits(a.ifa_addr)).into();
+        found[at].adapter.addresses.push(Address { ip, prefix: bits(a.ifa_netmask).count_ones() as u8, scope: 0 });
+    }
+    unsafe { libc::freeifaddrs(first) };
+    let read = |name: &str| std::fs::read_to_string(format!("/proc/net/{name}")).unwrap_or_default();
+    for (name, address) in linux::addresses(&read("if_inet6")) {
+        if let Some(raw) = found.iter_mut().find(|raw| raw.adapter.name == name) {
+            raw.adapter.addresses.push(address);
+        }
+    }
+    for (name, gateway, metric) in linux::gateways(&read("route"), &read("ipv6_route")) {
+        if let Some(raw) = found.iter_mut().find(|raw| raw.adapter.name == name) {
+            raw.gateways.push(gateway);
+            raw.metric = raw.metric.min(metric);
+        }
+    }
+    found
+}
+
+/// The tables that Linux has as files.
+#[cfg(any(target_os = "linux", test))]
+mod linux {
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    fn number(text: &str) -> Option<u32> {
+        u32::from_str_radix(text, 16).ok()
+    }
+    fn long(text: &str) -> Option<IpAddr> {
+        (text.len() == 32).then(|| u128::from_str_radix(text, 16).ok()).flatten().map(|bits| Ipv6Addr::from_bits(bits).into())
+    }
+
+    /// Those of version 6, from /proc/net/if_inet6.
+    pub fn addresses(table: &str) -> Vec<(&str, Address)> {
+        table
+            .lines()
+            .filter_map(|line| {
+                let [ip, scope, prefix, _, flags, name] = line.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+                // Others are not ready yet, taken by somebody else, or about to go away.
+                const DEPRECATED: u32 = 0x20;
+                const TENTATIVE: u32 = 0x40;
+                const FAILED: u32 = 0x08;
+                let is_good = number(flags)? & (DEPRECATED | TENTATIVE | FAILED) == 0;
+                is_good.then_some((name, Address { ip: long(ip)?, prefix: number(prefix)? as u8, scope: number(scope)? }))
+            })
+            .collect()
+    }
+
+    /// The ways to everywhere, from /proc/net/route and /proc/net/ipv6_route: adapter, gateway and metric.
+    pub fn gateways<'a>(four: &'a str, six: &'a str) -> Vec<(&'a str, IpAddr, u32)> {
+        let four = four.lines().filter_map(|line| {
+            let [name, to, gateway, _, _, _, metric, mask, ..] = line.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+            // As it is in the memory of this computer.
+            let gateway = Ipv4Addr::from(number(gateway)?.to_ne_bytes());
+            (number(to)? == 0 && number(mask)? == 0 && !gateway.is_unspecified()).then_some((name, gateway.into(), metric.parse().ok()?))
+        });
+        let six = six.lines().filter_map(|line| {
+            let [_, length, _, _, gateway, metric, _, _, _, name] = line.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+            let gateway = long(gateway)?;
+            (number(length)? == 0 && !gateway.is_unspecified()).then_some((name, gateway, number(metric)?))
+        });
+        four.chain(six).collect()
+    }
+}
+
 #[cfg(windows)]
 fn ask_system() -> Vec<Raw> {
+    use std::net::Ipv6Addr;
     use windows_sys::Win32::{
         Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS},
         NetworkManagement::{
@@ -237,6 +328,23 @@ mod tests {
         assert_eq!([show("100.79.168.7/32"), show("10.0.0.0/31"), show("fe80::1/64")], [None, None, None]);
         assert_eq!(address("fe80::1/64").with_port(5).to_string(), "[fe80::1%7]:5");
         assert_eq!(address("2001:db8::5/64").with_port(5).to_string(), "[2001:db8::5]:5");
+    }
+
+    #[test]
+    fn tables_of_linux_are_understood() {
+        let table = "fe8000000000000005b2f9fffeb94aa7 02 40 20 80     eth0\n\
+                     20010db8000000000000000000000005 02 40 00 00     eth0\n\
+                     20010db8000000000000000000000006 02 40 00 20     eth0\n\
+                     00000000000000000000000000000001 01 80 10 80       lo\n";
+        let shown: Vec<_> = linux::addresses(table).into_iter().map(|(n, a)| format!("{n} {}/{} {}", a.ip, a.prefix, a.scope)).collect();
+        assert_eq!(shown, ["eth0 fe80::5b2:f9ff:feb9:4aa7/64 2", "eth0 2001:db8::5/64 2", "lo ::1/128 1"]);
+        let four = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+                    eth0\t00000000\t01001E0A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+                    eth0\t00001E0A\t00000000\t0001\t0\t0\t100\t00FCFFFF\t0\t0\t0\n";
+        let six = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00450003     eth0\n\
+                   00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+        let shown: Vec<_> = linux::gateways(four, six).into_iter().map(|(n, g, m)| format!("{n} {g} {m}")).collect();
+        assert_eq!(shown, ["eth0 10.30.0.1 100", "eth0 fe80::1 100"]);
     }
 
     /// Whatever this computer has, asking must not go wrong.

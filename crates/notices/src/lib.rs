@@ -19,7 +19,11 @@ pub struct Program {
 }
 
 pub const PROGRAMS: &[Program] = &[
-    Program { name: "BoomBoom", package: "boomboom", targets: &[("x86_64-pc-windows-msvc", "Windows")] },
+    Program {
+        name: "BoomBoom",
+        package: "boomboom",
+        targets: &[("x86_64-pc-windows-msvc", "Windows"), ("x86_64-unknown-linux-gnu", "Linux")],
+    },
     Program {
         name: "BoomBoom-Relay",
         package: "boomboom-relay",
@@ -475,7 +479,7 @@ mod tests {
     /// New versions of Rust come often, and with them `texts/rust.txt` may need more.
     #[test]
     fn rust_has_no_new_parts() {
-        for target in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl"] {
+        for target in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"] {
             let folder = run("rustc", &["--print", "target-libdir", "--target", target]).unwrap();
             // Not there if Rust is not installed for this one.
             for entry in fs::read_dir(folder.trim()).into_iter().flatten().flatten() {

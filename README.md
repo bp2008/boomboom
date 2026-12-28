@@ -10,7 +10,10 @@ BoomBoom is a Bomberman-style party game for one to eight players.  Fight your f
 
 ## Download
 
-Get **BoomBoom** for Windows from the [latest release](https://github.com/bp2008/boomboom/releases/latest).  Unzip it and start `BoomBoom.exe`.  There is nothing to install.
+Get **BoomBoom** for Windows or Linux from the [latest release](https://github.com/bp2008/boomboom/releases/latest).  There is nothing to install:
+
+* **Windows:** unzip it and start `BoomBoom.exe`.
+* **Linux** (64-bit x86, as new as Ubuntu 22.04, with a Vulkan driver): unpack it and start `BoomBoom`.
 
 ## Features
 
@@ -24,6 +27,7 @@ Get **BoomBoom** for Windows from the [latest release](https://github.com/bp2008
 | **10 co-op levels** | Three stages each, with goals, enemies and big finales |
 | **More than 25 items** | Kick bombs, fire lasers, freeze your friends, become a werewolf |
 | **Time and weather** | Any level by day or at midnight, in rain, snow or a thunderstorm |
+| **Cross-platform multiplayer** | Windows and Linux players can play together |
 | **Two looks** | New 3D graphics or the original 2D ones.  Press F2 to switch at any moment |
 | **Replays** | Every round is recorded, and can be watched again at any speed |
 | **Your rules** | Change the board size, how often each item turns up, and a list of odd experiments |

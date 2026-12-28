@@ -48,10 +48,42 @@ pub struct Wire {
     slow: crate::capture::Slow,
 }
 
+#[cfg(windows)]
+fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+    socket.recv_from(buffer)
+}
+
+/// The same as the standard library has, which panics when a socket for version 6 has been shut down.
+#[cfg(unix)]
+fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+    use std::{mem::size_of, os::fd::AsRawFd};
+    // SAFETY: all of it may be zero, there is room for every kind of address, and the system says which it was.
+    unsafe {
+        let mut place: libc::sockaddr_storage = std::mem::zeroed();
+        let mut size = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let length = libc::recvfrom(socket.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len(), 0, (&raw mut place).cast(), &mut size);
+        if length < 0 {
+            return Err(Error::last_os_error());
+        }
+        let from = match i32::from(place.ss_family) {
+            libc::AF_INET => {
+                let from = *(&raw const place).cast::<libc::sockaddr_in>();
+                (Ipv4Addr::from_bits(u32::from_be(from.sin_addr.s_addr)), u16::from_be(from.sin_port)).into()
+            }
+            libc::AF_INET6 => {
+                let from = *(&raw const place).cast::<libc::sockaddr_in6>();
+                std::net::SocketAddrV6::new(from.sin6_addr.s6_addr.into(), u16::from_be(from.sin6_port), from.sin6_flowinfo, from.sin6_scope_id).into()
+            }
+            _ => return Err(ErrorKind::NotConnected.into()),
+        };
+        Ok((length as usize, from))
+    }
+}
+
 fn read(socket: &UdpSocket, is_closed: &AtomicBool, outbox: &SyncSender<Letter>, watcher: Option<Watcher>) {
     let mut buffer = [0; 2048];
     loop {
-        let result = socket.recv_from(&mut buffer);
+        let result = receive(socket, &mut buffer);
         let at = now();
         if is_closed.load(Ordering::Acquire) {
             return;
@@ -67,7 +99,7 @@ fn read(socket: &UdpSocket, is_closed: &AtomicBool, outbox: &SyncSender<Letter>,
                 }
             }
             // Windows reports here that an earlier message did not find anybody.
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::Interrupted) => {}
             // The network may come back, but there is no hurry.
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -149,10 +181,16 @@ impl Drop for Wire {
             own.set_ip(if own.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
         }
         _ = self.socket.send_to(&[], own);
+        // Those that only hear what is meant for everybody would not hear that. This wakes them up on Linux.
+        #[cfg(unix)]
+        unsafe {
+            libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&*self.socket), libc::SHUT_RDWR);
+        }
         let Some(reader) = self.reader.take() else { return };
         for _ in 0..50 {
             if reader.is_finished() {
-                _ = reader.join();
+                let result = reader.join();
+                assert!(!cfg!(test) || result.is_ok(), "it panicked");
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -192,6 +230,25 @@ mod tests {
             tries.push(took);
         }
         panic!("they always came late: {tries:?} s");
+    }
+
+    #[test]
+    fn version_6_works_as_well() {
+        // Not every computer has it.
+        let Ok(mut a) = Wire::open((Ipv6Addr::LOCALHOST, 0).into()) else { return };
+        let mut b = Wire::open((Ipv6Addr::LOCALHOST, 0).into()).unwrap();
+        a.send(b.socket().local_addr().unwrap(), b"hello");
+        let start = now();
+        let mut letters = vec![];
+        while letters.is_empty() && now() - start < 5.0 {
+            std::thread::sleep(Duration::from_millis(5));
+            letters = b.receive();
+        }
+        assert_eq!((letters.len(), letters[0].from), (1, a.socket().local_addr().unwrap()));
+        let address = a.socket().local_addr().unwrap();
+        // Dropping them also looks whether all went well.
+        drop((a, b));
+        drop(Wire::open(address).unwrap());
     }
 
     #[test]

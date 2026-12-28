@@ -1,8 +1,10 @@
 //! Text that other programs have copied, and the other way round.
 
 /// Tests have one of their own, so that nobody loses what they have copied.
-#[cfg(any(test, feature = "capture", not(windows)))]
+#[cfg(any(test, feature = "capture", not(any(windows, target_os = "linux"))))]
 mod place {
+    #[cfg(target_os = "linux")]
+    use arboard as _;
     use std::sync::{Mutex, MutexGuard};
 
     static TEXT: Mutex<Option<String>> = Mutex::new(None);
@@ -16,6 +18,29 @@ mod place {
     }
     pub fn paste() -> Option<String> {
         text().clone()
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test), not(feature = "capture")))]
+mod place {
+    use arboard::Clipboard;
+    use std::sync::Mutex;
+
+    /// What was copied is only there for as long as this is.
+    static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
+
+    fn with<T>(work: impl FnOnce(&mut Clipboard) -> Result<T, arboard::Error>) -> Option<T> {
+        let mut clipboard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        if clipboard.is_none() {
+            *clipboard = Clipboard::new().ok();
+        }
+        work(clipboard.as_mut()?).ok()
+    }
+    pub fn copy(text: &str) -> bool {
+        with(|c| c.set_text(text)).is_some()
+    }
+    pub fn paste() -> Option<String> {
+        with(|c| c.get_text())
     }
 }
 

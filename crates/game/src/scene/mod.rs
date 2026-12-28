@@ -8,12 +8,14 @@
 //!
 //! [`beast`] is the werewolf of the [`woods`], and [`moon`] what is seen while it howls. [`creatures`] are all others
 //! that walk by themselves, and [`ideas`] has the shapes that only the experiments need, while the glutton and the imps are in [`feast`]. [`expedition`] is what only
-//! the co-op levels have around their boards, and [`invaders`] are the aliens there, with their boss.
+//! the co-op levels have around their boards, [`arenas`] puts some of that around boards of any size, [`beacons`] show the way out of them, and [`invaders`] are the aliens there, with their boss.
 //!
 //! [`bulwarks`] are the blocks that nothing can break. [`theme`] says what each level looks like, [`sky`] the light at each time of day and in all weather, [`models`] has the things in it, made with [`shape`], and
 //! [`scenery`] puts them around the board and moves them. [`critters`] fly between them.
 //! One tile is one unit; x points right, y up and z towards the viewer.
 
+pub mod beacons;
+mod arenas;
 mod beast;
 mod bulwarks;
 mod creatures;
@@ -149,6 +151,8 @@ impl Plugin for ScenePlugin {
         .init_resource::<fx::Fx>()
         .add_systems(Startup, (fx::set_up, view::set_up, make_room_for_lights))
         .add_systems(Update, kit::unpack.run_if(not(is_ready)));
+        #[cfg(feature = "capture")]
+        app.add_systems(Update, beacons::show_tiles.run_if(resource_exists::<Settings>).run_if(is_shown));
     }
 }
 
@@ -164,7 +168,7 @@ pub fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sche
     (
         warm::warm_up,
         (stage::leave, moon::set).run_if(not(is_shown)),
-        (stage::keep_time, stage::follow, stage::move_blocks, (land::open, perils::follow, saurs::follow, valley::breathe, (playthings::follow, machines::follow, depths::follow, aloft::follow, showfolk::follow).chain(), stage::stare, stage::haunt, scenery::animate, scenery::weather, critters::fly, stage::tumble, outline::follow).chain(), people::follow, people::pose, beast::follow, beast::pose, things::follow, creatures::follow, feast::follow, invaders::follow, flood::glow, stage::light)
+        (stage::keep_time, stage::follow, stage::move_blocks, (land::open, perils::follow, saurs::follow, valley::breathe, (playthings::follow, machines::follow, depths::follow, aloft::follow, showfolk::follow).chain(), stage::stare, stage::haunt, scenery::animate, scenery::weather, critters::fly, stage::tumble, outline::follow, beacons::follow).chain(), people::follow, people::pose, beast::follow, beast::pose, things::follow, creatures::follow, feast::follow, invaders::follow, flood::glow, stage::light)
             .chain()
             .run_if(is_shown),
         view::switch,

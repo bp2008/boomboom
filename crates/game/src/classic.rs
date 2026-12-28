@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use std::{f32::consts::TAU, ops::Range};
 use boomboom_rules::{
     Dragon,
-    Act, Angel, AngelPhase, Area, BELT_MS, Bomb, CARS, Dir, DuckKind, Explosion, ExplosionKind, FALLEN_MS, Floor, GATE_WARNS_MS, Hunt, ItemKind, Level, MAX_PLAYERS, Mood, NpcKind, Morsel, Player, Pos,
+    Act, Angel, AngelPhase, Area, BELT_MS, Bomb, CARS, Dir, DuckKind, Explosion, ExplosionKind, FALLEN_MS, Floor, GATE_WARNS_MS, Hunt, ItemKind, Level, MAX_PLAYERS, Mood, Npc, NpcKind, Morsel, Player, Pos,
     Rng, SLUG_LASTS_MS, SPELL_LASTS_MS, STORM_LASTS_MS, Shape, ShotKind, Sitter, Soars, Spray, StrikeKind, SWIMS_MS, TILE, Terrain, ThingKind, Tile,
     World as Rules, ray,
 };
@@ -111,7 +111,7 @@ const NOTHING: usize = usize::MAX;
 
 /// The planet is snow in other colours, and there is less light in the cave.
 fn tint(rules: &Rules) -> Rgba {
-    match (rules.level, rules.coop.as_ref().map_or(0, |c| c.stage)) {
+    match rules.place() {
         (Level::PlanetCoop, 1) => [0.42, 0.56, 0.68, 1.0],
         (Level::PlanetCoop, 2) => [0.72, 0.42, 0.44, 1.0],
         (Level::Planet | Level::PlanetCoop, _) => [0.66, 0.44, 0.86, 1.0],
@@ -160,7 +160,8 @@ impl Board<'_> {
     fn squares(&mut self, rules: &Rules, columns: Range<i32>) {
         // There are no pictures of the woods, the graveyard, the alien planet and what is further away. The planet is snow in other colours, and so is the bottom of the sea.
         const LEVELS: [&str; Level::ALL.len()] =
-            ["World0", "World1", "World2", "World3", "World4", "World5", "World6", "World0", "World2", "World5", "World5", "World1", "World3", "World2", "World0", "World4", "World3", "World5", "World0", "World1"];
+            ["World0", "World1", "World2", "World3", "World4", "World5", "World6", "World0", "World2", "World5", "World5", "World1", "World3", "World2", "World0", "World4", "World3", "World5", "World0", "World1",
+             "World5", "World5", "World1", "World3", "World2", "World0", "World4", "World3", "World5"];
         let level = LEVELS[rules.level as usize];
         let tint = tint(rules);
         // 0, 1, 2, 1 and round again.
@@ -182,7 +183,8 @@ impl Board<'_> {
                         Level::Temple => sway(375),
                         Level::Wasteland | Level::BoomBoom => square.barrier_look as usize,
                         Level::Forest | Level::Retro | Level::Snow | Level::Woods | Level::Graveyard | Level::Planet | Level::PlanetCoop => (rules.now / 125 % 2) as usize,
-                        Level::PirateCoop | Level::DragonCoop | Level::TrainCoop | Level::ValleyCoop | Level::ToyCoop | Level::FactoryCoop | Level::TempleCoop | Level::SkyCoop | Level::CarnivalCoop => sway(375),
+                        // All the places of the co-op levels.
+                        _ => sway(375),
                     }
                 }
             };
@@ -224,10 +226,10 @@ impl Board<'_> {
 
     /// A tile of water, lava, or whatever else there is no walking on, and what leads over it.
     fn crossing(&mut self, rules: &Rules, pos: Pos, is_bridge: bool) {
-        let stage = rules.coop.as_ref().map_or(0, |c| c.stage);
+        let place = rules.place();
         let time = rules.now as f32 / 1000.0;
-        let (deep, light) = match (rules.level, stage) {
-            (Level::DragonCoop, 1..) => (rgb(196, 50, 8), rgb(255, 176, 40)),
+        let (deep, light) = match place {
+            (Level::DragonCoop, 1..) | (Level::ValleyCoop, 2) => (rgb(196, 50, 8), rgb(255, 176, 40)),
             (Level::TrainCoop, _) => (rgb(40, 34, 32), rgb(74, 62, 56)),
             (Level::ValleyCoop, _) => (rgb(16, 74, 70), rgb(90, 170, 150)),
             // Nothing at all below the desk, and milk.
@@ -242,7 +244,7 @@ impl Board<'_> {
         let from = Vec2::new(pos.x as f32, pos.y as f32);
         self.slab(Rect::from_corners(from, from + 1.0), 0.0, deep);
         // The ground below a train goes past.
-        let flow = if rules.level == Level::TrainCoop { time * 6.0 } else { 0.35 * (time * 0.9 + pos.y as f32).sin() + 0.5 };
+        let flow = if place.0 == Level::TrainCoop { time * 6.0 } else { 0.35 * (time * 0.9 + pos.y as f32).sin() + 0.5 };
         for k in 0..2 {
             let x = (0.13 + 0.5 * k as f32 + 0.31 * pos.y as f32 - flow).rem_euclid(1.0) * 0.7;
             self.slab(Rect::from_corners(from + Vec2::new(x, 0.22 + 0.46 * k as f32), from + Vec2::new(x + 0.3, 0.30 + 0.46 * k as f32)), 0.04, light);
@@ -319,7 +321,7 @@ impl Board<'_> {
     }
 
     /// Eggs, mommets, foam, and everybody who walks by themselves.
-    fn others(&mut self, rules: &Rules, spots: &[(u32, Vec2)]) {
+    fn others(&mut self, rules: &Rules, walkers: &[(Npc, Vec2)]) {
         let place = |pos: Pos| Vec2::new(pos.x as f32, pos.y as f32);
         for spray in &rules.sprays {
             let part = 1.0 - ((rules.now - spray.since) as f32 / Spray::LASTS_MS as f32).clamp(0.0, 1.0);
@@ -391,7 +393,7 @@ impl Board<'_> {
                 }
             }
         }
-        for (npc, (_, spot)) in rules.npcs.iter().zip(spots) {
+        for (npc, spot) in walkers {
             // The old man in other colours.
             let colours: [Rgba; 3] = match npc.kind {
                 NpcKind::Zombie => [rgb(120, 170, 90), rgb(60, 50, 40), rgb(80, 60, 50)],
@@ -483,6 +485,26 @@ impl Board<'_> {
             self.tyrant(at, Vec2::new(dx as f32, dy as f32), 1.0, gape, rules.now - beast.hurt_at < 150);
         }
     }
+    /// Light around the way out, and behind what brings somebody back to life, as in [`crate::scene::beacons`].
+    fn beacons(&mut self, rules: &Rules) {
+        use crate::scene::beacons::{NEW_LIFE, WAY_OUT, is_open, lives};
+        let beat = 0.5 + 0.5 * (rules.now as f32 / 380.0).sin();
+        for pos in lives(rules) {
+            for (size, alpha) in [(1.9, 0.10), (1.4, 0.16), (1.0, 0.24)] {
+                self.dot(Vec2::new(pos.x as f32, pos.y as f32) + 0.5, Vec2::splat(size * (0.5 + 0.08 * beat)), [NEW_LIFE.x, NEW_LIFE.y, NEW_LIFE.z, alpha]);
+            }
+        }
+        let Some(exit) = rules.coop.as_ref().and_then(|c| c.exit()) else { return };
+        let [from, to] = [(exit.from, 0), (exit.to, 1)].map(|(p, more)| (self.corner + Vec2::new((p.x + more) as f32, (p.y + more) as f32) * self.tile).round());
+        let light = if is_open(rules) { 0.75 + 0.25 * beat } else { 0.30 };
+        // The line, and what it shines on.
+        for (wide, alpha) in [(0.30, 0.16), (0.18, 0.22), (0.07, 1.0)] {
+            let wide = (self.tile.x * wide).max(2.0).round();
+            for (x, y, w, h) in [(from.x, from.y, wide, to.y - from.y), (to.x - wide, from.y, wide, to.y - from.y), (from.x, from.y, to.x - from.x, wide), (from.x, to.y - wide, to.x - from.x, wide)] {
+                self.canvas.fill(x, y, w, h, [WAY_OUT.x, WAY_OUT.y, WAY_OUT.z, alpha * light]);
+            }
+        }
+    }
     /// Boxes around what nothing can break, as in [`crate::scene::outline`].
     fn outlines(&mut self, rules: &Rules) {
         use crate::scene::outline::{CLEAR, COLOUR, FAINT, permanent};
@@ -549,10 +571,10 @@ impl Board<'_> {
     }
     /// The keys and what is typed on them, the train, and the jack-in-the-box.
     fn toys(&mut self, rules: &Rules, fonts: &Fonts) {
-        let Some(coop) = &rules.coop else { return };
+        let coop = rules.coop.as_ref();
         let corner = |pos: Pos| Vec2::new(pos.x as f32, pos.y as f32);
-        let next = coop.next_key();
-        for (letter, pos) in coop.keys() {
+        let next = coop.and_then(|c| c.next_key());
+        for (letter, pos) in coop.into_iter().flat_map(|c| c.keys()) {
             let is_next = next == Some(pos);
             let beat = 0.5 + 0.5 * (rules.now as f32 / 160.0).sin();
             self.slab(Rect::from_corners(corner(pos) + 0.05, corner(pos) + 0.95), 0.18, rgb(60, 58, 66));
@@ -563,7 +585,7 @@ impl Board<'_> {
             let at = self.corner + (corner(pos) + 0.5) * self.tile;
             font.draw_scaled(self.canvas, &text, at.x - font.width(&text) * scale / 2.0, at.y + font.cap * scale / 2.0, scale, rgb(30, 28, 36));
         }
-        if let Some(loco) = &coop.loco {
+        if let Some(loco) = &rules.hazards.loco {
             for pos in &loco.rails {
                 self.slab(Rect::from_corners(corner(*pos) + 0.14, corner(*pos) + 0.86), 0.10, rgb(206, 160, 100));
                 self.slab(Rect::from_corners(corner(*pos) + 0.30, corner(*pos) + 0.70), 0.10, rgb(150, 104, 58));
@@ -578,7 +600,7 @@ impl Board<'_> {
                 self.dot(at, Vec2::splat(if k == 0 { 0.22 } else { 0.14 }), if k == 0 { rgb(255, 220, 80) } else { WHITE });
             }
         }
-        if let Some(jack) = &coop.jack {
+        if let Some((coop, jack)) = coop.and_then(|c| Some((c, c.jack.as_ref()?))) {
             for pos in coop.hatches() {
                 let shakes = if jack.act == Act::Rattles && (pos == jack.pos || jack.decoy == Some(pos)) { 0.08 * (rules.now as f32 / 22.0).sin() } else { 0.0 };
                 self.dot(corner(pos) + 0.5, Vec2::splat(1.42 + shakes), rgb(236, 190, 40));
@@ -605,7 +627,10 @@ impl Board<'_> {
 
     /// Belts, the lift, sockets, gates, and the machine with its beams.
     fn works(&mut self, rules: &Rules) {
-        let Some(coop) = rules.coop.as_ref().filter(|_| matches!(rules.level, Level::FactoryCoop | Level::CarnivalCoop)) else { return };
+        if !matches!(rules.place().0, Level::FactoryCoop | Level::CarnivalCoop) {
+            return;
+        }
+        let coop = rules.coop.as_ref();
         let middle = |pos: Pos| Vec2::new(pos.x as f32, pos.y as f32) + 0.5;
         let way = |dir: Dir| { let (x, y) = dir.delta(); Vec2::new(x as f32, y as f32) };
         let area = |a: &Area, more: f32| Rect::from_corners(middle(a.from) - 0.5 - more, middle(a.to) + 0.5 + more);
@@ -620,7 +645,7 @@ impl Board<'_> {
                 self.dot(at, Vec2::splat(0.09), rgb(240, 180, 40));
             }
         }
-        if let Some(lift) = &coop.lift {
+        if let Some(lift) = coop.and_then(|c| c.lift.as_ref()) {
             let colour = if lift.is_blocked { rgb(230, 60, 40) } else { rgb(80, 220, 110) };
             self.slab(area(&lift.area, -0.04), 0.12, [0.92, 0.74, 0.16, 0.55]);
             self.slab(area(&lift.area, -0.18), 0.10, [0.16, 0.18, 0.22, 0.75]);
@@ -628,13 +653,13 @@ impl Board<'_> {
             let top = inner.min.y + inner.height() * lift.charged();
             self.slab(Rect { max: Vec2::new(inner.max.x, top), ..inner }, 0.05, [colour[0], colour[1], colour[2], 0.45]);
         }
-        if let Some(line) = &coop.line {
+        if let Some(line) = &rules.hazards.line {
             for (pos, since) in &line.sockets {
                 self.dot(middle(*pos), Vec2::splat(0.42), rgb(70, 74, 84));
                 self.dot(middle(*pos), Vec2::splat(0.27), if since.is_some() { rgb(70, 200, 255) } else { rgb(20, 20, 26) });
             }
             for (k, gate) in line.gates.iter().enumerate() {
-                let time = rules.now - coop.since;
+                let time = rules.now - rules.hazards.since;
                 self.slab(area(gate, -0.30), 0.05, rgb(60, 40, 40));
                 let warns = line.burns_in(k, time) < GATE_WARNS_MS && rules.now / 60 % 2 == 0;
                 if line.burns(k, time) || warns {
@@ -648,7 +673,7 @@ impl Board<'_> {
             let (from, to) = (middle(slug.from), middle(slug.to));
             self.slab(Rect::from_corners(from.min(to) - side, from.max(to) + side), 0.1, [0.55, 0.85, 1.0, left.clamp(0.0, 1.0)]);
         }
-        let Some(o) = &coop.overseer else { return };
+        let Some(o) = coop.and_then(|c| c.overseer.as_ref()) else { return };
         let is_hurt = rules.now - o.hurt_at < 150;
         self.slab(area(&o.body, -0.06), 0.8, if is_hurt { rgb(255, 170, 150) } else { rgb(88, 94, 106) });
         self.slab(area(&o.body, -0.40), 0.7, rgb(56, 60, 70));
@@ -990,6 +1015,10 @@ impl Board<'_> {
     }
 
     fn player(&mut self, rules: &Rules, slot: usize, player: &Player, spot: Vec2) {
+        if player.is_alive() && player.is_rabbit(rules.now) {
+            // The rabbit itself is one of the others. This is whose it is.
+            return self.dot(spot + Vec2::new(0.5, 0.62), Vec2::splat(0.12), hud::COLOURS[slot]);
+        }
         if let Some((fell, hole)) = player.fell.filter(|_| !player.is_alive() || player.is_falling(rules.now)) {
             let spot = Vec2::new(hole.x as f32, hole.y as f32);
             // Gets smaller, and is gone.
@@ -1221,7 +1250,7 @@ pub fn draw(
         // The 3D look shows everything but this.
         let light = stage.mood.bar;
         shade(&mut canvas);
-        hud::draw(&mut canvas, &atlas, &fonts, &round, rules, &settings, &session, light);
+        hud::draw(&mut canvas, &atlas, &fonts, &round, rules, &settings, &session, &menu.party, light);
         return;
     }
     if rules.level == Level::BoomBoom {
@@ -1258,13 +1287,14 @@ pub fn draw(
             None => board.boss(rules, player, spots.players[i]),
         }
     }
-    board.others(rules, &spots.npcs);
+    board.others(rules, &spots.walkers(rules));
     board.giants(rules);
     board.toys(rules, &fonts);
     board.works(rules);
     board.sea(rules);
     board.sky(rules);
     board.fair(rules);
+    board.beacons(rules);
     board.perils(rules);
     for (rocket, (_, spot)) in rules.rockets.iter().zip(&spots.rockets) {
         board.draw("Rocket", rocket.heading as usize, spot.x, spot.y, WHITE);
@@ -1289,7 +1319,7 @@ pub fn draw(
         canvas.fill(0.0, space.y, space.x, BAR, [0.0, 0.0, 0.0, 1.0]);
     }
     shade(&mut canvas);
-    hud::draw(&mut canvas, &atlas, &fonts, &round, rules, &settings, &session, 1.0);
+    hud::draw(&mut canvas, &atlas, &fonts, &round, rules, &settings, &session, &menu.party, 1.0);
 }
 
 #[cfg(test)]

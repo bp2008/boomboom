@@ -1,7 +1,7 @@
 //! The co-op levels that are drawn: what is special about them, and whether they can be done.
 
 use crate::{
-    Bots, Brain, Config, Dir, Item, ItemKind, Level, NpcKind, PlayerInput, Pos, Skill, StrikeKind, TICK_MS, Terrain, ThingKind, Tile, World,
+    Bots, Brain, Config, Dir, Item, ItemKind, Level, NpcKind, Offset, PlayerInput, Pos, Skill, StrikeKind, TICK_MS, Terrain, ThingKind, Tile, World,
 };
 
 fn level(level: Level, players: usize, seed: u64) -> World {
@@ -14,8 +14,8 @@ fn wait(world: &mut World, ms: i64) {
 
 /// Nobody comes, and nothing hits.
 fn quiet(world: &mut World) {
-    let coop = world.coop.as_mut().unwrap();
-    (coop.next_wave, coop.next_threat) = (i64::MAX / 4, i64::MAX / 4);
+    world.coop.as_mut().unwrap().next_wave = i64::MAX / 4;
+    world.hazards.next = i64::MAX / 4;
 }
 
 fn put(world: &mut World, i: usize, pos: Pos) {
@@ -361,7 +361,7 @@ fn the_captain_swings_out_of_a_corner() {
 #[test]
 fn arms_start_at_the_edge_and_leave_nothing_in_the_blocks() {
     let mut w = last_ship(2);
-    w.coop.as_mut().unwrap().next_threat = w.now;
+    w.hazards.next = w.now;
     w.step(&[]);
     assert_eq!(w.strikes.len(), 2);
     for s in &w.strikes {
@@ -553,7 +553,7 @@ fn watch() {
                         let beast = coop.beast.as_ref().map_or(0, |b| b.health) + coop.jack.as_ref().map_or(0, |j| j.health) + coop.overseer.as_ref().map_or(0, |o| o.health);
                         let sky = w.flight().map_or(0, |f| (f.way * 100 / crate::FAR) as i32) + w.burning() as i32;
                         let beast = beast + w.roc().map_or(0, |r| r.health);
-                        let toys = sky + coop.typing.as_ref().map_or(0, |t| t.done as i32) + coop.puzzle.map_or(0, |p| p.found) + coop.line.as_ref().map_or(0, |l| l.missing() as i32) + coop.lift.as_ref().map_or(0, |l| (l.charged() * 100.0) as i32);
+                        let toys = sky + coop.typing.as_ref().map_or(0, |t| t.done as i32) + coop.puzzle.map_or(0, |p| p.found) + w.hazards.line.as_ref().map_or(0, |l| l.missing() as i32) + coop.lift.as_ref().map_or(0, |l| (l.charged() * 100.0) as i32);
                         format!("{}/{}s {result} t{} w{ward} b{beast} r{relics} k{toys}", coop.stage + 1, w.now / 1000, targets(&w).len())
                     })
                     .collect();
@@ -761,7 +761,7 @@ fn the_toy_train_runs_people_over_and_a_bomb_stops_it() {
     let mut w = level(Level::ToyCoop, 2, 22);
     w.skip_to_stage(1);
     quiet(&mut w);
-    let loco = |w: &World| w.coop.as_ref().unwrap().loco.clone().unwrap();
+    let loco = |w: &World| w.hazards.loco.clone().unwrap();
     let ahead = loco(&w).ahead(w.now).nth(8).unwrap();
     put(&mut w, 0, ahead.0);
     let until = ahead.1 - w.now;
@@ -941,7 +941,7 @@ fn cells_have_to_be_carried_to_their_sockets() {
     quiet(&mut w);
     w.clear_blocks();
     let cells = |w: &World| w.squares().filter(|(_, s)| s.item.kind == ItemKind::PowerCell).map(|(p, _)| p).collect::<Vec<_>>();
-    let sockets: Vec<Pos> = w.coop.as_ref().unwrap().line.as_ref().unwrap().sockets.iter().map(|(p, _)| *p).collect();
+    let sockets: Vec<Pos> = w.hazards.line.as_ref().unwrap().sockets.iter().map(|(p, _)| *p).collect();
     assert_eq!((cells(&w).len(), sockets.len()), (4, 4));
     wait(&mut w, 1_000);
     w.players[0].item = Item::new(ItemKind::RailGun, 0);
@@ -970,7 +970,7 @@ fn one_half_of_the_gates_is_always_open() {
     let mut w = level(Level::FactoryCoop, 2, 35);
     w.skip_to_stage(1);
     let since = w.coop.as_ref().unwrap().since;
-    let line = w.coop.as_ref().unwrap().line.clone().unwrap();
+    let line = w.hazards.line.clone().unwrap();
     assert_eq!(line.gates.len(), 4);
     for time in (0..10_000).step_by(50) {
         assert!(!(line.burns(0, time) && line.burns(1, time)));
@@ -1251,7 +1251,7 @@ fn sky(stage: u8, players: usize, seed: u64) -> World {
 
 fn blow(w: &mut World, dir: Dir) {
     let since = w.now - crate::RISES_MS;
-    w.coop.as_mut().unwrap().gust = Some(crate::Gust { dir, since, until: w.now + 3_000 });
+    w.hazards.gust = Some(crate::Gust { dir, since, until: w.now + 3_000 });
 }
 
 #[test]
@@ -1292,7 +1292,7 @@ fn enough_fires_have_to_burn_at_the_same_time() {
         // They don't burn for ever.
         w.hurt_things(fires[0], 1);
         assert_eq!(w.burning(), 1);
-        w.coop.as_mut().unwrap().gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
+        w.hazards.gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
         wait(&mut w, crate::BURNS_MS + 100);
         assert_eq!(w.burning(), 0);
         for at in &fires[..needs - 1] {
@@ -1345,7 +1345,7 @@ fn an_airship_flies_as_fast_as_its_engines_let_it() {
     // Whoever stands beside one gets it going again.
     let beside = Dir::ALL.into_iter().map(|d| engines[0] + d).find(|p| w.is_walkable(*p)).unwrap();
     put(&mut w, 0, beside);
-    w.coop.as_mut().unwrap().gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
+    w.hazards.gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
     wait(&mut w, crate::MENDS_MS + 50);
     assert_eq!(w.engines(), (3, 4));
     while w.coop.as_ref().unwrap().opened.is_none() {
@@ -1452,7 +1452,7 @@ fn the_grapnel_pulls_enemies_over_and_its_owner_across() {
 #[test]
 fn a_buzzard_comes_down_and_can_be_hit_while_it_sits_there() {
     let mut w = sky(0, 2, 58);
-    w.coop.as_mut().unwrap().gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
+    w.hazards.gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
     put(&mut w, 0, Pos::new(3, 12));
     put(&mut w, 1, Pos::new(25, 7));
     w.send_npc(NpcKind::Buzzard, Pos::new(8, 14), None);
@@ -1468,6 +1468,28 @@ fn a_buzzard_comes_down_and_can_be_hit_while_it_sits_there() {
         }
     }
     panic!("it never came down: {:?}", w.npcs[0]);
+}
+
+/// Somebody stands beside a ravine, so that it could end up above it.
+#[test]
+fn a_buzzard_never_sits_down_beside_the_ground() {
+    let mut w = sky(0, 2, 59);
+    w.hazards.gust = Some(crate::Gust { dir: Dir::Up, since: i64::MAX / 4, until: i64::MAX / 4 });
+    let is_deep = |w: &World, p: Pos| w.square(p).is_some_and(|s| s.is_outside || s.terrain == Terrain::Deep);
+    let edge = w.squares().map(|(p, _)| p).find(|p| w.is_walkable(*p) && is_deep(&w, *p + Dir::Up)).unwrap();
+    [0, 1].into_iter().for_each(|i| put(&mut w, i, edge));
+    w.players.iter_mut().for_each(|p| p.health = 100_000);
+    w.send_npc(NpcKind::Buzzard, edge.step(Dir::Down, 4), None);
+    let (mut last, mut since) = (w.npcs[0].pos, w.now);
+    for _ in 0..40_000 / TICK_MS {
+        w.step(&[]);
+        let n = &w.npcs[0];
+        if n.pos != last || n.offset != Offset::default() || n.aims_until.is_some() {
+            (last, since) = (n.pos, w.now);
+        }
+        assert!(!is_deep(&w, n.pos) || w.now - since < 800, "it sits at {:?}", n.pos);
+    }
+    assert!(w.npcs[0].attacks > 2);
 }
 
 // --- The crooked carnival ------------------------------------------------------------------------
@@ -1649,8 +1671,51 @@ fn a_wand_makes_rabbits_of_enemies_and_they_leave_something_behind() {
     // Nothing does it any harm.
     w.hurt_others(|_, _| true, 50);
     assert_eq!(w.npcs.len(), 1);
+    let lying = |w: &World| w.squares().filter(|(_, s)| s.tile == Tile::Empty && s.item.kind != ItemKind::None).count();
+    let before = lying(&w);
     wait(&mut w, crate::HOPS_MS + 500);
     assert!(w.npcs.is_empty());
+    assert_eq!(lying(&w), before + 1);
+}
+
+#[test]
+fn a_wand_finds_enemies_behind_blocks_and_beside_whoever_holds_it() {
+    let mut w = carnival(0, 2, 79);
+    put(&mut w, 0, Pos::new(6, 8));
+    put(&mut w, 1, Pos::new(18, 0));
+    w.players[0].item = Item::new(ItemKind::MagicWand, 0);
+    w.players[0].facing = Dir::Right;
+    w.send_npc(NpcKind::Clown, Pos::new(3, 6), None);
+    w.use_relic(0);
+    assert_eq!((w.npcs[0].kind, w.spells[0].to), (NpcKind::Rabbit, Pos::new(3, 6)));
+}
+
+/// Those that fly had once been waiting for a target that nobody had given them.
+#[test]
+fn whoever_comes_by_itself_goes_after_somebody_and_hurts_them() {
+    for (level, kind) in [
+        (Level::DragonCoop, NpcKind::Whelp), (Level::DragonCoop, NpcKind::Skeleton), (Level::FactoryCoop, NpcKind::Drone), (Level::FactoryCoop, NpcKind::Sawbot), (Level::TempleCoop, NpcKind::Jelly),
+        (Level::TempleCoop, NpcKind::Crab), (Level::CarnivalCoop, NpcKind::Clown), (Level::CarnivalCoop, NpcKind::Hound), (Level::SkyCoop, NpcKind::Gremlin), (Level::SkyCoop, NpcKind::Buzzard),
+        (Level::ToyCoop, NpcKind::Soldier), (Level::ToyCoop, NpcKind::Mouse), (Level::ValleyCoop, NpcKind::Raptor), (Level::ValleyCoop, NpcKind::Spitter), (Level::PirateCoop, NpcKind::Gunner),
+        (Level::PirateCoop, NpcKind::Pirate), (Level::TrainCoop, NpcKind::Outlaw), (Level::TrainCoop, NpcKind::Bandit),
+    ] {
+        let mut w = World::new(Config { level, players: 2, smooth: true, ..Config::default() }, 80);
+        w.clear_blocks();
+        let from = w.players[0].pos;
+        let at = w.squares().filter(|(p, s)| s.tile == Tile::Empty && !s.is_outside && s.terrain == Terrain::Land && p.distance(from) == 6).map(|(p, _)| p).next().unwrap();
+        w.add_enemy(kind, at, Dir::Left, 1, w.now);
+        let id = w.npcs[0].id;
+        let mut lost = 0;
+        for _ in 0..12_000 / TICK_MS {
+            let before: i32 = w.players.iter().map(|p| p.health).sum();
+            // Only this one.
+            w.npcs.retain(|n| n.id == id);
+            w.step(&[]);
+            lost += (before - w.players.iter().map(|p| p.health).sum::<i32>()).max(0);
+            w.players.iter_mut().for_each(|p| (p.health, p.air) = (100, crate::FULL_AIR));
+        }
+        assert!(lost > 0, "{kind:?} did nothing");
+    }
 }
 
 #[test]

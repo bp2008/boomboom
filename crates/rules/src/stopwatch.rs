@@ -58,6 +58,7 @@ impl World {
         let by = |t: &mut i64| *t += TICK_MS;
         self.players.iter_mut().filter(|p| p.is_boss()).for_each(|p| p.shift_times(by));
         self.coop.iter_mut().for_each(Coop::hold_foes);
+        self.hazards.hold(TICK_MS);
         self.strikes.iter_mut().for_each(|s| s.shift_times(TICK_MS));
         let is_done = self.stopwatch.as_mut().is_some_and(|w| {
             w.left -= TICK_MS;

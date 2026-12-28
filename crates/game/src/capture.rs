@@ -7,6 +7,7 @@
 //! `boomboom --film SCRIPT FOLDER` acts out a round, always the same way, and saves pictures of it. See [`Film`].
 //! `boomboom --online host|join SECONDS PLAYERS FOLDER` plays with others started like that on this computer,
 //! over a connection as bad as BOOMBOOM_LAG says: milliseconds, further ones at random, percent lost.
+//! BOOMBOOM_SERVER is the relay server that this goes through, if any.
 //!
 //! BOOMBOOM_CLASSIC uses the classic look for the demo, BOOMBOOM_LOW the simpler 3D one, BOOMBOOM_HDR allows HDR.
 //! BOOMBOOM_LEVEL=7 stays on the level with that number for the whole demo, and BOOMBOOM_STAGE=2 goes to that stage.
@@ -19,8 +20,9 @@
 use crate::{
     conditions::{Conditions, Hour, Weather},
     input::{Input, Press, Reach},
+    lounge::Id,
     menu::{Lights, Menu, Screen},
-    online::Online,
+    online::{Latency, Online, Party},
     round::{Dice, Round},
     players::{Hand, Source},
     settings::{Display, Quality, Settings},
@@ -77,7 +79,7 @@ pub fn set_up(app: &mut App) {
         app.insert_resource(Settings { display: Display::Window, width, height, ..looks() });
         // Sounds are really played, only silently.
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
-        app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, between: [0; MAX_PLAYERS + 1], photographed: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, bots: default() })
+        app.insert_resource(Demo { seconds, was_heard: vec![], disconnected: false, between: [0; MAX_PLAYERS + 1], photographed: false, players, frames: vec![], slowest: vec![], sounds: 0, playing: 0, rounds: 0, entities: vec![], bots: default() })
             .insert_resource(Dice(Rng::new(1)))
             // Windows without the focus would otherwise be held back to 60 frames per second.
             .insert_resource(bevy::winit::WinitSettings::continuous())
@@ -89,7 +91,8 @@ pub fn set_up(app: &mut App) {
         && flag == "--online"
     {
         std::fs::create_dir_all(folder).expect("the folder can be made");
-        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, level: std::env::var("BOOMBOOM_LEVEL").ok().and_then(|l| l.parse().ok()), veteran: role == "veteran", server: std::env::var("BOOMBOOM_SERVER").unwrap_or_default(), ..looks() });
+        let server = std::env::var("BOOMBOOM_SERVER").unwrap_or_default();
+        app.insert_resource(Settings { display: Display::Window, address: "127.0.0.1".into(), width: 13, height: 9, level: std::env::var("BOOMBOOM_LEVEL").ok().and_then(|l| l.parse().ok()), veteran: role == "veteran", is_online_tab: !server.is_empty(), relays: Vec::from_iter(Some(server.clone()).filter(|s| !s.is_empty())), server, ..looks() });
         app.world_mut().resource_mut::<Sounds>().volume = 0.0;
         app.insert_resource(Together {
             // "veteran" is a host whose rounds are short.
@@ -178,10 +181,12 @@ pub fn set_up(app: &mut App) {
     let scenes = std::fs::read_to_string(scenes).expect("the scenes can be read").lines().map(String::from).collect();
     // The original shows neither what players hold nor what they pick up.
     app.insert_resource(Settings { display: Display::Window, scene: false, show_items: false, show_pickups: false, ..default() })
+        .init_resource::<Posed>()
         .insert_resource(Capture { scenes, folder: folder.clone(), next: 0, frames: 0 })
         // Time stands still, so nothing moves or changes colour.
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-        .add_systems(Update, (|mut input: ResMut<Input>| input.seats = std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))))
+        .add_systems(Update, (|mut input: ResMut<Input>| input.seats = std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), pose).chain()
+            .after(crate::round::play)
             .after(crate::menu::control)
             .before(crate::menu::draw))
         .add_systems(Update, (|mut lights: ResMut<Lights>| lights.hide()).after(crate::menu::move_lights).before(crate::classic::draw))
@@ -193,6 +198,7 @@ fn run(
     mut capture: ResMut<Capture>,
     mut menu: ResMut<Menu>,
     mut round: ResMut<Round>,
+    mut posed: ResMut<Posed>,
     busy: Query<(), (With<Screenshot>, Without<Captured>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -202,12 +208,19 @@ fn run(
     capture.frames += 1;
     // The first pictures wait for the graphics card's programs to be compiled.
     let settle = if capture.next == 0 { 120 } else { 4 };
-    let show = |scene: &str, menu: &mut Menu, round: &mut Round| {
+    let mut show = |scene: &str, menu: &mut Menu, round: &mut Round| {
         let words: Vec<&str> = scene.split(' ').collect();
         let number = |i: usize| words[i].parse::<usize>().expect("a number");
         *menu = Menu::default();
         *round = Round::default();
-        if words[1] == "round" {
+        posed.0 = (words[1] == "lounge").then(|| words[2..].iter().map(|w| w.to_string()).collect());
+        if words[1] == "lounge" {
+            menu.screen = screen(words[2]);
+            if matches!(menu.screen, Screen::Playing | Screen::Pause) {
+                let rules = boomboom_rules::World::new(boomboom_rules::Config { players: 4, ..default() }, 7);
+                (round.rules, round.slots) = (Some(rules), (0..4).collect());
+            }
+        } else if words[1] == "round" {
             menu.screen = Screen::Playing;
             let at = number(3);
             games::play(games::GAMES.lines().nth(number(2)).expect("a game"), |step, _, world| {
@@ -243,6 +256,81 @@ fn run(
     }
 }
 
+/// One of the screens for playing with others: which one, "local" or "online", "host" or "guest", and what else
+/// is to be seen, see [`crate::lounge::Lounge::pose`].
+#[derive(Resource, Default)]
+struct Posed(Option<Vec<String>>);
+
+/// Nobody else is there, so what they would say is made up, anew for every picture.
+fn pose(posed: Res<Posed>, mut menu: ResMut<Menu>, mut settings: ResMut<Settings>, mut input: ResMut<Input>, mut round: ResMut<Round>) {
+    use crate::{adapters::{Adapter, Address}, lan::{Game, Way}, relays::Health};
+    use boomboom_net::{Device, Found, Seat, THE_HOST, relay::{Listed, Status}};
+    let Some(words) = &posed.0 else { return };
+    let (is_online, is_host, what) = (words[1] == "online", words[2] == "host", words[3].as_str());
+    let adapter = |i: usize, name: &str, ips: &[&str]| Adapter {
+        key: format!("key{i}"),
+        name: name.into(),
+        has_gateway: i == 0,
+        addresses: ips.iter().map(|ip| Address { ip: ip.parse().expect("an address"), prefix: 24, scope: 12 }).collect(),
+    };
+    let adapters = vec![
+        adapter(0, "Ethernet", &["192.168.1.20", "2003:cf12:8f3a:5500:1c2e:77ff:fe10:aabb", "fe80::1c2e:77ff:fe10:aabb"]),
+        adapter(1, "Wi-Fi", &["192.168.1.21", "fe80::8c11:5aff:fe20:17"]),
+        adapter(2, "VPN", &["100.64.8.3", "fd7a:115c:a1e0::3"]),
+        adapter(3, "ZeroTier One [12ab34cd56ef7890]", &["10.147.17.5", "fe80::d0a1:4ff:fe3b:9a10"]),
+    ];
+    let way = |i: usize, to: &str, ping: f64| Way { own: adapters[i].addresses[0].ip, to: to.parse().expect("an address"), adapter: adapters[i].name.clone(), has_gateway: i == 0, ping: Some(ping) };
+    let found = |i: u8, players, playing, is_locked| Found { host: i as u64, name: [i * 7, i * 5], same_version: i != 4, players, has_room: players < 8, playing, is_locked, kept: 0.0 };
+    let game = |found: Found, routes: Vec<Way>| Game { host: found.host, found, routes, chosen: 0, is_chosen_by_hand: false };
+    let listed = |i: u8, players, is_playing, is_locked, ping| Listed { id: i as u32, name: [i * 11, i * 3], status: Status { players, has_room: players < 8, is_playing, is_locked, ping } };
+    let is_empty = what == "none";
+    menu.party = Party {
+        is_host,
+        is_guest: !is_host,
+        is_in: true,
+        is_relayed: is_online,
+        name: "Fearless Badgers".into(),
+        address: "192.168.1.35".into(),
+        you: if is_host { THE_HOST } else { 2 },
+        seats: std::array::from_fn(|i| [THE_HOST, 2, 3, 3].get(i).map_or(Seat::default(), |owner| Seat { owner: *owner, index: (i == 3) as u8, device: Device::Gamepad, ping: [0, 4, 873, 1621][i], is_lost: false })),
+        password: (what != "open").then(|| "tiger482".into()),
+        latencies: std::array::from_fn(|i| [Latency::Host, Latency::Known(4), Latency::Known(873), Latency::Known(1621)].get(i).copied().unwrap_or_default()),
+        games: if is_empty { vec![] } else {
+            vec![
+                game(found(1, 3, false, false), vec![way(0, "192.168.1.35:26260", 0.0004), way(1, "192.168.1.35:26260", 0.0031), way(2, "100.64.8.9:26260", 0.0124)]),
+                game(found(2, 2, true, true), vec![way(0, "192.168.1.40:26260", 0.0011)]),
+                game(found(3, 8, true, false), vec![way(0, "[fe80::44:1%12]:26261", 0.0023)]),
+                game(found(4, 1, false, false), vec![way(3, "10.147.17.9:26260", 0.0481)]),
+            ]
+        },
+        listed: if is_empty { vec![] } else { (1..=13).map(|i| listed(i, 1 + i * 3 % 8, i % 3 == 0, i % 4 == 2, 150 + i as u16 * 131)).collect() },
+        server_note: if is_empty { "Nobody hosts a game at the moment.".into() } else if is_host { String::new() } else { "13 games   2 more need another version, such as 1.4.0.".into() },
+        relay: Health { ping: Some(0.0236), trouble: None },
+        relays: vec![Health { ping: Some(0.0236), trouble: None }, Health { ping: Some(0.0814), trouble: None }, Health { ping: None, trouble: Some("No answer") }],
+        adapters,
+        ..default()
+    };
+    (settings.is_online_tab, settings.is_locked, settings.password) = (is_online, what != "open", "tiger482".into());
+    settings.adapters_off = vec!["key2".into()];
+    settings.relays = vec!["play.example.com".into(), "192.168.1.90:26275".into()];
+    let screen = menu.screen;
+    if screen == Screen::Players {
+        let menu = &mut *menu;
+        return menu.roster.pose(what, &mut input, &mut menu.party);
+    }
+    if let Some(rules) = &mut round.rules {
+        // One plays, one is lost, one has left, and somebody else waits.
+        rules.players[3].is_gone = true;
+        (round.paused, menu.is_halted) = (what == "halted", what == "halted");
+        menu.party.latencies[2] = Latency::Lost;
+        menu.party.waiting = vec![(5, "Anna".into())];
+        return;
+    }
+    menu.lounge = default();
+    menu.lounge.open(screen, Screen::Main);
+    menu.lounge.pose(what);
+}
+
 #[derive(Resource)]
 struct Demo {
     seconds: f32,
@@ -261,6 +349,8 @@ struct Demo {
     between: [usize; MAX_PLAYERS + 1],
     photographed: bool,
     rounds: usize,
+    /// How many entities there are, every five seconds. They must not become more and more.
+    entities: Vec<usize>,
     bots: [games::Pad; MAX_PLAYERS],
 }
 
@@ -273,6 +363,7 @@ fn demo(
     mut dice: ResMut<Dice>,
     time: Res<Time<Real>>,
     sounds: Res<Sounds>,
+    all: Query<Entity>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -283,6 +374,9 @@ fn demo(
         demo.slowest.push((took, time.elapsed_secs()));
         demo.slowest.sort_by(|a, b| b.0.total_cmp(&a.0));
         demo.slowest.truncate(8);
+        if time.elapsed_secs() > 5.0 * (demo.entities.len() + 1) as f32 {
+            demo.entities.push(all.iter().count());
+        }
     }
     demo.sounds += round.events.iter().filter(|e| matches!(e, Event::Sound(_))).count();
     demo.playing = demo.playing.max(sounds.effects());
@@ -331,6 +425,7 @@ fn demo(
             demo.rounds, demo.sounds, demo.playing
         );
         println!("slowest frames, ms and at which second: {:.1?}", demo.slowest);
+        println!("entities, every five seconds: {:?}", demo.entities);
         println!("rounds, by players between two tiles, in frames: {:?}", demo.between);
         println!("music played for, between starts: {:.1?}", demo.was_heard);
         exit.write(AppExit::Success);
@@ -385,8 +480,12 @@ struct Together {
     moves: Vec<f32>,
     last: Vec<Vec2>,
     rounds: u32,
+    /// How often there was a question for the password.
+    asked: u32,
     /// Whether there is a picture of what is said on top of a round, and of watching one.
-    seen: [bool; 2],
+    seen: [bool; 5],
+    /// For every round, how far its time is behind that of the computer in milliseconds, added up over how many frames.
+    clocks: Vec<(u32, f64, u32)>,
 }
 
 /// Goes through the menus and plays at random.
@@ -397,13 +496,15 @@ fn together(
     mut online: ResMut<Online>,
     round: Res<Round>,
     warm: Res<crate::scene::warm::Warm>,
-    settings: Res<Settings>,
+    mut settings: ResMut<Settings>,
     time: Res<Time<Real>>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = time.elapsed_secs();
     input.presses.clear();
+    // Of the game, or what the guest types. And whether this copy was closed before and now comes back into the running round.
+    let (password, is_back) = (std::env::var("BOOMBOOM_PASSWORD").ok(), std::env::var_os("BOOMBOOM_BACK").is_some());
     let t = &mut *t;
     input.set_name(Source::Keys(crate::players::Keys::Wasd), boomboom_net::PlayerName::new(if t.is_host { "Zoë" } else { "Дмитро" }));
     let mut picture = |t: &mut Together, name: String| {
@@ -412,34 +513,42 @@ fn together(
     };
     match menu.screen {
         Screen::Main if now > 1.0 && (warm.is_ready(&settings) || !settings.scene) => menu.open(Screen::Network),
-        // By way of a server, if there is one.
-        Screen::Network if !settings.server.is_empty() => menu.open(Screen::Online),
-        Screen::Online if menu.party.server_note.starts_with(|c: char| c.is_ascii_digit() || c == 'N') => {
+        Screen::Network if now > 1.5 => {
             // Other games may be there as well, but the one without anybody at the other end does not count.
-            let game = menu.party.listed.iter().position(|g| g.status.players == 1 && !g.status.is_playing);
-            if t.pictures == 0 {
-                picture(t, "online".into());
-            } else if t.is_host || game.is_some() {
+            let game = if settings.is_online_tab {
+                menu.party.listed.iter().find(|g| is_back || g.status.players == 1 && !g.status.is_playing).map(|g| g.id as u64)
+            } else {
+                menu.party.games.first().filter(|g| g.way().ping.is_some()).map(|g| g.host)
+            };
+            let next = if t.is_host { Some(Id::Host) } else { game.map(Id::Game) };
+            if menu.lounge.answer(password.as_deref().unwrap_or_default()) {
+                t.asked += 1;
                 input.presses.push((Hand::Desk, Press::Enter));
-                menu.page = game.unwrap_or(0) / 4;
-                menu.selected = if t.is_host { 0 } else { 4 + game.unwrap_or(0) % 4 };
+            } else if menu.lounge.message().is_some() {
+                menu.lounge.aim(Id::Cancel);
+                input.presses.push((Hand::Desk, Press::Enter));
+            } else if let Some(next) = next.filter(|_| !menu.party.is_guest) {
+                if t.pictures == 0 {
+                    picture(t, "network".into());
+                } else {
+                    menu.lounge.aim(next);
+                    input.presses.push((Hand::Desk, Press::Enter));
+                }
             }
         }
-        // The guests wait until they have found the game.
-        Screen::Network if t.is_host || !menu.party.games.is_empty() => {
-            if t.pictures == 0 && !t.is_host {
-                picture(t, "network".into());
-            } else {
-                input.presses.push((Hand::Desk, Press::Enter));
-                // The first game found is the fourth line.
-                menu.selected = if t.is_host { 0 } else { 3 };
+        Screen::Hosting => {
+            if let Some(password) = password {
+                (settings.is_locked, settings.password) = (true, password);
             }
+            menu.lounge.aim(Id::Start);
+            input.presses.push((Hand::Desk, Press::Enter));
         }
         // Once the lobby knows how far away everybody is.
-        Screen::Lobby if t.is_host && menu.party.players() == t.players && !menu.party.seats.iter().flatten().any(|s| s == "...") => {
-            if t.pictures == !settings.server.is_empty() as usize {
+        Screen::Lobby if t.is_host && menu.party.players() == t.players && !menu.party.latencies.contains(&Latency::Unknown) => {
+            if t.pictures == 1 {
                 picture(t, "lobby".into());
             } else {
+                menu.lounge.aim(Id::Play);
                 input.presses.push((Hand::Desk, Press::Enter));
             }
         }
@@ -472,20 +581,26 @@ fn together(
             picture(t, name);
         }
     }
-    for (i, (is_on, name)) in [(menu.party.note(round.paused).is_some_and(|n| n.starts_with('W')), "waiting"), (menu.party.is_watching && !menu.party.is_catching_up, "watching")].into_iter().enumerate() {
+    let is_lost = menu.party.latencies.contains(&Latency::Lost);
+    let is_gone = round.rules.as_ref().is_some_and(|r| r.players.iter().any(|p| p.is_gone));
+    let others = [(is_lost, "lost"), (t.seen[2] && !is_lost && !is_gone, "back"), (is_gone, "gone")];
+    for (i, (is_on, name)) in [(menu.party.is_guest && menu.party.is_waiting, "waiting"), (menu.party.is_watching && !menu.party.is_catching_up, "watching")].into_iter().chain(others).enumerate() {
         if is_on && !t.seen[i] {
             t.seen[i] = true;
             picture(t, name.into());
         }
     }
     if now > t.seconds {
-        let game = online.guest().and_then(|g| g.game().map(|r| (g.ping(), r.corrections, r.number, (r.world().now - r.certain().now) / 5)));
+        let game = online.guest().and_then(|g| g.game().map(|r| (g.ping() as f32 / 10.0, r.corrections, r.number, (r.world().now - r.certain().now) / 5)));
         t.moves.sort_by(f32::total_cmp);
         let at = |share: f32| t.moves.get((t.moves.len() as f32 * share) as usize).copied().unwrap_or_default();
         println!(
-            "{} frames, {} rounds, players moved up to {:.3} tiles in 99% and {:.3} in 99.9% of frames; ping, corrections, round, steps guessed: {game:?}; trouble: {:?}",
-            t.frames, t.rounds, at(0.99), at(0.999), menu.party.trouble
+            "{} frames, {} rounds, players moved up to {:.3} tiles in 99% and {:.3} in 99.9% of frames; ping, corrections, round, steps guessed: {game:?}; latencies: {:?}; trouble: {:?}",
+            t.frames, t.rounds, at(0.99), at(0.999), menu.party.latencies.map(Latency::text), menu.lounge.message()
         );
+        println!("asked for a password {} times; watching: {}; plays in slot {:?}; round began in slots {:?}", t.asked, menu.party.is_watching, round.is_local.iter().position(|l| *l), round.slots);
+        // If two copies on one computer say the same, they show the same moment at the same time.
+        println!("clocks by round: {:?}", t.clocks.iter().map(|c| (c.0, (c.1 / c.2 as f64 * 10.0).round() / 10.0)).collect::<Vec<_>>());
         exit.write(AppExit::Success);
     }
 }
@@ -496,6 +611,15 @@ fn watch(mut t: ResMut<Together>, round: Res<Round>, mut number: Local<u32>) {
         return;
     }
     t.frames += 1;
+    if let Some(rules) = round.rules.as_ref().filter(|r| (3000..9000).contains(&r.now) && !round.is_settled && !round.paused) {
+        // Only the last digits, so that nothing gets lost.
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| (d.as_secs() % 100_000) as f64 * 1000.0 + d.subsec_micros() as f64 / 1000.0);
+        if t.clocks.last().is_none_or(|c| c.0 != round.number) {
+            t.clocks.push((round.number, 0.0, 0));
+        }
+        let clock = t.clocks.last_mut().expect("just added");
+        (clock.1, clock.2) = (clock.1 + wall - rules.now as f64, clock.2 + 1);
+    }
     let spots = round.spots().players;
     if *number == round.number {
         let moves: Vec<f32> = t.last.iter().zip(&spots).map(|(a, b)| a.distance(*b)).filter(|d| *d > 0.0).collect();
@@ -589,6 +713,8 @@ fn looks() -> Settings {
 /// SECONDS give PLAYER ITEM                   into the hand
 /// SECONDS lay X Y ITEM                       on the floor
 /// SECONDS clear                              takes away all that can be broken
+/// SECONDS tiles                              marks those that nobody can walk on
+/// SECONDS put PLAYER X Y                     somewhere else
 /// SECONDS power PLAYER NUMBER                how far their bombs reach
 /// SECONDS hold PLAYER DIRECTION|-            keeps walking
 /// SECONDS walk PLAYER X Y                    keeps the stick there, each from -100 to 100
@@ -730,13 +856,16 @@ fn act_out(
 
 fn screen(name: &str) -> Screen {
     match name {
+        "Playing" => Screen::Playing,
         "MainMenu" => Screen::Main,
         "Options" => Screen::Options,
         "Players" => Screen::Players,
         "Pause" => Screen::Pause,
         "Grid" => Screen::Grid,
         "Network" => Screen::Network,
-        "Online" => Screen::Online,
+        "Hosting" => Screen::Hosting,
+        "Adapters" => Screen::Adapters,
+        "Relays" => Screen::Relays,
         "Lobby" => Screen::Lobby,
         "Graphics" => Screen::Graphics,
         "Random" => Screen::Random,
@@ -898,6 +1027,8 @@ fn film(
             "items" => settings.show_items = words[2] == "on",
             "clear" => rules.clear_blocks(),
             "eyes" => rules.close_eyes(),
+            "put" => (rules.players[who()].pos, rules.players[who()].offset) = (Pos::new(number(3), number(4)), default()),
+            "tiles" => crate::scene::beacons::SHOWS_TILES.store(true, std::sync::atomic::Ordering::Relaxed),
             "bubble" => rules.npcs.iter_mut().for_each(|n| n.bubbled = Some(now + 3_000)),
             "send" => {
                 let kinds = [

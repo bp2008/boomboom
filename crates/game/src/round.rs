@@ -10,7 +10,7 @@ use crate::{
 use bevy::prelude::*;
 use boomboom_net::{Game, Guest, Host, Inputs, Names};
 use boomboom_replay::{Place, Reel};
-use boomboom_rules::{Bots, Brain, Config, Event, Item, Level, MAX_PLAYERS, Offset, PlayerInput, Pos, Rng, TICK_MS, TILE, World as Rules};
+use boomboom_rules::{Bots, Brain, Config, Event, Item, Level, MAX_PLAYERS, Npc, Offset, PlayerInput, Pos, Rng, TICK_MS, TILE, World as Rules};
 
 /// After a hiccup longer than this the game slows down instead of leaping ahead.
 const LONGEST_FRAME_MS: f64 = 100.0;
@@ -76,11 +76,21 @@ impl Spots {
             if let (Some(to), Some(player)) = (hook.reels, spots.players.get_mut(hook.owner)) {
                 *player = along(hook.from, to);
             }
+            if let Some((taken, _)) = hook.drags {
+                spots.players[taken] = along(hook.to, rules.players[taken].pos);
+            }
             if let Some((taken, to)) = hook.takes {
                 spots.npcs.iter_mut().filter(|(id, _)| *id == taken).for_each(|(_, at)| *at = along(hook.to, to));
             }
         }
         spots
+    }
+
+    /// Everybody who walks by themselves, and all players who are rabbits just now, with where they are.
+    pub fn walkers(&self, rules: &Rules) -> Vec<(Npc, Vec2)> {
+        let rabbits = rules.players.iter().zip(&self.players).enumerate().filter(|(_, (p, _))| p.is_alive() && p.is_rabbit(rules.now));
+        let others = rules.npcs.iter().zip(&self.npcs).map(|(n, (_, spot))| (n.clone(), *spot));
+        others.chain(rabbits.map(|(i, (p, spot))| (Npc::as_rabbit(p, i), *spot))).collect()
     }
 }
 
@@ -165,7 +175,7 @@ pub struct Round {
     pub number: u32,
     /// What happened this frame.
     pub events: Vec<Event>,
-    /// What the steps of this frame were played with. At a guest, those that became certain.
+    /// What the steps of this frame were played with. With other computers, those that became certain.
     pub steps: Vec<Inputs>,
     /// The round before, if it was left early.
     pub left: Option<Rules>,
@@ -187,9 +197,9 @@ pub struct Round {
     pub haste: f32,
     /// Time stands still.
     pub paused: bool,
-    /// At a guest, how far everything is drawn from where it is. After a correction it glides there.
+    /// With other computers, how far everything is drawn from where it is. After a correction it glides there.
     slip: Spots,
-    /// At a guest, whether at most one is left for sure, and not just probably, and the time up to
+    /// With other computers, whether at most one is left for sure, and not just probably, and the time up to
     /// which everything is sure.
     certain: Option<(bool, i64)>,
     /// The host's number of the round.
@@ -295,6 +305,11 @@ impl Round {
         self.left = self.rules.take();
     }
 
+    /// Whether it does not matter to any round any more who sits where.
+    pub fn can_change_seats(&self) -> bool {
+        self.rules.is_none() || self.is_settled
+    }
+
     /// Whether at most one player is left.
     pub fn is_over(&self) -> bool {
         self.certain.map(|c| c.0).unwrap_or_else(|| self.rules.as_ref().is_some_and(Rules::is_over))
@@ -308,6 +323,12 @@ impl Round {
             let plan = Some(Plan { config: game.config, seed: game.seed, conditions, is_random: false });
             *self = Round { conditions, number: self.number + 1, slots: game.slots.clone(), followed: Some(game.number), plan, ..default() };
         }
+        self.paused = game.paused;
+        self.mirror(game, slips, seconds);
+    }
+
+    /// Shows a round with other computers, as it probably is at the moment.
+    fn mirror(&mut self, game: &Game, slips: &[(Rules, Rules)], seconds: f32) {
         self.slip.ease(slips, seconds);
         let (before, part) = game.before();
         self.before = Spots::of(before);
@@ -317,7 +338,6 @@ impl Round {
         if self.over_since.is_none() && certain.is_over() {
             self.over_since = Some(over_at(certain));
         }
-        self.paused = game.paused;
         match &mut self.rules {
             Some(rules) => rules.clone_from(game.world()),
             none => *none = Some(game.world().clone()),
@@ -430,7 +450,7 @@ impl Round {
         spots
     }
 
-    fn advance(&mut self, ms: f64, input: &[PlayerInput; MAX_PLAYERS], mut host: Option<&mut Host>) {
+    fn advance(&mut self, ms: f64, input: &[PlayerInput; MAX_PLAYERS]) {
         let Some(rules) = &mut self.rules else { return };
         // On fast displays some frames pass without a step. Presses made then must not get lost.
         for (slot, waiting) in self.slots.iter().zip(&mut self.waiting) {
@@ -451,20 +471,38 @@ impl Round {
             for (player, brain) in &mut self.brains {
                 self.waiting[*player] = brain.play(rules, *player);
             }
-            let inputs = host.as_mut().map_or(self.waiting, |h| h.step(&self.waiting));
+            let inputs = self.waiting;
             #[cfg(feature = "capture")]
             let inputs = self.tape.pop_front().unwrap_or(inputs);
             rules.step(&inputs);
             self.steps.push(inputs);
-            if let Some(host) = &mut host {
-                host.stepped(rules);
-            }
             self.events.extend_from_slice(&rules.events);
             for waiting in &mut self.waiting {
                 *waiting = PlayerInput { tapped: None, bomb: false, use_item: false, ..*waiting };
             }
         }
         self.look_at_the_time();
+    }
+
+    /// Lets time pass in a round that others take part in. They are heard even while it stands still.
+    fn host(&mut self, host: &mut Host, input: &[PlayerInput; MAX_PLAYERS], seconds: f64) {
+        let mut own = Inputs::default();
+        for (own, slot) in own.iter_mut().zip(&self.slots).filter(|(_, slot)| self.is_local[**slot]) {
+            *own = input[*slot];
+        }
+        let brains = &mut self.brains;
+        let seconds = if self.paused { 0.0 } else { seconds.min(LONGEST_FRAME_MS / 1000.0) };
+        host.play(crate::wire::now(), seconds, &own, |world, inputs| {
+            for (player, brain) in brains.iter_mut() {
+                inputs[*player] = brain.play(world, *player);
+            }
+        });
+        self.steps = host.take_record();
+        self.events = host.take_events();
+        let slips = host.take_slips();
+        if let Some(game) = host.game() {
+            self.mirror(game, &slips, seconds as f32);
+        }
     }
 }
 
@@ -514,30 +552,32 @@ pub fn play(
     if round.is_replay {
         return;
     }
-    let is_hosting = online.is_hosting();
     if let Some(guest) = online.guest() {
         follow(&mut round, guest, &input, menu.is_playing(), time.delta_secs_f64());
         return;
     }
     // Also while the next level is chosen, as nobody looks after their player then.
     round.paused = !menu.is_playing();
-    if !round.paused {
+    if let Some(host) = online.host() {
+        if round.rules.is_some() {
+            round.host(host, &input.players, time.delta_secs_f64());
+        }
+    } else if !round.paused {
         // The pause menu can change it.
-        if let Some(rules) = round.rules.as_mut().filter(|_| !is_hosting) {
+        if let Some(rules) = &mut round.rules {
             rules.set_smooth(settings.smooth);
         }
-        round.advance(time.delta_secs_f64() * 1000.0, &input.players, online.host());
+        round.advance(time.delta_secs_f64() * 1000.0, &input.players);
     }
 }
 
 /// At a guest the round goes on whatever the menu shows, as it is not theirs to stop.
 fn follow(round: &mut Round, guest: &mut Guest, input: &Input, is_playing: bool, seconds: f64) {
     let mut own = [PlayerInput::default(); MAX_PLAYERS];
-    let people = (0..MAX_PLAYERS).filter(|slot| input.sources[*slot].is_some());
-    for (own, slot) in own.iter_mut().zip(people).filter(|_| is_playing) {
-        *own = input.players[slot];
+    for slot in (0..MAX_PLAYERS).filter(|slot| is_playing && input.sources[*slot].is_some()) {
+        own[slot] = input.players[slot];
     }
-    guest.play(seconds, &own);
+    guest.play(crate::wire::now(), &own);
     let slips = guest.take_slips();
     round.events = match guest.game() {
         Some(game) => {
@@ -547,8 +587,10 @@ fn follow(round: &mut Round, guest: &mut Guest, input: &Input, is_playing: bool,
                 player.is_some_and(|player| (0..MAX_PLAYERS).any(|person| game.yours(person) == Some(player)))
             });
             round.steps = guest.take_record();
-            // These may come a moment later than the round.
-            round.names = *guest.names();
+            // These may come a moment later than the round. After it, others may be in the same slots.
+            if !round.is_settled {
+                round.names = *guest.names();
+            }
             guest.take_events()
         }
         None => {
@@ -572,16 +614,17 @@ mod tests {
     #[test]
     fn random_levels_are_never_the_same_twice_in_a_row() {
         let (mut round, mut dice) = (Round::default(), Dice::from_clock());
-        let mut seen = vec![0; Level::ALL.iter().filter(|l| !l.is_coop()).count()];
+        let mut seen = [0; Level::ALL.len()];
         let mut last = None;
-        for _ in 0..700 {
+        for _ in 0..1300 {
             round.start(&Settings::default(), &std::array::from_fn(|i| (i < 2).then_some(Source::Pad(i))), default(), &mut dice);
             let level = round.rules.as_ref().unwrap().level;
             assert_ne!(last.replace(level), Some(level));
             seen[level as usize] += 1;
         }
         // About 70 of each, but these are real dice.
-        assert!(seen.iter().all(|n| (30..150).contains(n)), "{seen:?}");
+        let is_fair = |(level, count): (Level, i32)| if level.is_coop() { count == 0 } else { (30..150).contains(&count) };
+        assert!(Level::ALL.into_iter().zip(seen).all(is_fair), "{seen:?}");
     }
 
     #[test]
@@ -593,10 +636,10 @@ mod tests {
             for (i, player) in round.rules.as_mut().unwrap().players.iter_mut().enumerate() {
                 player.health = if alive.contains(&i) { 100 } else { 0 };
             }
-            round.advance(10.0, &default(), None);
+            round.advance(10.0, &default());
             assert!(round.is_over() && !round.is_decided());
             for _ in 0..30 {
-                round.advance(100.0, &default(), None);
+                round.advance(100.0, &default());
             }
             assert!(round.is_decided());
             round.settle(&mut settings, &mut session, online);
@@ -623,7 +666,7 @@ mod tests {
         round.start(&settings, &sources, names, &mut Dice(Rng::new(1)));
         let own = [PlayerInput::default(); MAX_PLAYERS];
         for _ in 0..40 {
-            round.advance(100.0, &own, None);
+            round.advance(100.0, &own);
         }
         assert!(round.steps.iter().any(|s| s[1].held.contains(&true)) && round.steps.iter().all(|s| s[0] == PlayerInput::default()));
         assert_eq!((round.hand(0).is_some(), round.hand(1).is_some()), (true, false), "nobody sees what a bot has");
@@ -661,10 +704,10 @@ mod tests {
         let mut round = started(&Settings::default());
         let mut input = [PlayerInput::default(); MAX_PLAYERS];
         input[0].bomb = true;
-        round.advance(2.0, &input, None);
+        round.advance(2.0, &input);
         assert_eq!(round.rules.as_ref().unwrap().now, 0);
         input[0].bomb = false;
-        round.advance(3.0, &input, None);
+        round.advance(3.0, &input);
         assert_eq!(round.rules.as_ref().unwrap().bombs.len(), 1);
     }
 
@@ -680,7 +723,7 @@ mod tests {
             let mut last = None;
             // Well within the first tile, which takes 200 ms and is always free.
             for frame in 0..(hz * 0.15) as i32 {
-                round.advance(1000.0 / hz, &input, None);
+                round.advance(1000.0 / hz, &input);
                 let x = round.spots().players[0].x;
                 if let Some(last) = last.replace(x).filter(|_| frame > 2) {
                     let (moved, want): (f32, f32) = (x - last, 5.0 / hz as f32);
@@ -723,7 +766,7 @@ mod tests {
         for hz in [30.0, 60.0, 165.0, 240.0] {
             let mut round = started(&Settings::default());
             for _ in 0..(hz as i32 * 10) {
-                round.advance(1000.0 / hz, &[PlayerInput::default(); MAX_PLAYERS], None);
+                round.advance(1000.0 / hz, &[PlayerInput::default(); MAX_PLAYERS]);
             }
             let now = round.rules.unwrap().now;
             assert!((9_990..=10_000).contains(&now), "{now} ms passed at {hz} Hz instead of 10 s");

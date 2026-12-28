@@ -46,7 +46,7 @@ pub struct Feast {
     /// How much has been eaten.
     pub eaten: u32,
     /// The round as it was.
-    saved: World,
+    pub(crate) saved: World,
 }
 
 impl Feast {

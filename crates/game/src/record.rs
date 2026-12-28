@@ -139,7 +139,7 @@ pub fn follow(mut making: ResMut<Making>, round: Res<Round>, input: Res<Input>, 
         making.is_on = false;
         let summary = match round.left.as_ref().filter(|w| !making.is_guest && !is_new && boomboom_replay::steps_of(w) == making.steps) {
             Some(world) => Summary::of(world, if world.is_over() { End::Decided } else { end }),
-            // Guests show more than what is certain, so that does not count.
+            // Guests show more than what is certain, so that does not count. A host leaves what is certain.
             None => Summary { steps: making.steps, end, ..default() },
         };
         making.finishing.extend(current.take().and_then(|r| r.finish(&summary)));
@@ -155,7 +155,7 @@ pub fn follow(mut making: ResMut<Making>, round: Res<Round>, input: Res<Input>, 
     }
 
     if let (Some(recorder), Some(shown)) = (&mut *current, &round.rules) {
-        let certain = online.guest().and_then(|g| g.game()).map(|g| g.certain());
+        let certain = online.game().map(|g| g.certain());
         let world = certain.unwrap_or(shown);
         if !making.is_guest && world.is_smooth() != making.is_smooth {
             making.is_smooth = !making.is_smooth;
@@ -174,14 +174,14 @@ pub fn follow(mut making: ResMut<Making>, round: Res<Round>, input: Res<Input>, 
 }
 
 /// The game is being closed.
-pub fn quit(mut making: ResMut<Making>, round: Res<Round>, mut online: ResMut<Online>, mut exit: MessageReader<AppExit>) {
+pub fn quit(mut making: ResMut<Making>, round: Res<Round>, online: Res<Online>, mut exit: MessageReader<AppExit>) {
     if exit.read().count() == 0 {
         return;
     }
     if let (Ok(mut current), Some(shown)) = (CURRENT.lock(), &round.rules)
         && let Some(recorder) = current.take()
     {
-        let certain = online.guest().and_then(|g| g.game()).map(|g| g.certain());
+        let certain = online.game().map(|g| g.certain());
         let end = if round.is_over() { End::Decided } else { End::Stopped };
         making.finishing.extend(recorder.finish(&Summary::of(certain.unwrap_or(shown), end)));
     }

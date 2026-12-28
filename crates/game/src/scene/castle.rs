@@ -2,13 +2,15 @@
 //! where the dragon itself is.
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{STILL, boulder, pebbles, polar, v},
     shape::{Paint, Shape, lit},
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Lamp, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Lamp, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
 };
 use bevy::prelude::*;
+use boomboom_rules::World as Rules;
 use std::f32::consts::{PI, TAU};
 
 /// The yard with the castle behind it, and the last stage with its dragon.
@@ -876,6 +878,59 @@ fn crater() -> Draft {
 /// Those after the first one.
 pub fn drafts() -> Vec<Draft> {
     vec![depths(), crater()]
+}
+
+// --- Dragon's Keep, for everybody against everybody ----------------------------------------------
+
+/// Rivers of lava that come down the wall behind the board and go on wherever they leave it.
+fn caves(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let mouths = arenas::mouths(rules);
+    let mut spots = vec![];
+    let up = |x: f32| mouths.iter().any(|(at, out)| out.y > 0.0 && (at.x - x).abs() < 3.4);
+    spots.extend(mouths.iter().filter(|(_, out)| out.y > 0.0).map(|(at, _)| thing(0, 1.7).scaled(0.8).at(at.x, size.y + 1.5)));
+    let halls = row(&[thing(1, 3.2).scaled(0.8)], vec2(0.0, size.y + 1.5), vec2(size.x, size.y + 1.5));
+    spots.extend(halls.into_iter().filter(|p| !up(p.at.x + 0.5)));
+    spots.extend(row(&[thing(2, 1.6), thing(4, 1.6), thing(3, 1.6)], vec2(-1.0, size.y + 4.4), vec2(size.x + 1.0, size.y + 4.4)));
+    for x in [-3.1, size.x + 3.1] {
+        let high = row(&[thing(3, 1.7), thing(5, 1.2), thing(2, 1.7), thing(6, 1.2)], vec2(x, 1.0), vec2(x, size.y + 1.0));
+        spots.extend(high.into_iter().filter(|p| !mouths.iter().any(|(at, out)| out.x * x > 0.0 && (at.y - p.at.y - 0.5).abs() < 2.4)));
+    }
+    spots.extend(row(&[thing(4, 1.4).scaled(0.62), thing(6, 1.6), thing(2, 1.4).scaled(0.55), thing(5, 1.6)], vec2(-2.0, -3.4), vec2(size.x + 2.0, -3.4)));
+    let lakes = |p: &Placed<usize>| mouths.iter().any(|(at, out)| out.x != 0.0 && (at.y - p.at.y - 0.5).abs() < 2.4);
+    spots.extend(arenas::aside(size, 6.6, 4.2, &[thing(2, 2.0), thing(6, 1.6), thing(4, 2.0), thing(5, 1.6), thing(3, 2.2)]).into_iter().filter(|p| !lakes(p)));
+    let beyond = move |p: Vec2| {
+        let bump = super::land::bumps(p * 0.8);
+        if p.y < 0.0 {
+            // They all end in a lake in front.
+            return ((p.y + 1.1 + 0.5 * bump) * 0.6).clamp(-1.1, 0.15);
+        }
+        let is_river = mouths.iter().any(|(at, out)| {
+            let (along, aside) = ((p - at).dot(*out), (p - at).perp_dot(*out).abs());
+            along > -0.3 && aside < 1.0 + 0.2 * bump && (out.y == 0.0 || along < 1.4)
+        });
+        if is_river {
+            return -1.0;
+        }
+        let back = (p.y - size.y + 0.2).max(0.0);
+        let side = (-p.x - 0.6).max(p.x - size.x - 0.6).max(0.0);
+        (0.85 * back.powf(1.25) + 0.7 * side + 0.45 * bump.abs()).min(4.4 + bump)
+    };
+    Fitted { spots, beyond: Some(Box::new(beyond)), ..default() }
+}
+
+/// The caves below the castle.
+pub fn arena() -> Draft {
+    let stock = vec![
+        painted(lavafall_rocks()).and(lavafall().finish(), Skin::Ember, HERE, None).shining(v(0.0, 1.2, 1.4), rgb(1.0, 0.34, 0.06), 46_000.0, 8.0),
+        painted(old_hall()).and(hall_light().finish(), Skin::Ember, HERE, None).shining(v(0.0, 1.0, 1.7), rgb(1.0, 0.38, 0.08), 26_000.0, 7.0),
+        painted(fang(0)),
+        painted(fang(1)),
+        painted(fang(2)),
+        painted(obsidian()).and(obsidian_light().finish(), Skin::Warning, HERE, None),
+        painted(old_dragon()),
+    ];
+    arenas::fitted(depths(), stock, caves)
 }
 
 #[cfg(test)]

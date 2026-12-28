@@ -181,7 +181,7 @@ impl World {
         if self.are_foes_held() {
             return;
         }
-        let Some(loco) = self.coop.as_mut().and_then(|c| c.loco.as_mut()) else { return };
+        let Some(loco) = self.hazards.loco.as_mut() else { return };
         if now == loco.held_until {
             loco.is_derailed = false;
             self.sound(Sound::ToyTrainWhistles);
@@ -219,12 +219,23 @@ impl World {
     /// Something has gone off there.
     pub(crate) fn derail(&mut self, at: Pos) {
         let now = self.now;
-        let Some(loco) = self.coop.as_mut().and_then(|c| c.loco.as_mut()) else { return };
+        let Some(loco) = self.hazards.loco.as_mut() else { return };
         if loco.is_held(now) || !loco.cars().any(|p| p.distance(at) <= 1) {
             return;
         }
         (loco.held_until, loco.is_derailed) = (now + DERAILED_MS, true);
         self.sound(Sound::ToyTrainHits);
+    }
+
+    /// Puts another player into one, who can't do anything until it bursts.
+    pub(crate) fn bubble(&mut self, i: usize) {
+        const FLOATS_MS: i64 = 1_700;
+        const SPARES_MS: i64 = 2_600;
+        let (now, p) = (self.now, &mut self.players[i]);
+        if p.is_alive() && now >= p.spared_until {
+            (p.bubbled_until, p.spared_until, p.slipping) = (now + FLOATS_MS, now + FLOATS_MS + SPARES_MS, None);
+            p.freeze(now, FLOATS_MS);
+        }
     }
 
     /// Puts everybody there into a bubble. False if nobody is.

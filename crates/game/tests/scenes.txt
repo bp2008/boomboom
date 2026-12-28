@@ -14,7 +14,24 @@ options menu Options 1 0
 guide menu ItemGuide 16 0
 grid menu Grid 5 0
 graphics menu Graphics 1 0
-network menu Network 1 0
-online menu Online 3 0
+network lounge Network local guest -
+network_none lounge Network local guest none
+network_password lounge Network local guest password
+network_address lounge Network local guest address
+network_routes lounge Network local guest ways
+network_message lounge Network local guest message
+online lounge Network online guest -
+online_filter lounge Network online guest filter
+online_filter_none lounge Network online guest empty
+online_none lounge Network online guest none
+online_letters lounge Network online guest letters
+hosting lounge Hosting local host open
+hosting_online lounge Hosting online host -
+lobby lounge Lobby local host open
+lobby_online lounge Lobby online host -
+lobby_password lounge Lobby online host change
+lobby_guest lounge Lobby local guest -
+adapters lounge Adapters local host -
+relays lounge Relays online host -
 credits menu Credits 0 0
 scores menu Scores 0 0

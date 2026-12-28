@@ -75,6 +75,9 @@ impl Default for Hands {
     }
 }
 
+/// In place of a direction: this player leaves the game. That happens once at most, so it is not worth a bit of its own.
+const QUITS: u32 = 5;
+
 fn number_of(dir: Option<Dir>) -> u32 {
     dir.map_or(0, |d| d as u32 + 1)
 }
@@ -131,7 +134,10 @@ impl Hands {
             difference = c.tree(&mut self.held[old as usize], 4, old ^ new);
         }
         next.held = std::array::from_fn(|i| (old ^ difference) >> i & 1 == 1);
-        next.tapped = dir_of(c.tree(&mut self.tapped[difference as usize], 3, number_of(now.tapped)));
+        let quits = now.quits && !before.quits;
+        let tapped = c.tree(&mut self.tapped[difference as usize], 3, if quits { QUITS } else { number_of(now.tapped) });
+        next.tapped = dir_of(tapped);
+        next.quits |= tapped == QUITS;
         next.bomb = c.bit(&mut self.bomb[stick], now.bomb);
         next.use_item = c.bit(&mut self.use_item[stick], now.use_item);
         let context = usize::from(before.use_held) + 2 * usize::from(next.use_item);

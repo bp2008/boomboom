@@ -654,7 +654,8 @@ pub fn size(kind: NpcKind) -> f32 {
         NpcKind::Crab => 1.62,
         NpcKind::Jelly => 1.40,
         NpcKind::Clown => 1.28,
-        NpcKind::Hound | NpcKind::Rabbit => 1.45,
+        NpcKind::Hound => 1.45,
+        NpcKind::Rabbit => 1.90,
         _ => 1.08,
     }
 }

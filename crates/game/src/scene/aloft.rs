@@ -559,9 +559,9 @@ fn turns(from: f32, to: f32, dt: f32, pace: f32) -> f32 {
 
 pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, kit: Res<Kit>, mut known: Local<Known>, places: Places) {
     let (Some(rules), Some(root)) = (&round.rules, stage.root) else { return };
-    let part = rules.coop.as_ref().map(|c| c.stage);
-    if known.root != Some(root) || known.stage != part {
-        *known = Known { root: Some(root), stage: part, next_flash: 2.0, ..default() };
+    let (_, part) = rules.place();
+    if known.root != Some(root) || known.stage != Some(part) {
+        *known = Known { root: Some(root), stage: Some(part), next_flash: 2.0, ..default() };
     }
     let known = &mut *known;
     let mut show = Show { commands, stage: &mut stage, fx: &mut fx, kit: &kit, root, places };
@@ -574,8 +574,8 @@ pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, 
     blow(&mut show, rules, known);
     strike(&mut show, rules, known);
     match part {
-        Some(0) => arrive(&mut show, rules, known),
-        Some(1) => rage(&mut show, known),
+        0 if rules.coop.is_some() => arrive(&mut show, rules, known),
+        1 => rage(&mut show, known),
         _ => {}
     }
     if let Some(roc) = rules.roc() {

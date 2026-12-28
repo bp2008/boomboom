@@ -83,18 +83,25 @@ fn bed(is_round: bool) -> Shape {
     }
     s
 }
-/// Four slats, of which the first is at the very beginning of the tile.
-fn slats(is_round: bool) -> Shape {
-    let mut s = Shape::default();
-    for k in 0..4 {
-        let x = -0.5 + 0.25 * k as f32;
-        s.brick(v(x, 0.022, 0.0), v(0.105, 0.010, 0.40), 0.006, STILL, if !is_round { Paint::Iron } else if k % 2 == 0 { Paint::Walnut } else { Paint::Beech }, (0.15, 1.0));
-        if k % 2 == 0 {
-            for side in [-1.0, 1.0] {
-                s.brick(v(x, 0.034, side * 0.105), v(0.150, 0.005, 0.035), 0.003, Quat::from_rotation_y(side * 0.80), if is_round { Paint::Gold } else { Paint::ToyYellow }, (0.6, 1.0));
-            }
+/// One slat, with an arrow or without. Its middle is at `x`.
+fn slat(s: &mut Shape, x: f32, is_round: bool, has_arrow: bool) {
+    s.brick(v(x, 0.022, 0.0), v(0.105, 0.010, 0.40), 0.006, STILL, if !is_round { Paint::Iron } else if has_arrow { Paint::Walnut } else { Paint::Beech }, (0.15, 1.0));
+    if has_arrow {
+        for side in [-1.0, 1.0] {
+            s.brick(v(x, 0.034, side * 0.105), v(0.150, 0.005, 0.035), 0.003, Quat::from_rotation_y(side * 0.80), if is_round { Paint::Gold } else { Paint::ToyYellow }, (0.6, 1.0));
         }
     }
+}
+/// What moves on a tile in the middle of a belt: everything repeats after half a tile, and there is that much more of it at the
+/// beginning, for when it has moved on.
+fn slats(is_round: bool) -> Shape {
+    let mut s = Shape::default();
+    (0..6).for_each(|k| slat(&mut s, -0.875 + 0.25 * k as f32, is_round, k % 2 == 0));
+    s
+}
+fn one_slat(is_round: bool, has_arrow: bool) -> Shape {
+    let mut s = Shape::default();
+    slat(&mut s, 0.0, is_round, has_arrow);
     s
 }
 
@@ -591,6 +598,8 @@ pub struct Looks {
     ducks: [Handle<Mesh>; 3],
     bed: [Handle<Mesh>; 2],
     slats: [Handle<Mesh>; 2],
+    /// One of them alone, with an arrow or without.
+    slat: [[Handle<Mesh>; 2]; 2],
     wheel: Handle<Mesh>,
     wheel_bulbs: [Handle<Mesh>; 2],
     cabins: [Handle<Mesh>; 5],
@@ -628,6 +637,7 @@ impl Looks {
             ducks: [DuckKind::Tin, DuckKind::Gold, DuckKind::Black].map(|k| mesh(duck(k))),
             bed: [false, true].map(|k| mesh(bed(k))),
             slats: [false, true].map(|k| mesh(slats(k))),
+            slat: [false, true].map(|k| [true, false].map(|has_arrow| mesh(one_slat(k, has_arrow)))),
             wheel: mesh(wheel()),
             wheel_bulbs: [0, 1].map(|k| mesh(wheel_bulbs(k))),
             cabins: [Paint::ToyRed, Paint::ToyYellow, Paint::ToyBlue, Paint::ToyGreen, Paint::ToyPurple].map(|p| mesh(cabin(p))),
@@ -688,8 +698,7 @@ pub struct Known {
     stage: Option<u8>,
     ducks: HashMap<u32, Entity>,
     fallen: Vec<u32>,
-    /// Slats, where they are, and how they are turned.
-    belts: Vec<(Entity, Pos, Quat)>,
+    belts: Vec<Slat>,
     gone: f32,
     rides: Rides,
     seats: HashMap<Pos, [Entity; 2]>,
@@ -751,23 +760,23 @@ impl Show<'_, '_, '_> {
 
 pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, kit: Res<Kit>, mut known: Local<Known>, places: Places) {
     let (Some(rules), Some(root)) = (&round.rules, stage.root) else { return };
-    let part = rules.coop.as_ref().map(|c| c.stage);
-    let is_new = known.root != Some(root) || known.stage != part;
+    let (level, part) = rules.place();
+    let is_new = known.root != Some(root) || known.stage != Some(part);
     if is_new {
-        *known = Known { root: Some(root), stage: part, next_rocket: 2.0, ..default() };
+        *known = Known { root: Some(root), stage: Some(part), next_rocket: 2.0, ..default() };
     }
     let known = &mut *known;
     let mut show = Show { commands, stage: &mut stage, fx: &mut fx, kit: &kit, root, places };
     // A wand gets around.
     enchant(&mut show, rules, known);
-    if rules.level != Level::CarnivalCoop {
+    if level != Level::CarnivalCoop {
         return;
     }
     if is_new {
         lay_belts(&mut show, rules, known);
     }
     run_belts(&mut show, rules, known);
-    ride(&mut show, part.unwrap_or(0), known);
+    ride(&mut show, rules, part, known);
     march(&mut show, rules, known);
     seat(&mut show, rules, known);
     strike(&mut show, rules, known);
@@ -779,27 +788,52 @@ pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, 
 
 // --- Belts ---------------------------------------------------------------------------------------
 
+/// Something that moves on a tile of a belt.
+struct Slat {
+    entity: Entity,
+    pos: Pos,
+    turn: Quat,
+    /// Where on the tile it is at first, and whether the belt begins or ends there. All others move together.
+    alone: Option<(f32, [bool; 2])>,
+}
+
 fn lay_belts(show: &mut Show, rules: &Rules, known: &mut Known) {
     let look = usize::from(rules.party().is_some());
+    let way_at = |p: Pos| rules.square(p).and_then(|s| s.belt);
     for (pos, way) in rules.squares().filter_map(|(p, s)| Some((p, s.belt?))) {
         let turn = Quat::from_rotation_y(turn_to(way) - PI / 2.0);
         let place = Transform::from_translation(show.stage.middle(pos)).with_rotation(turn);
         show.put(|l| &l.bed[look], place);
-        known.belts.push((show.put(|l| &l.slats[look], place), pos, turn));
+        let ends = [pos + way.opposite(), pos + way].map(|p| way_at(p) != Some(way));
+        if ends == [false, false] {
+            known.belts.push(Slat { entity: show.put(|l| &l.slats[look], place), pos, turn, alone: None });
+            continue;
+        }
+        // Where it turns or ends, each slat is on its own, so that none of them sticks out.
+        for k in 0..4 {
+            let entity = show.put(|l| &l.slat[look][k % 2], place);
+            known.belts.push(Slat { entity, pos, turn, alone: Some((0.125 + 0.25 * k as f32, ends)) });
+        }
     }
 }
 fn run_belts(show: &mut Show, rules: &Rules, known: &mut Known) {
-    let Some((_, first, _)) = known.belts.first() else { return };
-    if rules.belt(*first).is_none() || rules.now == 0 {
+    let Some(first) = known.belts.first() else { return };
+    if rules.belt(first.pos).is_none() || rules.now == 0 {
         return;
     }
-    known.gone = (known.gone + show.stage.dt * 1000.0 / BELT_MS as f32).rem_euclid(0.5);
-    // Two of four slats have an arrow, so that everything repeats after half a tile.
-    for k in 0..known.belts.len() {
-        let (entity, pos, turn) = known.belts[k];
-        let part = known.gone;
-        let at = show.stage.middle(pos) + turn * v(part.min(0.5) * 0.5, 0.0, 0.0);
-        show.set(entity, Transform::from_translation(at).with_rotation(turn));
+    known.gone = (known.gone + show.stage.dt * 1000.0 / BELT_MS as f32).fract();
+    for slat in &known.belts {
+        let (along, size) = match slat.alone {
+            None => (known.gone % 0.5, 1.0),
+            Some((from, [is_first, is_last])) => {
+                let share = (from + known.gone).fract();
+                // It comes up from below at the beginning, and goes down there again at the end.
+                let room = if is_first { share } else { 1.0 }.min(if is_last { 1.0 - share } else { 1.0 });
+                (share - 0.5, (room / 0.15).min(1.0))
+            }
+        };
+        let place = Transform::from_translation(show.stage.middle(slat.pos) + slat.turn * v(along, 0.0, 0.0)).with_rotation(slat.turn);
+        show.set(slat.entity, place.with_scale(v(size, 1.0, 1.0)));
     }
 }
 
@@ -808,20 +842,21 @@ fn run_belts(show: &mut Show, rules: &Rules, known: &mut Known) {
 /// How deep the ground behind the board lies, by stage.
 const DEEP: [f32; 2] = [0.0, 1.1];
 
-fn ride(show: &mut Show, stage: u8, known: &mut Known) {
+fn ride(show: &mut Show, rules: &Rules, stage: u8, known: &mut Known) {
     let k = usize::from(stage);
     let clock = show.stage.clock;
     if k >= DEEP.len() {
         swing(show, known);
         return;
     }
+    let [wheel, coaster] = if rules.level.is_arena() { fairground::rides(rules.width, rules.height) } else { [WHEEL[k], COASTER[k]] };
     let rides = &mut known.rides;
     if rides.wheel.is_empty() {
         rides.wheel = vec![show.put(|l| &l.wheel, NOWHERE), show.put_light(|l| &l.wheel_bulbs[0], |l| &l.lamps[0], NOWHERE), show.put_light(|l| &l.wheel_bulbs[1], |l| &l.lamps[1], NOWHERE)];
         rides.cabins = (0..CABINS).map(|i| show.put(move |l| &l.cabins[i % 5], NOWHERE)).collect();
         rides.cars = (0..4).map(|i| show.put(move |l| &l.cars[usize::from(i > 0)], NOWHERE)).collect();
     }
-    let hub = show.stage.place(WHEEL[k]) + Vec3::Y * (HUB - DEEP[k]);
+    let hub = show.stage.place(wheel) + Vec3::Y * (HUB - DEEP[k]);
     let turned = clock * 0.16;
     for (i, e) in rides.wheel.iter().enumerate() {
         show.set(*e, Transform::from_translation(hub).with_rotation(Quat::from_rotation_z(-turned)));
@@ -839,7 +874,7 @@ fn ride(show: &mut Show, stage: u8, known: &mut Known) {
     }
     show.stage.shine_little(hub + v(0.0, 0.5, 2.2), v(1.0, 0.62, 0.36), 16_000.0, 5.0);
     // Slow uphill, and fast on the way down.
-    let base = show.stage.place(COASTER[k]) - Vec3::Y * DEEP[k];
+    let base = show.stage.place(coaster) - Vec3::Y * DEEP[k];
     let high = fairground::track(rides.along).y;
     let speed = (2.0 * 5.0 * (3.05 - high).max(0.06)).sqrt();
     let step = 0.002;
@@ -1110,22 +1145,22 @@ fn enchant(show: &mut Show, rules: &Rules, known: &mut Known) {
         let entity = *known.spells.entry(key(s)).or_insert_with(|| show.put_light(|l| &l.ray, |l| &l.magic, NOWHERE));
         let age = ((rules.now - s.since) as f32 / SPELL_LASTS_MS as f32).clamp(0.0, 1.0);
         let way = to - from;
-        let thick = 0.045 * (1.0 - age).powi(2);
+        let thick = 0.10 * (1.0 - age).powi(2);
         show.set(entity, Transform::from_translation(from).with_rotation(Quat::from_rotation_arc(Vec3::Z, way.normalize_or(Vec3::Z))).with_scale(v(thick, thick, way.length() * smooth(age * 9.0))));
         if is_new {
-            for _ in 0..70 {
+            for _ in 0..140 {
                 let t = show.fx.chance.unit();
                 let off = show.fx.chance.direction();
                 let colour = COLOURS[(show.fx.chance.unit() * 5.0) as usize % 5] * 0.6 + Vec3::splat(0.4);
                 show.fx.spark(from + way * t + off * 0.08, off * 0.9 + Vec3::Y * 0.5, 1.0, 0.030, colour * 24.0);
             }
-            show.fx.burst(to, 40, 3.6, v(24.0, 14.0, 30.0));
-            for _ in 0..12 {
+            show.fx.burst(to, 90, 4.6, v(24.0, 14.0, 30.0));
+            for _ in 0..26 {
                 let away = show.fx.chance.direction();
                 show.fx.dust(to + away * 0.2, away * 1.3 + Vec3::Y * 0.5, 0.24, 0.9, 0.75, v(0.92, 0.82, 1.0));
             }
         }
-        show.stage.shine(to + Vec3::Y * 0.5, v(0.88, 0.60, 1.0), 60_000.0 * (1.0 - age));
+        show.stage.shine(to + Vec3::Y * 0.5, v(0.88, 0.60, 1.0), 140_000.0 * (1.0 - age));
     }
 }
 

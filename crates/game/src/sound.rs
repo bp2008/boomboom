@@ -430,6 +430,7 @@ impl Song {
 
 /// Every round has one of these. Co-op levels have some for each stage.
 fn songs(level: Level, stage: u8) -> &'static [Song] {
+    let (level, stage) = level.origin().unwrap_or((level, stage));
     match level {
         Level::Forest => &[Song::ChibiNinja],
         Level::Desert => &[Song::Underclocked],
@@ -491,6 +492,8 @@ fn songs(level: Level, stage: u8) -> &'static [Song] {
             1 => &[Song::IntoTheCave],
             _ => &[Song::Lair],
         },
+        // They have those of the places they are.
+        Level::Cove | Level::Keep | Level::Express | Level::Valley | Level::Toys | Level::Works | Level::Sunken | Level::Harbor | Level::Carnival => &[],
     }
 }
 

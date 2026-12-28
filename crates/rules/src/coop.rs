@@ -8,7 +8,7 @@
 //! are dead. docs/co-op.md explains the rest.
 
 use crate::{
-    Captain, Dragon,
+    Captain, Dragon, Hazards,
     Dir, Event, Item, ItemKind, Level, NpcKind, Offset, Player, PlayerInput, Pos, Rng, Sound, Square, TICK_MS, Terrain, ThingKind, Tile, World,
     beast::Beast,
     brain::Brain,
@@ -18,7 +18,7 @@ use crate::{
     maps::{Goal, Map, Threat},
     overseer::Overseer,
     robots::{Lift, Line},
-    harbor::{Flight, Gust, Roc, Sky},
+    harbor::{Flight, Roc, Sky},
     temple::{Angler, Light, Sunken, Turtle, body},
     toys::{Loco, Puzzle, Typing, rails},
     ward::Ward,
@@ -59,6 +59,8 @@ const APART_MS: i64 = 700;
 pub const LEAVE_MS: i64 = 1_300;
 /// So long nothing can hurt somebody who has just come back.
 const SAFE_MS: i64 = 2_000;
+/// How long somebody has to be dead before what brings them back comes by itself.
+const HELP_MS: i64 = 15_000;
 /// Nothing else hits a stage before that.
 const FIRST_THREAT_MS: i64 = 6_000;
 /// How long it takes to load a ballista.
@@ -88,23 +90,19 @@ pub struct Coop {
     pub opened: Option<i64>,
     /// When it is too late.
     pub ends: Option<i64>,
-    pub(crate) next_threat: i64,
     pub dragon: Option<Dragon>,
     pub captain: Option<Captain>,
     pub beast: Option<Beast>,
     pub chase: Option<Chase>,
     pub(crate) ward: Option<Ward>,
     pub jack: Option<Jack>,
-    pub loco: Option<Loco>,
     pub typing: Option<Typing>,
     pub puzzle: Option<Puzzle>,
     pub lift: Option<Lift>,
-    pub line: Option<Line>,
     pub overseer: Option<Overseer>,
     pub light: Option<Light>,
     pub turtle: Option<Turtle>,
     pub angler: Option<Angler>,
-    pub gust: Option<Gust>,
     pub flight: Option<Flight>,
     pub roc: Option<Roc>,
     pub gallery: Option<Gallery>,
@@ -148,7 +146,6 @@ impl Coop {
     pub(crate) fn shift_times(&mut self, by: i64) {
         self.since += by;
         self.next_wave += by;
-        self.next_threat += by;
         self.opened.iter_mut().chain(&mut self.ends).for_each(|t| *t += by);
         self.dragon.iter_mut().for_each(|d| d.shift_times(by));
         self.captain.iter_mut().for_each(|c| c.shift_times(by));
@@ -156,9 +153,7 @@ impl Coop {
         self.chase.iter_mut().for_each(|c| c.shift_times(by));
         self.ward.iter_mut().for_each(|w| w.hurt_at += by);
         self.jack.iter_mut().for_each(|j| j.shift_times(by));
-        self.loco.iter_mut().for_each(|l| l.held_until += by);
         self.typing.iter_mut().for_each(|t| t.typed_at += by);
-        self.line.iter_mut().flat_map(|l| &mut l.sockets).filter_map(|(_, since)| since.as_mut()).for_each(|t| *t += by);
         self.overseer.iter_mut().for_each(|o| o.shift_times(by));
         self.shift_sunken(by);
         self.shift_sky(by);
@@ -170,13 +165,11 @@ impl Coop {
     /// Whoever is on their way waits as well, while a stopwatch holds them.
     pub(crate) fn hold_foes(&mut self) {
         self.next_wave += TICK_MS;
-        self.next_threat += TICK_MS;
         self.dragon.iter_mut().for_each(|d| d.shift_times(TICK_MS));
         self.captain.iter_mut().for_each(|c| c.shift_times(TICK_MS));
         self.beast.iter_mut().for_each(|b| b.shift_times(TICK_MS));
         self.chase.iter_mut().for_each(|c| c.shift_times(TICK_MS));
         self.jack.iter_mut().for_each(|j| j.shift_times(TICK_MS));
-        self.loco.iter_mut().for_each(|l| l.held_until += TICK_MS);
         self.overseer.iter_mut().for_each(|o| o.shift_times(TICK_MS));
         self.angler.iter_mut().for_each(|a| a.shift_times(TICK_MS));
         self.shift_sky(TICK_MS);
@@ -193,7 +186,7 @@ impl Coop {
     }
     /// For the same: where to go when they are done here.
     pub(crate) fn wants_out(&self, world: &World) -> Option<Pos> {
-        let are_all_alive = world.players.iter().all(|p| p.is_alive());
+        let are_all_alive = world.players.iter().all(|p| p.is_alive() || p.is_gone);
         let time = world.now - self.since;
         if self.chase.is_some() {
             return self.exit().map(|e| e.middle());
@@ -284,7 +277,6 @@ impl Coop {
     fn new(level: Level, stage: u8, now: i64, next_wave: i64, people: usize, brain: Option<Brain>) -> Self {
         let map = &level.maps()[stage as usize];
         let strength = strength(people);
-        let (lift, line) = Coop::machines(map, people as i32);
         let Sunken { light, turtle, angler } = Sunken::new(map, strength, now);
         let Sky { flight, roc } = Sky::new(map, strength, now);
         let Carnival { gallery, party, show } = Carnival::new(map, strength, now);
@@ -299,23 +291,19 @@ impl Coop {
             opened: (map.goal == Goal::Exit).then_some(now),
             // A few people get a little more time.
             ends: map.limit.map(|ms| now + ms + if map.goal == Goal::Targets { 15_000 * (4 - people as i64).max(0) } else { 0 }),
-            next_threat: now + if map.goal == Goal::Dragon { FIRST_THREAT_MS / 2 } else { FIRST_THREAT_MS },
             dragon: (map.goal == Goal::Dragon).then(|| Dragon::new(crate::maps::DRAGON_LIES, strength, now)),
             captain: map.boss.filter(|_| crate::captain::has_captain(map.threat)).map(|at| Captain::new(at, now)),
             beast: map.all('X').next().filter(|_| map.goal == Goal::Beast).map(|at| Beast::new(at, strength, now)),
             chase: (map.threat == Threat::Chase).then(Chase::new),
             ward: nest.or(turtle.as_ref().map(|t| body(t.pos()))).map(|area| Ward::new(area, people as i32)),
             jack: map.all('H').next().map(|at| Jack::new(at, strength, now)),
-            loco: (map.threat == Threat::Train).then(|| Loco::new(rails(&map.all('R').collect::<Vec<_>>()), now)),
             typing: None,
             puzzle: None,
-            lift,
-            line,
+            lift: map.exit.filter(|_| map.goal == Goal::Hold).map(Lift::new),
             overseer: map.all('M').min_by_key(|p| p.x + p.y).zip(map.all('M').max_by_key(|p| p.x + p.y)).map(|(from, to)| Overseer::new(Area { from, to }, strength, now)),
             light,
             turtle,
             angler,
-            gust: None,
             flight,
             roc,
             gallery,
@@ -323,6 +311,18 @@ impl Coop {
             show,
             outcome: None,
             brain,
+        }
+    }
+    /// What goes on by itself on this stage.
+    pub(crate) fn hazards(&self, people: usize) -> Hazards {
+        let map = self.map();
+        Hazards {
+            since: self.since,
+            threat: map.threat,
+            next: self.since + if map.goal == Goal::Dragon { FIRST_THREAT_MS / 2 } else { FIRST_THREAT_MS },
+            loco: (map.threat == Threat::Train).then(|| Loco::new(rails(&map.all('R').collect::<Vec<_>>()), self.since)),
+            line: (map.goal == Goal::Carry).then(|| Line::new(map, people as i32)),
+            gust: None,
         }
     }
 }
@@ -350,12 +350,13 @@ impl World {
     pub fn boss(&self) -> Option<&Player> {
         self.players.last().filter(|p| p.is_boss())
     }
-    /// Whoever was dead when this stage began. They have been left behind, and nothing is to be seen of them.
+    /// Whoever was dead when this stage began. They have been left behind, and nothing is to be seen of them. Nor is there
+    /// of those who have left the game.
     pub fn is_left_behind(&self, i: usize) -> bool {
-        self.coop.as_ref().is_some_and(|c| !self.players[i].is_alive() && self.tally.players[i].died_at.is_some_and(|t| t < c.since))
+        self.players[i].is_gone || self.coop.as_ref().is_some_and(|c| !self.players[i].is_alive() && self.tally.players[i].died_at.is_some_and(|t| t < c.since))
     }
     fn dead_people(&self) -> usize {
-        self.players.iter().filter(|p| !p.is_boss() && !p.is_alive()).count()
+        self.players.iter().filter(|p| !p.is_boss() && !p.is_alive() && !p.is_gone).count()
     }
 
     /// Whether the next block has to have something in it that brings somebody back.
@@ -389,7 +390,7 @@ impl World {
 
     /// Brings back whoever has been dead for longest.
     pub(crate) fn resurrect(&mut self) {
-        let dead = (0..self.players.len()).filter(|i| !self.players[*i].is_boss() && !self.players[*i].is_alive());
+        let dead = (0..self.players.len()).filter(|i| !self.players[*i].is_boss() && !self.players[*i].is_alive() && !self.players[*i].is_gone);
         let Some(i) = dead.min_by_key(|i| (self.tally.players[*i].died_at, *i)) else { return };
         let to = self.players[i].spawn;
         let is_free = |(p, s): &(Pos, &Square)| s.tile == Tile::Empty && s.bomb.is_none() && s.fires == 0 && !self.has_npc(*p) && !self.has_thing(*p) && !self.is_lost(*p);
@@ -398,6 +399,24 @@ impl World {
         self.players[i].come_back(place, now, now + SAFE_MS);
         self.tally.players[i].died_at = None;
         self.sound(Sound::Resurrected);
+    }
+
+    /// Without any blocks left, there would be nothing that could bring anybody back. So it comes by itself after a while.
+    fn send_help(&mut self) {
+        let now = self.now;
+        let has_waited = self.players.iter().zip(&self.tally.players).any(|(p, d)| !p.is_boss() && !p.is_alive() && !p.is_gone && d.died_at.is_some_and(|t| now >= t + HELP_MS));
+        if now % 1_000 != 0 || !has_waited || !self.needs_resurrection() || self.squares.iter().any(|s| s.tile != Tile::Empty && s.tile != Tile::Barrier) {
+            return;
+        }
+        let is_free = |(p, s): &(Pos, &Square)| s.tile == Tile::Empty && s.item.kind == ItemKind::None && s.bomb.is_none() && s.fires == 0 && s.belt.is_none() && !self.has_thing(*p) && !self.is_lost(*p) && !self.has_player(*p);
+        let free: Vec<Pos> = self.squares().filter(is_free).map(|(p, _)| p).collect();
+        if free.is_empty() {
+            return;
+        }
+        let at = free[self.rng.below(free.len() as u32) as usize];
+        self.square_mut(at).item = Item::new(ItemKind::Resurrection, now);
+        self.tally.appeared[ItemKind::Resurrection as usize] += 1;
+        self.sound(Sound::RelicFound);
     }
 
     /// Everything that only happens on such a level.
@@ -452,7 +471,8 @@ impl World {
             self.coop.iter_mut().for_each(|c| c.outcome = Some(Outcome { is_won, at: now }));
             return;
         }
-        let is_done = |c: &Coop| c.lift.as_ref().is_some_and(Lift::is_full) || c.line.as_ref().is_some_and(|l| l.missing() == 0);
+        let is_repaired = self.hazards.line.as_ref().is_some_and(|l| l.missing() == 0);
+        let is_done = |c: &Coop| c.lift.as_ref().is_some_and(Lift::is_full) || is_repaired;
         let are_toys_done = self.coop.as_ref().is_some_and(|c| c.opened.is_none() && is_done(c)) || self.coop.as_ref().is_some_and(|c| c.opened.is_none()) && self.are_toys_done();
         let is_led = self.coop.as_ref().is_some_and(|c| c.opened.is_none()) && (self.is_eye_awake() || self.turtle().is_some_and(Turtle::is_there) || self.are_signals_lit() || self.has_arrived() || self.is_carnival_done());
         if are_targets_hit || is_guarded || are_toys_done || is_led {
@@ -470,26 +490,22 @@ impl World {
         if now >= next_wave {
             self.send_wave();
         }
-        self.threaten();
+        self.send_help();
         self.update_dragon();
         self.update_captain();
         self.update_beast();
         self.update_chase();
         self.update_typing();
-        self.update_loco();
         self.update_jack();
         self.update_lift();
-        self.update_line();
         self.update_overseer();
         self.update_light();
         self.update_turtle();
         self.update_angler();
-        self.update_wind();
         self.update_fires();
         self.update_flight();
         self.update_roc();
         self.update_carnival();
-        self.update_air();
     }
 
     /// The bridges that were not there come down.
@@ -568,8 +584,8 @@ impl World {
         let brain = map.boss.map(|pos| {
             let mut boss = Player::boss(pos, people as i32);
             if crate::captain::has_captain(map.threat) {
-                // He has more to lose, and more to throw.
-                boss.max_health = boss.max_health * 5 / 4;
+                // He has a little more to lose, and more to throw.
+                boss.max_health = boss.max_health * 21 / 20;
                 (boss.health, boss.max_bombs, boss.speed_ups) = (boss.max_health, boss.max_bombs + 1, boss.speed_ups + 1);
             }
             self.players.push(boss);
@@ -583,7 +599,9 @@ impl World {
             boss.item = Item::new(kind, now);
         }
         let next_wave = now + first_wave(self.level, stage, &mut self.rng);
-        self.coop = Some(Coop::new(self.level, stage, now, next_wave, people, brain));
+        let coop = Coop::new(self.level, stage, now, next_wave, people, brain);
+        self.hazards = coop.hazards(people);
+        self.coop = Some(coop);
         self.furnish();
         relics.into_iter().for_each(|kind| self.lay_relic(kind, map.start.middle()));
     }
@@ -602,13 +620,22 @@ impl World {
         let has_boss = matches!(goal, Goal::Boss | Goal::Dragon | Goal::Beast | Goal::Jack | Goal::Core | Goal::Abyss | Goal::Roc | Goal::Hats);
         // In the cave there is less time, but a few people get a little more of it.
         let is_guard = coop.ward().is_some() || coop.lift.as_ref().is_some_and(|l| !l.is_full());
-        coop.next_wave = now + if is_guard { 15_000 } else if stage == 0 { 22_000 } else { 18_000 + 1_500 * i64::from((6 - people).max(0)) } + if goal == Goal::Dragon { 1_000 } else if has_boss { 9_000 } else { 0 };
+        coop.next_wave = now + if is_guard { 15_000 } else if stage == 0 { 22_000 } else { 18_000 + 1_500 * i64::from((6 - people).max(0)) } + match goal {
+            Goal::Dragon => 1_000,
+            // The tyrant hunts with a pack.
+            Goal::Beast => -9_000,
+            _ if has_boss => 9_000,
+            _ => 0,
+        };
         if is_train {
             coop.next_wave -= 3_000 + 1_000 * i64::from(stage);
         }
         let (count, most) = match stage {
             _ if goal == Goal::Dragon => (1 + people / 2, 2 + people / 2),
+            _ if goal == Goal::Beast => (1 + people, 2 + people),
             _ if has_boss => ((people + 1) / 2, 1 + people / 2),
+            // Whoever looks after the turtle can't get far away from it.
+            _ if coop.turtle.is_some() => ((people + 1) / 2 + wave / 4, 1 + people),
             _ if is_guard => ((people + 2) / 2 + wave / 2, 3 + people),
             0 => ((people + 1) / 2 + wave / 2, 2 + people),
             _ => ((people + 1) / 2 + wave / 3, 2 + people),
@@ -694,7 +721,7 @@ impl World {
         let Some(coop) = &self.coop else { return };
         for v in [
             i64::from(coop.stage), coop.since, coop.leaving.unwrap_or(-1), i64::from(coop.wave), coop.next_wave,
-            coop.outcome.map_or(-1, |o| o.at * 2 + i64::from(o.is_won)), coop.opened.unwrap_or(-1), coop.next_threat,
+            coop.outcome.map_or(-1, |o| o.at * 2 + i64::from(o.is_won)), coop.opened.unwrap_or(-1),
         ] {
             out(v);
         }
@@ -704,7 +731,6 @@ impl World {
         coop.chase.iter().for_each(|c| c.write_state(out));
         coop.ward.iter().for_each(|w| out(i64::from(w.health)));
         coop.jack.iter().for_each(|j| j.write_state(out));
-        coop.loco.iter().for_each(|l| l.write_state(out));
         coop.typing.iter().for_each(|t| out(t.done as i64 + 100 * t.words[1].len() as i64));
         coop.puzzle.iter().for_each(|p| out(i64::from(p.found)));
         self.write_machines(coop, out);
@@ -712,7 +738,20 @@ impl World {
         self.write_sky(coop, out);
         self.write_carnival(coop, out);
         coop.brain.iter().for_each(|b| b.write_state(out));
-        self.players.iter().for_each(|p| [p.safe_until, p.relic_ready, p.lets_go.unwrap_or(-1)].into_iter().for_each(&mut *out));
+    }
+
+    /// The same for what there is in arenas as well.
+    pub(crate) fn write_hazards(&self, out: &mut impl FnMut(i64)) {
+        if self.coop.is_none() && !self.level.is_arena() {
+            return;
+        }
+        self.hazards.write_state(out);
+        self.slugs.iter().for_each(|s| out(s.since));
+        self.hooks.iter().for_each(|h| out(h.since));
+        self.spells.iter().for_each(|s| out(s.since));
+        for p in &self.players {
+            [p.safe_until, p.relic_ready, p.lets_go.unwrap_or(-1), p.creamed_until, p.air, p.bubbled_until, p.rabbit_until].into_iter().for_each(&mut *out);
+        }
     }
 }
 

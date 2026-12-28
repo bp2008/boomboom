@@ -500,7 +500,7 @@ pub fn follow(
     if known.root != Some(root) {
         *known = Known { root: Some(root), ..default() };
     }
-    if rules.coop.is_none() {
+    if rules.coop.is_none() && !rules.level.is_arena() {
         return;
     }
     let known = &mut *known;
@@ -586,7 +586,8 @@ pub fn follow(
     for shot in &rules.shots {
         let way = heading(shot.dir);
         let spot = Vec2::new(shot.pos.x as f32 + shot.offset.x as f32 / TILE as f32, shot.pos.y as f32 + shot.offset.y as f32 / TILE as f32);
-        let at = stage.place(spot) + Vec3::Y * 0.46;
+        // Sparks from above fly over the blocks.
+        let at = stage.place(spot) + Vec3::Y * if shot.kind == ShotKind::Zap { 1.12 } else { 0.46 };
         let turn = Quat::from_rotation_y(turn_to(shot.dir));
         let mesh = match shot.kind {
             ShotKind::Boomerang => &props.relics[3].0,

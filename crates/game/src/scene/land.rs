@@ -4,7 +4,7 @@
 use super::{
     scenery::put,
     stage::Stage,
-    theme::{Land, Model},
+    theme::{Fitted, Land, Model},
 };
 use bevy::{asset::RenderAssetUsages, image::ImageSampler, mesh::{Indices, PrimitiveTopology}, prelude::*, render::render_resource::{Extent3d, TextureDimension, TextureFormat}};
 use boomboom_rules::{Pos, Terrain, World as Rules};
@@ -14,6 +14,11 @@ use std::f32::consts::PI;
 const FINE: i32 = 5;
 /// So many tiles around the board it is still made of those. Nobody sees what is further away.
 const MARGIN: i32 = 16;
+/// How bright the ground is where nobody can go: right beside the board, and so many tiles away from it. The step is what
+/// tells which tiles belong to the board, whatever the shape of the ground.
+const DIMMED: f32 = 0.15;
+const FAR_DIMMED: f32 = 0.72;
+const FAR: i32 = 5;
 /// Lower than this outside of the board, a tile that belongs to it is no ground but something built.
 const BUILT: f32 = -0.5;
 
@@ -31,14 +36,15 @@ pub fn bumps(p: Vec2) -> f32 {
 /// How high the ground is everywhere, in tiles from the lower left corner of the board.
 pub struct Relief<'a> {
     land: &'a Land,
+    fitted: &'a Fitted,
     size: (i32, i32),
     terrain: Vec<Option<Terrain>>,
 }
 
 impl<'a> Relief<'a> {
-    pub fn new(rules: &Rules, land: &'a Land) -> Self {
+    pub fn new(rules: &Rules, land: &'a Land, fitted: &'a Fitted) -> Self {
         let terrain = rules.squares().map(|(_, s)| (!s.is_outside).then_some(s.terrain)).collect();
-        Relief { land, size: (rules.width, rules.height), terrain }
+        Relief { land, fitted, size: (rules.width, rules.height), terrain }
     }
     fn at(&self, x: i32, y: i32) -> Option<Terrain> {
         if !(0..self.size.0).contains(&x) || !(0..self.size.1).contains(&y) {
@@ -48,7 +54,17 @@ impl<'a> Relief<'a> {
     }
     /// Without the board.
     pub fn beyond(&self, p: Vec2) -> f32 {
-        self.land.beyond.map_or(-9.0, |beyond| beyond(p))
+        match (&self.fitted.beyond, self.land.beyond) {
+            (Some(beyond), _) => beyond(p),
+            (None, Some(beyond)) => beyond(p),
+            (None, None) => -9.0,
+        }
+    }
+    fn has_hills(&self) -> bool {
+        self.fitted.beyond.is_some() || self.land.beyond.is_some()
+    }
+    fn decks(&self) -> impl Iterator<Item = &Vec<[Vec2; 2]>> {
+        self.land.decks.iter().chain(&self.fitted.decks)
     }
     fn is_ground(&self, x: i32, y: i32) -> bool {
         matches!(self.at(x, y), Some(Terrain::Land | Terrain::Rock)) && self.beyond(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)) > BUILT
@@ -76,24 +92,42 @@ impl<'a> Relief<'a> {
         to * smooth(0.0, bank, away)
     }
 
+    /// How bright the ground is drawn. All that one can walk on is as bright as it gets, up to its very edge, but not what
+    /// lies below large things: that shows how many tiles they take.
+    fn shade(&self, p: Vec2) -> f32 {
+        let (x, y) = (p.x.floor() as i32, p.y.floor() as i32);
+        let near = (x - FAR..=x + FAR).flat_map(|i| (y - FAR..=y + FAR).map(move |k| (i, k))).filter(|(i, k)| self.at(*i, *k).is_some_and(|t| t != Terrain::Rock));
+        let away = near.map(|(i, k)| {
+            let corner = Vec2::new(i as f32, k as f32);
+            (corner - p).max(p - corner - 1.0).max(Vec2::ZERO).length()
+        });
+        match away.fold(FAR as f32, f32::min) {
+            away if away < 0.001 => 1.0,
+            away => DIMMED + (FAR_DIMMED - DIMMED) * smooth(0.8, FAR as f32, away),
+        }
+    }
+
     fn place(&self, p: Vec2) -> Vec2 {
         Vec2::new(p.x - self.size.0 as f32 / 2.0, self.size.1 as f32 / 2.0 - p.y)
     }
 
     /// The ground in one mesh, if there is any.
     fn hills(&self) -> Option<Mesh> {
-        self.land.beyond?;
+        if !self.has_hills() {
+            return None;
+        }
         let (nx, ny) = ((self.size.0 + 2 * MARGIN) * FINE, (self.size.1 + 2 * MARGIN) * FINE);
         let spot = |i: i32, k: i32| Vec2::new(i as f32, k as f32) / FINE as f32 - MARGIN as f32;
         let row = nx + 1;
         let heights: Vec<f32> = (0..=ny).flat_map(|k| (0..=nx).map(move |i| (i, k))).map(|(i, k)| self.height(spot(i, k))).collect();
         let high = |i: i32, k: i32| heights[(k.clamp(0, ny) * row + i.clamp(0, nx)) as usize];
-        let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
+        let (mut positions, mut normals, mut uvs, mut shades) = (vec![], vec![], vec![], vec![]);
         for k in 0..=ny {
             for i in 0..=nx {
                 let (h, at) = (high(i, k), self.place(spot(i, k)));
                 let slope = Vec2::new(high(i + 1, k) - high(i - 1, k), high(i, k + 1) - high(i, k - 1)) * FINE as f32 / 2.0;
                 positions.push([at.x, h, at.y]);
+                shades.push(self.shade(spot(i, k)));
                 normals.push(Vec3::new(-slope.x, 1.0, slope.y).normalize().to_array());
                 // So that the pattern is not drawn out on steep banks.
                 uvs.push([(at.x + 0.5) / 4.0, (at.y + 0.5 - h) / 4.0]);
@@ -111,29 +145,47 @@ impl<'a> Relief<'a> {
                 indices.extend([a, b, d, a, d, c]);
             }
         }
-        Some(mesh(positions, normals, uvs, indices))
+        Some(mesh(positions, normals, uvs, shades, indices))
     }
 
     /// A flat floor that is as wide as each of its bands says.
     fn deck(&self, band: &[[Vec2; 2]]) -> Mesh {
-        let (mut positions, mut uvs, mut indices) = (vec![], vec![], vec![]);
-        for (i, ends) in band.iter().enumerate() {
-            for p in ends {
-                let at = self.place(*p);
+        // As fine as the hills, with corners on the edges of the tiles, and drawn together where the band is not as wide.
+        let part = |x: f32| (x * FINE as f32).round() as i32;
+        let edge = |side: usize, x: f32| {
+            let pair = band.windows(2).find(|w| x <= w[1][side].x).unwrap_or(&band[band.len() - 2..]);
+            let (a, b) = (pair[0][side], pair[1][side]);
+            a.y + (b.y - a.y) * if b.x > a.x { ((x - a.x) / (b.x - a.x)).clamp(0.0, 1.0) } else { 1.0 }
+        };
+        let corners = band.iter().flatten().map(|p| p.x);
+        let (left, right) = (corners.clone().fold(f32::MAX, f32::min), corners.clone().fold(f32::MIN, f32::max));
+        let mut columns: Vec<f32> = (part(left) + 1..part(right)).map(|k| k as f32 / FINE as f32).chain(corners).collect();
+        columns.sort_by(f32::total_cmp);
+        let low = band.iter().map(|[a, b]| a.y.min(b.y)).fold(f32::MAX, f32::min);
+        let high = band.iter().map(|[a, b]| a.y.max(b.y)).fold(f32::MIN, f32::max);
+        let rows = part(low) - 1..=part(high) + 1;
+        let row = rows.clone().count() as u32;
+        let (mut positions, mut uvs, mut shades, mut indices) = (vec![], vec![], vec![], vec![]);
+        for (i, x) in columns.iter().enumerate() {
+            let (a, b) = (edge(0, *x), edge(1, *x));
+            for k in rows.clone() {
+                let p = Vec2::new(*x, (k as f32 / FINE as f32).clamp(a.min(b), a.max(b)));
+                let at = self.place(p);
                 positions.push([at.x, 0.0, at.y]);
                 uvs.push([(at.x + 0.5) / 4.0, (at.y + 0.5) / 4.0]);
+                shades.push(self.shade(p));
             }
             if i > 0 {
-                let a = 2 * i as u32 - 2;
-                indices.extend([a, a + 2, a + 3, a, a + 3, a + 1]);
+                let from = (i as u32 - 1) * row;
+                indices.extend((from..from + row - 1).flat_map(|a| [a, a + row, a + row + 1, a, a + row + 1, a + 1]));
             }
         }
         let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-        mesh(positions, normals, uvs, indices)
+        mesh(positions, normals, uvs, shades, indices)
     }
 
     pub fn meshes(&self) -> Vec<Mesh> {
-        self.hills().into_iter().chain(self.land.decks.iter().map(|band| self.deck(band))).collect()
+        self.hills().into_iter().chain(self.decks().map(|band| self.deck(band))).collect()
     }
 
     /// For what is in the water: how close it is to the shore (red), and whether it flows there (green). Then half the
@@ -144,7 +196,7 @@ impl<'a> Relief<'a> {
         // From the top, as pictures are.
         let spot = |i: i32, k: i32| Vec2::new((i as f32 + 0.5) / DOTS as f32 - MARGIN as f32, (self.size.1 + MARGIN) as f32 - (k as f32 + 0.5) / DOTS as f32);
         let is_dry = |p: Vec2| {
-            let on_deck = self.land.decks.iter().any(|band| {
+            let on_deck = self.decks().any(|band| {
                 band.windows(2).any(|w| {
                     let share = (p.x - w[0][0].x) / (w[1][0].x - w[0][0].x);
                     (0.0..=1.0).contains(&share) && {
@@ -153,7 +205,7 @@ impl<'a> Relief<'a> {
                     }
                 })
             });
-            on_deck || self.land.beyond.is_some() && self.height(p) > self.land.level
+            on_deck || self.has_hills() && self.height(p) > self.land.level
         };
         let mut away: Vec<f32> = (0..h).flat_map(|k| (0..w).map(move |i| (i, k))).map(|(i, k)| if is_dry(spot(i, k)) { 0.0 } else { 99.0 }).collect();
         // Once over it from each corner gives how far away the next dry dot is.
@@ -191,13 +243,14 @@ impl<'a> Relief<'a> {
     }
 }
 
-fn mesh(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>) -> Mesh {
+fn mesh(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, shades: Vec<f32>, indices: Vec<u32>) -> Mesh {
     let tangents = vec![[1.0f32, 0.0, 0.0, -1.0]; positions.len()];
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, shades.into_iter().map(|s| [s, s, s, 1.0]).collect::<Vec<_>>())
         .with_inserted_indices(Indices::U32(indices))
 }
 
@@ -271,5 +324,35 @@ pub fn open(stage: Res<Stage>, round: Res<crate::round::Round>, mut gates: Query
     let down = if t < 1.0 { t * t } else { 1.0 - 0.07 * ((t - 1.0) * 14.0).sin().abs() * (-(t - 1.0) * 6.0).exp() };
     for (gate, mut place) in &mut gates {
         *place = gate.home * Transform::from_rotation(Quat::from_rotation_x(gate.lifted * (1.0 - down)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::theme::{draft, further};
+    use boomboom_rules::Level;
+
+    /// Otherwise one runs into something that is not there, or could walk through what is.
+    #[test]
+    fn large_things_are_as_large_as_the_tiles_they_take() {
+        let all = Level::ALL.into_iter().map(draft).chain(further());
+        for (look, land) in all.enumerate().filter_map(|(i, d)| Some((i, d.scenery?.land?))) {
+            for (k, ((w, h), model)) in land.rocks.iter().enumerate() {
+                let half = Vec2::new(*w as f32, *h as f32) / 2.0;
+                let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+                // The others hang on the first part.
+                let first = model.parts[0].at;
+                for (i, part) in model.parts.iter().enumerate() {
+                    let at = if i == 0 { first } else { first * part.at };
+                    let points = part.mesh.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|a| a.as_float3()).expect("it has some");
+                    for p in points.iter().map(|p| at.transform_point(Vec3::from(*p))).filter(|p| p.y < 1.1) {
+                        (low, high) = (low.min(p.xz()), high.max(p.xz()));
+                    }
+                }
+                let gaps = [low.x + half.x, half.x - high.x, low.y + half.y, half.y - high.y];
+                assert!(gaps.iter().all(|g| (-0.26..0.36).contains(g)), "look {look}, number {k}, {w} by {h}: {gaps:?}");
+            }
+        }
     }
 }

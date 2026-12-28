@@ -2,13 +2,15 @@
 //! below holds on to.
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{STILL, boulder, palm, pebbles, polar, undergrowth, v},
     shape::{Paint, Shape, lit},
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Land, Motion, Placed, Prop, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery, solo},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Land, Motion, Placed, Prop, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery, solo},
 };
 use bevy::prelude::*;
+use boomboom_rules::{Terrain, World as Rules};
 use std::f32::consts::{PI, TAU};
 
 /// What has to be in the picture. The beach with the ship that lies off it, both ships, and the last one with whatever
@@ -952,6 +954,16 @@ fn afloat(decks: Vec<Vec<[Vec2; 2]>>, rocks: Vec<((i32, i32), RawModel)>, gate: 
     Land { beyond: None, level: -0.62, depth: 1.0, bank: 0.4, flows: None, decks, rocks, bridge: Some(painted(footbridge())), gate, speed: 0.0 }
 }
 
+/// One of theirs, with all sails set.
+fn far_ship() -> Shape {
+    let mut s = sides(&rim(&(0..=16).map(|k| k as f32 / 8.0 - 1.0).map(|t| [vec2(5.0 * t, -1.2 * (1.0 - t.powi(4)).max(0.0).sqrt()), vec2(5.0 * t, 1.2 * (1.0 - t.powi(4)).max(0.0).sqrt())]).collect::<Vec<_>>()), Livery { hull: Paint::Tar, band: Paint::Crimson, rail: Paint::Timber }, |_| 0.4);
+    s.brick(v(0.0, 0.0, 0.0), v(4.4, 0.05, 1.0), 0.02, STILL, Paint::Timber, (0.2, 0.8));
+    for (x, high) in [(-2.6, 5.0), (0.3, 5.8), (2.9, 4.8)] {
+        s.add(&mast(high, 3.0, true, Paint::Crimson), Transform::from_xyz(x, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.9)));
+    }
+    s
+}
+
 /// Two ships side by side while the sun goes down.
 fn broadside() -> Draft {
     let air = Air {
@@ -970,14 +982,6 @@ fn broadside() -> Draft {
     let mut around = scenery((0..3).map(railing).collect());
     around.gap = 0.05;
     around.fullness = 0.0;
-    let far_ship = || {
-        let mut s = sides(&rim(&(0..=16).map(|k| k as f32 / 8.0 - 1.0).map(|t| [vec2(5.0 * t, -1.2 * (1.0 - t.powi(4)).max(0.0).sqrt()), vec2(5.0 * t, 1.2 * (1.0 - t.powi(4)).max(0.0).sqrt())]).collect::<Vec<_>>()), Livery { hull: Paint::Tar, band: Paint::Crimson, rail: Paint::Timber }, |_| 0.4);
-        s.brick(v(0.0, 0.0, 0.0), v(4.4, 0.05, 1.0), 0.02, STILL, Paint::Timber, (0.2, 0.8));
-        for (x, high) in [(-2.6, 5.0), (0.3, 5.8), (2.9, 4.8)] {
-            s.add(&mast(high, 3.0, true, Paint::Crimson), Transform::from_xyz(x, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.9)));
-        }
-        s
-    };
     around.pieces = vec![
         placed(painted(warship(false)), CORNER, 0.0),
         placed(painted(warship(true)), CORNER, 0.0),
@@ -1047,6 +1051,111 @@ fn flagship_stage() -> Draft {
 /// Those after the first one.
 pub fn drafts() -> Vec<Draft> {
     vec![broadside(), flagship_stage()]
+}
+
+// --- Skull Cove, for everybody against everybody -------------------------------------------------
+
+/// The outline of a ship that lies along x and has a board of this length on it, from the front to the back in `across`.
+/// Its bow is to the right, and both of its ends are further out than the board is.
+fn hull(long: f32, across: [f32; 2]) -> Vec<Vec2> {
+    const BOW: f32 = 3.0;
+    let middle = (across[0] + across[1]) / 2.0;
+    let count = (long * 1.1) as usize + 8;
+    let side = |k: usize, y: f32| {
+        let x = -1.1 + (long + 1.1 + BOW) * k as f32 / count as f32;
+        let bow = ((x - long - 0.3) / (BOW - 0.3)).clamp(0.0, 1.0).powi(2) * 0.94;
+        let stern = 0.10 * ((-0.3 - x) / 0.8).clamp(0.0, 1.0);
+        vec2(x, y.lerp(middle, bow + stern))
+    };
+    (0..=count).map(|k| side(k, across[0])).chain((0..=count).rev().map(|k| side(k, across[1]))).collect()
+}
+/// How far a floor with this outline goes from the front to the back, from left to right.
+fn band_of(outline: &[Vec2]) -> Vec<[Vec2; 2]> {
+    let (left, right) = outline.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let count = ((right - left) * 2.0) as usize + 2;
+    (0..=count).map(|k| left + 0.01 + (right - left - 0.02) * k as f32 / count as f32).map(|x| {
+        let ends = outline.iter().zip(outline.iter().cycle().skip(1)).filter(|(a, b)| (a.x <= x) != (b.x <= x)).map(|(a, b)| a.y.lerp(b.y, (x - a.x) / (b.x - a.x)));
+        let (low, high) = ends.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+        [vec2(x, low), vec2(x, high)]
+    }).collect()
+}
+
+/// A ship for each half of the board, with the water between them. They look opposite ways.
+fn two_ships(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let is_wide = size.x >= size.y;
+    let (long, wide) = (size.max_element(), size.min_element());
+    let strips = arenas::strips(rules, !is_wide);
+    let mut fitted = Fitted::default();
+    for (k, (from, to)) in strips.iter().enumerate() {
+        let is_foe = k > 0;
+        // On the outside there is room for the masts, but not between the board and the viewer.
+        let out = [if is_wide { 0.7 } else { 2.0 }, 2.0];
+        let across = [*from as f32 - if *from == 0 { out[0] } else { 0.02 }, *to as f32 + if *to as f32 == wide { out[1] } else { 0.02 }];
+        // One of them goes the other way, and a board that is higher than wide has them side by side.
+        let place = |p: Vec2| {
+            let along = if is_foe { long - p.x } else { p.x };
+            if is_wide { vec2(along, p.y) } else { vec2(p.y, along) }
+        };
+        let mut outline: Vec<Vec2> = hull(long, across).into_iter().map(place).collect();
+        if is_foe == is_wide {
+            outline.reverse();
+        }
+        let livery = if is_foe { Livery { hull: Paint::Tar, band: Paint::Crimson, rail: Paint::Crimson } } else { Livery { hull: Paint::Timber, band: Paint::Navy, rail: Paint::Brass } };
+        let mut s = sides(&outline, livery, |p| {
+            let has_way = rules.squares().any(|(b, s)| s.terrain == Terrain::Bridge && (vec2(b.x as f32, b.y as f32) + 0.5 - p).abs().max_element() < 0.95);
+            // Nobody could look over a high rail in front.
+            // Nor could they see the water between the ships.
+            let is_inside = p.cmpgt(Vec2::ZERO).all() && p.cmplt(size).all();
+            if has_way { 0.0 } else if is_inside { 0.13 } else if p.y < 1.0 { 0.30 } else { 0.46 }
+        });
+        let middle = (across[0] + across[1]) / 2.0;
+        s.rod(on(place(vec2(long + 2.7, middle)), 0.40), on(place(vec2(long + 6.0, middle)), 1.40), (0.14, 0.05), 9, livery.hull, (0.2, 1.0));
+        fitted.pieces.push(placed(painted(s), CORNER, 0.0));
+        fitted.decks.push(band_of(&outline));
+        for (edge, out) in [(across[0], 1.0), (across[1], -1.0)].into_iter().filter(|(edge, _)| (-3.0..-1.0).contains(edge) || *edge > wide + 1.0) {
+            let line = |x: f32| place(vec2(x, edge + 0.95 * out));
+            let cloth = if is_foe { 1 } else { 0 };
+            let turn = if is_wide { 0.22 } else { 0.0 };
+            fitted.spots.extend(row(&[thing(cloth, 2.6).turned(turn), thing(3, 0.6), thing(4, 0.6), thing(2, 0.7)], line(0.0), line(long)));
+        }
+        if is_foe {
+            let at = place(vec2(-0.6, middle));
+            fitted.spots.extend([thing(5, 0.0).at(at.x, at.y), thing(6, 0.0).at(at.x, at.y)]);
+        }
+    }
+    // More of them wait behind, and there are rocks all around.
+    let behind = size.y + 7.5;
+    fitted.spots.extend(row(&[thing(7, 6.0).turned(0.12), thing(9, 2.0), thing(7, 6.0).turned(-0.1)], vec2(-3.0, behind), vec2(size.x + 4.0, behind + 0.8)));
+    let side = if is_wide { 6.5 } else { 5.0 };
+    fitted.spots.extend(row(&[thing(8, 2.4), thing(9, 2.4).turned(1.4)], vec2(-side, -1.0), vec2(-side, size.y + 3.0)));
+    fitted.spots.extend(row(&[thing(9, 2.4).turned(2.0), thing(8, 2.4).turned(0.6)], vec2(size.x + side, 0.0), vec2(size.x + side, size.y + 4.0)));
+    fitted.spots.extend(arenas::aside(size, side + 5.5, 6.5, &[thing(8, 3.6), thing(9, 3.0).turned(1.0), thing(7, 6.5).turned(1.4), thing(9, 3.4).turned(2.6)]));
+    fitted
+}
+
+/// Two ships side by side, or one if there is no room for more.
+pub fn arena() -> Draft {
+    let sail = |cloth| painted(mast(4.6, 3.0, true, cloth));
+    let pole = {
+        let mut s = Shape::default();
+        s.rod(Vec3::ZERO, v(0.0, 3.3, 0.0), (0.08, 0.05), 9, Paint::Timber, (0.2, 1.0));
+        s.ball(v(0.0, 3.35, 0.0), Vec3::splat(0.10), STILL, 8, Paint::Brass, (0.3, 1.0));
+        s
+    };
+    let stock = vec![
+        sail(Paint::Canvas),
+        sail(Paint::Crimson),
+        painted(chest()),
+        painted(cargo(0)),
+        painted(cargo(1)),
+        painted(pole),
+        painted(flag(1.0)).moving(Motion::Sway(0.06)).raised(2.9),
+        painted(far_ship()).raised(-0.1).moving(Motion::Bob(0.10)),
+        painted(reef(0)).raised(-0.5),
+        painted(reef(2)).raised(-0.5),
+    ];
+    arenas::fitted(broadside(), stock, two_ships)
 }
 
 #[cfg(test)]

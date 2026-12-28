@@ -16,6 +16,8 @@ use boomboom_rules::{Event, ItemKind, Player};
 /// Seconds that a message lasts, and how many of them it spends fading.
 const LIFE: f32 = 1.7;
 const FADES: f32 = 0.5;
+/// The same for special weapons, which say what they do.
+const LONG_LIFE: f32 = 5.0;
 /// How far it floats up, in the units of the canvas.
 const RISES: f32 = 58.0;
 const SIZE: f32 = 0.44;
@@ -30,6 +32,7 @@ struct Message {
     /// What a lasting improvement adds up to by now.
     total: String,
     age: f32,
+    life: f32,
     /// How far newer ones below have pushed it up.
     pushed: f32,
 }
@@ -40,7 +43,7 @@ pub struct Messages {
     round: u32,
 }
 
-/// What somebody has now, for everything that stays with them until the end of the round.
+/// What somebody has now, for everything that stays with them until the end of the round, or what a special weapon does.
 fn total(kind: ItemKind, player: &Player) -> String {
     match kind {
         ItemKind::Bomb => format!("{} Bombs", player.max_bombs),
@@ -48,6 +51,15 @@ fn total(kind: ItemKind, player: &Player) -> String {
         ItemKind::Power => format!("Range {}", player.power - 1),
         ItemKind::Rollerskates => format!("Speed +{}", player.speed_ups),
         ItemKind::Foot => format!("Strength {}", player.kick),
+        ItemKind::HandCannon => "Fires balls that explode".into(),
+        ItemKind::StormHammer => "Breaks blocks and strikes enemies around you".into(),
+        ItemKind::Revolver => "Six quick shots straight ahead".into(),
+        ItemKind::Boomerang => "Flies through enemies and back".into(),
+        ItemKind::BubbleBlaster => "Catches enemies.  Touch the bubbles".into(),
+        ItemKind::RailGun => "Shoots through everything but walls".into(),
+        ItemKind::Trident => "Sweeps enemies away with a wave".into(),
+        ItemKind::Grapnel => "Pulls you to walls, and enemies to you".into(),
+        ItemKind::MagicWand => "Turns the nearest enemy into a rabbit".into(),
         _ => String::new(),
     }
 }
@@ -64,7 +76,7 @@ pub fn follow(round: Res<Round>, settings: Res<Settings>, time: Res<Time<Real>>,
     }
     if !round.paused {
         messages.list.iter_mut().for_each(|m| m.age += time.delta_secs());
-        messages.list.retain(|m| m.age < LIFE);
+        messages.list.retain(|m| m.age < m.life);
     }
     for event in &round.events {
         // What people at other computers have is a secret.
@@ -72,7 +84,7 @@ pub fn follow(round: Res<Round>, settings: Res<Settings>, time: Res<Time<Real>>,
             && round.slot(player).is_some_and(|s| round.is_local[s])
         {
             let (spot, total) = (round.spots().players[player], total(kind, &rules.players[player]));
-            messages.list.push(Message { spot, name: describe(kind).0, total, age: 0.0, pushed: 0.0 });
+            messages.list.push(Message { spot, name: describe(kind).0, total, age: 0.0, life: if kind.is_relic() { LONG_LIFE } else { LIFE }, pushed: 0.0 });
         }
     }
 }
@@ -123,7 +135,7 @@ pub fn draw(
         .iter()
         .map(|m| {
             let width = (font.width(m.name) + font.width(&m.total)) * SIZE + gap(m);
-            let along = 1.0 - (1.0 - m.age / LIFE).powi(2);
+            let along = 1.0 - (1.0 - (m.age / LIFE).min(1.0)).powi(2);
             let at = above.at(m.spot, HEAD) + Vec2::new(-width / 2.0, 6.0 + RISES * along);
             // All of it stays in the picture, and off the bar.
             let corner = Vec2::new(at.x.min(size.x - width - 8.0).max(8.0), at.y.min(top - LINE));
@@ -138,9 +150,9 @@ pub fn draw(
         match way {
             Some(way) => m.pushed += (way - m.pushed) * ease,
             // Makes way at once, as the new one is right on top of it.
-            None => m.age = m.age.max(LIFE - FADES * 0.2),
+            None => m.age = m.age.max(m.life - FADES * 0.2),
         }
-        let alpha = ((LIFE - m.age) / FADES).clamp(0.0, 1.0);
+        let alpha = ((m.life - m.age) / FADES).clamp(0.0, 1.0);
         let start = rect.min + Vec2::Y * m.pushed.min(top - rect.max.y);
         let mut write = |text: &str, left: f32, [r, g, b]: [f32; 3]| {
             let at = Vec2::new(left, start.y + LINE - 6.0);

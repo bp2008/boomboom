@@ -1,12 +1,17 @@
 //! The computer whose round is the real one.
 
 use crate::{
-    COMPARE_EVERY, Inputs, PATIENCE, PLAYING_EVERY, PlayerName, WAITING_EVERY, add_presses, has_names, secret, version, without_presses,
-    wire::{Device, FromGuest, FromHost, NOBODY, Names, Pick, RoundNews, Seat, THE_HOST, ToGuest, ToHost},
+    Game, Inputs, KEPT, Ping, PlayerName, SILENCE, STEPS, Shortcut, WAITING_EVERY, add_presses, has_names,
+    password::{self, Guesses, Proof},
+    playing_every,
+    relay::Name,
+    secret, to_micros, version, without_presses,
+    wire::{Bye, Device, Found, FromGuest, FromHost, NOBODY, Names, Pick, RoundNews, Seat, THE_HOST, ToGuest, ToHost, Want},
 };
-use boomboom_rules::{Config, MAX_PLAYERS, PlayerInput, World};
+use boomboom_rules::{Config, Event, MAX_PLAYERS, World};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
+    hash::{BuildHasher, RandomState},
     net::SocketAddr,
 };
 
@@ -16,10 +21,15 @@ const MOST_GUESTS: usize = 7;
 const MOST_KNOWN: usize = 20;
 /// Inputs further ahead than this are not kept.
 const FURTHEST_AHEAD: u32 = 400;
-/// Over how many steps the margin is taken.
-const MARGIN_STEPS: usize = 60;
-/// Inputs this many steps late and then in time again mean that the guest corrected its clock at once.
-const LEAP: u32 = 15;
+/// So many steps after everybody has shown one, it is decided without waiting for inputs any longer. Nobody has to wait
+/// for that, so it can be plenty.
+const LATEST: u32 = 80;
+/// Whoever has not been heard of for this many seconds stands still.
+const HOLDS_ON: f64 = 0.6;
+/// Presses that are later than this, in steps, would only surprise everybody.
+const STALE: u32 = 100;
+/// Over how many pictures it is looked at how late inputs come.
+const LATENESS: usize = 120;
 /// Half an hour. Rounds never take that long, but may be left running.
 const LONGEST_HISTORY: usize = 360_000;
 
@@ -29,17 +39,29 @@ struct Guest {
     address: SocketAddr,
     nonce: u64,
     token: u64,
+    /// The password that was right when they came in.
+    password: Option<String>,
     /// Has shown that it gets our messages.
     is_in: bool,
     last_heard: f64,
+    /// Whether nothing comes from there any more, and for how long we have waited for them to come back.
+    is_lost: bool,
+    lost_for: f64,
+    /// The program there has ended. Whatever still comes from it was under way before that.
+    is_away: bool,
     last_sent: f64,
+    /// Somebody else has just pressed something, which this one should hear of at once.
+    is_owed: bool,
     /// Numbers of the last message in both directions.
     read: u32,
     written: u32,
     /// The guest's clock, and when that arrived.
     time: (u32, f64),
-    ping: u16,
+    ping: Ping,
     people: u8,
+    /// The number of the last wish that was looked at.
+    wanted: u8,
+    want: Option<Want>,
     gamepads: u8,
     names: Names,
     next: (u32, u8),
@@ -47,29 +69,35 @@ struct Guest {
     // --- In the current round ---
     /// The player of each person there.
     yours: [Option<u8>; MAX_PLAYERS],
+    /// The program was started anew during the round, and may count its people in another way.
+    is_back: bool,
     have: u32,
     got: u32,
-    /// Inputs for steps still to come, by person.
-    early: BTreeMap<u32, Inputs>,
-    last: Inputs,
-    /// How early inputs were for each of the last steps.
-    margins: VecDeque<i32>,
+    /// When new ones came last.
+    got_at: f64,
+    /// What came too late, by person, to be made up for.
+    late: Inputs,
+    /// How many steps behind what we showed their inputs were lately.
+    lateness: VecDeque<f32>,
 }
 
 struct Round {
-    number: u32,
-    config: Config,
-    seed: u64,
-    looks: [u8; 2],
+    game: Game,
     slots: u8,
-    now: u32,
-    /// Everything pressed so far. The last entry is that of step `now`.
+    /// Everything pressed so far. The last entry is that of the last step that is decided.
     history: VecDeque<Inputs>,
-    compare: (u32, u64),
 }
 
-#[derive(Default)]
 pub struct Host {
+    /// See [`Found::host`].
+    id: u64,
+    name: Name,
+    password: Option<String>,
+    guesses: Guesses,
+    /// Makes the numbers that go into proofs. Nobody outside can know it.
+    salts: RandomState,
+    /// Who has asked what kind of game this is, with what number and when.
+    asked: Vec<(SocketAddr, u64, f64)>,
     guests: Vec<Guest>,
     seats: [Seat; MAX_PLAYERS],
     round: Option<Round>,
@@ -83,11 +111,61 @@ pub struct Host {
     pick: Option<Pick>,
     /// The only thing they can choose, if there is no more than that.
     only_choice: Option<u8>,
+    reserved: [bool; MAX_PLAYERS],
+    /// When everybody was told the news last.
+    told: f64,
     /// To be sent.
     out: Vec<(SocketAddr, Vec<u8>)>,
 }
 
+impl Default for Host {
+    fn default() -> Self {
+        Host {
+            id: secret(),
+            name: default(),
+            password: None,
+            guesses: Guesses::new(),
+            salts: RandomState::new(),
+            asked: vec![],
+            guests: vec![],
+            seats: default(),
+            round: None,
+            rounds: 0,
+            devices: default(),
+            own_names: default(),
+            names: default(),
+            pick: None,
+            only_choice: None,
+            reserved: Default::default(),
+            told: 0.0,
+            out: vec![],
+        }
+    }
+}
+
+fn default<T: Default>() -> T {
+    T::default()
+}
+
 impl Host {
+    /// What the game is called.
+    pub fn set_name(&mut self, name: Name) {
+        self.name = name;
+    }
+    /// Others need it to get in from now on. Those who are in stay.
+    pub fn set_password(&mut self, password: Option<String>) {
+        self.password = password;
+    }
+    pub fn is_locked(&self) -> bool {
+        self.password.is_some()
+    }
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref()
+    }
+    /// Slots that somebody at this computer has taken during a round, so that no newcomer gets them.
+    pub fn reserve(&mut self, own: &[bool; MAX_PLAYERS]) {
+        self.reserved = *own;
+    }
     pub fn seats(&self) -> &[Seat; MAX_PLAYERS] {
         &self.seats
     }
@@ -107,24 +185,35 @@ impl Host {
         let Some(message) = ToHost::read(bytes) else { return };
         match message {
             ToHost::Ask { nonce } => {
-                let answer = ToGuest::Found { nonce, version: version(), players: self.players() as u8, playing: self.round.is_some() };
-                self.out.push((from, answer.write()));
+                // Answered in a moment. More than this at once are not from friends.
+                if self.asked.len() < 200 {
+                    self.asked.push((from, nonce, now));
+                }
             }
-            ToHost::Hello { nonce, version: theirs, people } => {
+            ToHost::Hello { nonce, version: theirs, people, was, proof } => {
                 let answer = if theirs != version() {
                     ToGuest::Refused { nonce, version: true }
+                } else if let Some(is_wrong) = self.keeps_out(from, nonce, proof, now) {
+                    let Some(is_wrong) = is_wrong else { return };
+                    ToGuest::Locked { nonce, salt: self.salt(from, nonce), is_wrong }
                 } else {
-                    match self.welcome(from, nonce, people, now) {
-                        Some(token) => ToGuest::Welcome { nonce, token },
+                    match self.welcome(from, nonce, people, &was, now) {
+                        Some(token) => ToGuest::Welcome { nonce, token, host: self.id, name: self.name },
                         None => ToGuest::Refused { nonce, version: false },
                     }
                 };
                 self.out.push((from, answer.write()));
             }
             ToHost::Update(m) => {
-                let round = self.round.as_ref().map(|r| (r.number, r.now));
                 let is_full = self.guests() >= MOST_GUESTS;
-                let Some(i) = self.guests.iter().position(|g| g.token == m.token) else { return };
+                let Some(i) = self.guests.iter().position(|g| g.token == m.token) else {
+                    // Somebody whose place we have not kept until now.
+                    self.out.push((from, ToGuest::Bye { token: m.token, why: Bye::TooLate }.write()));
+                    return;
+                };
+                if self.guests[i].is_away {
+                    return;
+                }
                 // Routers sometimes give a connection another address, and so does a relay that was restarted.
                 if m.number > self.guests[i].read {
                     self.guests[i].address = from;
@@ -134,73 +223,183 @@ impl Host {
                     let nonce = self.guests.remove(i).nonce;
                     self.out.push((from, ToGuest::Refused { nonce, version: false }.write()));
                 } else {
-                    self.guests[i].hear(m, round, now);
+                    if self.guests[i].is_back {
+                        self.find_players(i, m.people);
+                    }
+                    self.guests[i].hear(m, self.round.as_mut().map(|r| &mut r.game), now);
                 }
             }
-            ToHost::Bye { token } => self.guests.retain(|g| g.token != token),
+            ToHost::Bye { token, is_final } => {
+                let Some(i) = self.guests.iter().position(|g| g.token == token) else { return };
+                if is_final {
+                    self.let_go(i);
+                } else {
+                    // Nobody need wait to find that out.
+                    let guest = &mut self.guests[i];
+                    guest.is_away = true;
+                    guest.last_heard = guest.last_heard.min(now - SILENCE);
+                }
+            }
         }
     }
 
-    fn welcome(&mut self, address: SocketAddr, nonce: u64, people: u8, now: f64) -> Option<u64> {
+    /// Whoever plays at a computer that has come back takes over the players there, even if they have another number now.
+    /// Otherwise somebody who had used another keyboard or gamepad first would stand beside their own player.
+    fn find_players(&mut self, guest: usize, people: u8) {
+        let guest = &mut self.guests[guest];
+        for new in (0..MAX_PLAYERS).filter(|p| people >> p & 1 == 1) {
+            let has_seat = |p: usize, seats: &[Seat; MAX_PLAYERS]| seats.iter().any(|s| (s.owner, s.index as usize) == (guest.id, p));
+            if has_seat(new, &self.seats) {
+                continue;
+            }
+            let Some(old) = (0..MAX_PLAYERS).find(|p| people >> p & 1 == 0 && has_seat(*p, &self.seats)) else { return };
+            guest.yours.swap(old, new);
+            self.seats.iter_mut().filter(|s| (s.owner, s.index as usize) == (guest.id, old)).for_each(|s| s.index = new as u8);
+        }
+    }
+
+    /// Somebody is gone for good. Their seats are free, and their players leave the round.
+    fn let_go(&mut self, guest: usize) -> Guest {
+        let guest = self.guests.remove(guest);
+        if let Some(round) = &mut self.round {
+            guest.yours.iter().flatten().for_each(|player| round.game.take_out(*player as usize));
+        }
+        self.seats.iter_mut().filter(|s| s.owner == guest.id).for_each(|s| *s = Seat::default());
+        self.name_everybody();
+        guest
+    }
+
+    fn salt(&self, address: SocketAddr, nonce: u64) -> u64 {
+        self.salts.hash_one((address, nonce))
+    }
+
+    /// Whether somebody has to stay outside, and then whether their password was wrong. If there have been too
+    /// many of those, that is not even said.
+    fn keeps_out(&mut self, address: SocketAddr, nonce: u64, proof: Option<Proof>, now: f64) -> Option<Option<bool>> {
+        let password = self.password.as_ref()?;
+        if self.guests.iter().any(|g| g.address == address && g.nonce == nonce) {
+            return None; // our answer got lost
+        }
+        let Some(proof) = proof else { return Some(Some(false)) };
+        if !self.guesses.may(now) {
+            return Some(None);
+        }
+        if proof == password::proof(password, self.salt(address, nonce), nonce) {
+            return None;
+        }
+        self.guesses.miss();
+        Some(Some(true))
+    }
+
+    fn welcome(&mut self, address: SocketAddr, nonce: u64, people: u8, was: &[u64], now: f64) -> Option<u64> {
         if let Some(known) = self.guests.iter().find(|g| g.address == address && g.nonce == nonce) {
             return Some(known.token);
         }
-        // Somebody who starts again, after a crash for example.
-        self.guests.retain(|g| g.address != address);
+        let token = secret();
+        // Somebody who starts again, after a crash for example. They get everything back that was theirs.
+        // But nobody can take the place of another copy of the game that is still there.
+        let is_theirs = |g: &Guest| g.address == address || was.contains(&g.token) && now - g.last_heard > HOLDS_ON;
+        if let Some(guest) = self.guests.iter_mut().find(|g| is_theirs(g)) {
+            (guest.address, guest.nonce, guest.token, guest.password) = (address, nonce, token, self.password.clone());
+            (guest.last_heard, guest.lost_for, guest.last_sent, guest.read, guest.have) = (now, 0.0, f64::MIN, 0, 0);
+            (guest.time, guest.ping, guest.wanted) = ((0, now), 0, 0);
+            (guest.is_back, guest.is_away) = (true, false);
+            return Some(token);
+        }
         if self.guests() >= MOST_GUESTS || self.guests.len() >= MOST_KNOWN {
             return None;
         }
         let id = (THE_HOST + 1..).find(|id| self.guests.iter().all(|g| g.id != *id))?;
-        let token = secret();
         self.guests.push(Guest {
             id,
             address,
             nonce,
             token,
+            password: self.password.clone(),
             is_in: false,
             last_heard: now,
+            is_lost: false,
+            lost_for: 0.0,
+            is_away: false,
             last_sent: f64::MIN,
+            is_owed: false,
             read: 0,
             written: 0,
             time: (0, now),
             ping: 0,
             people,
+            wanted: 0,
+            want: None,
             gamepads: 0,
             names: Default::default(),
             next: (0, 0),
             pick: None,
             yours: [None; MAX_PLAYERS],
+            is_back: false,
             have: 0,
             got: 0,
-            early: BTreeMap::new(),
-            last: Inputs::default(),
-            margins: VecDeque::new(),
+            got_at: f64::MIN,
+            late: Inputs::default(),
+            lateness: VecDeque::new(),
         });
         Some(token)
     }
 
-    /// Gives seats to everybody, for the next round. `own` are those taken at this computer, and come
-    /// first. The others keep theirs as long as they can.
+    /// Gives seats to everybody, for the next round. `own` are those taken at this computer, and come first. The others
+    /// keep theirs as long as they can. Not to be called during a round.
     pub fn arrange(&mut self, own: &[bool; MAX_PLAYERS]) {
         let before = std::mem::take(&mut self.seats);
-        for (index, i) in (0..MAX_PLAYERS).filter(|i| own[*i]).enumerate() {
-            self.seats[i] = Seat { owner: THE_HOST, index: index as u8, device: self.devices[i], ping: 0 };
+        for i in (0..MAX_PLAYERS).filter(|i| own[*i]) {
+            self.seats[i] = Seat { owner: THE_HOST, index: i as u8, device: self.devices[i], ..Seat::default() };
         }
-        for keep in [true, false] {
-            for guest in self.guests.iter().filter(|g| g.is_in) {
-                for index in 0..guest.people {
-                    let is_theirs = |s: &Seat| (s.owner, s.index) == (guest.id, index);
-                    if self.seats.iter().any(is_theirs) {
-                        continue;
-                    }
-                    let place = if keep { before.iter().position(is_theirs) } else { self.seats.iter().position(|s| s.owner == NOBODY) };
-                    if let Some(i) = place.filter(|i| self.seats[*i].owner == NOBODY) {
-                        self.seats[i] = Seat { owner: guest.id, index, device: if guest.gamepads >> index & 1 == 1 { Device::Gamepad } else { Device::Keyboard }, ping: guest.ping };
-                    }
+        for g in 0..self.guests.len() {
+            for person in self.guests[g].present() {
+                let old = before.iter().position(|s| (s.owner, s.index) == (self.guests[g].id, person));
+                self.seat(g, person, old);
+            }
+        }
+        for g in 0..self.guests.len() {
+            // Whoever asks for a slot gets it if nobody has it.
+            if let Some(want) = self.guests[g].want.take()
+                && self.guests[g].present().any(|p| p == want.person)
+                && self.seats[want.slot as usize].owner == NOBODY
+            {
+                let id = self.guests[g].id;
+                self.seats.iter_mut().filter(|s| (s.owner, s.index) == (id, want.person)).for_each(|s| *s = Seat::default());
+                self.seat(g, want.person, Some(want.slot as usize));
+            }
+        }
+        self.seat_newcomers();
+        self.name_everybody();
+    }
+
+    /// Gives a seat to those who have none yet. During a round that is for the next one, so whoever plays keeps theirs.
+    fn seat_newcomers(&mut self) {
+        let playing = self.round.as_ref().map_or(0, |r| r.slots);
+        for g in 0..self.guests.len() {
+            for person in self.guests[g].present() {
+                let id = self.guests[g].id;
+                if !self.seats.iter().any(|s| (s.owner, s.index) == (id, person)) {
+                    // Better one that did not just belong to somebody else.
+                    let is_free = |i: &usize| self.seats[*i].owner == NOBODY && !(self.reserved[*i] && self.round.is_some());
+                    let free = (0..MAX_PLAYERS).filter(is_free).min_by_key(|i| playing >> i & 1);
+                    self.seat(g, person, free);
                 }
             }
         }
-        self.name_everybody();
+    }
+
+    fn seat(&mut self, guest: usize, person: u8, slot: Option<usize>) {
+        let guest = &self.guests[guest];
+        if let Some(i) = slot.filter(|i| self.seats[*i].owner == NOBODY) {
+            self.seats[i] = guest.seat(person);
+        }
+    }
+
+    /// Two slots change places, with whoever is there. Own players also have to change places in `own` of [`Host::arrange`]. Not to be
+    /// called while a round goes on.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.seats.swap(a, b);
     }
 
     /// The people here come first, so it is others who get a number behind theirs. Bots are all the same.
@@ -229,26 +428,25 @@ impl Host {
                 let is_theirs = |i: &usize| (self.seats[*i].owner, self.seats[*i].index as usize) == (guest.id, person);
                 slots.iter().position(is_theirs).map(|p| p as u8)
             });
-            (guest.have, guest.got, guest.last) = (0, 0, Inputs::default());
-            guest.early.clear();
-            guest.margins.clear();
+            (guest.have, guest.got, guest.late) = (0, 0, Inputs::default());
+            guest.lateness.clear();
+            guest.is_back = false;
         }
         self.rounds += 1;
-        self.round = Some(Round {
-            number: self.rounds,
-            config,
-            seed,
-            looks,
-            slots: slots.iter().fold(0, |bits, i| bits | 1 << i),
-            now: 0,
-            history: VecDeque::new(),
-            compare: (0, 0),
-        });
+        let bits = slots.iter().fold(0, |bits, i| bits | 1 << i);
+        let mut game = Game::new(config, seed, looks, self.rounds, bits);
+        let own = slots.iter().enumerate().filter(|(_, slot)| self.seats[**slot].owner == THE_HOST);
+        game.set_own(own.fold(0, |bits, (player, _)| bits | 1 << player));
+        self.round = Some(Round { game, slots: bits, history: VecDeque::new() });
         slots
     }
 
     pub fn end(&mut self) {
         self.round = None;
+    }
+
+    pub fn game(&self) -> Option<&Game> {
+        self.round.as_ref().map(|r| &r.game)
     }
 
     /// What the people at this computer have, by slot. Counts from the next [`Host::arrange`] on.
@@ -280,94 +478,144 @@ impl Host {
     pub fn wanted_next(&self) -> Option<u8> {
         let round = self.round.as_ref()?;
         let chooser = self.pick.map(|p| self.seats.get(p.slot as usize).map_or(THE_HOST, |s| s.owner));
-        self.guests.iter().filter(|g| chooser.is_none_or(|c| c == g.id)).find(|g| g.next.0 == round.number).map(|g| g.next.1)
+        self.guests.iter().filter(|g| chooser.is_none_or(|c| c == g.id)).find(|g| g.next.0 == round.game.number).map(|g| g.next.1)
     }
 
-    /// Decides what the next step is played with. `own` is by player, and only counts for those at
-    /// this computer.
-    pub fn step(&mut self, own: &Inputs) -> Inputs {
-        let mut inputs = *own;
-        let Some(round) = &mut self.round else { return inputs };
-        round.now += 1;
-        let slots = (0..MAX_PLAYERS).filter(|i| round.slots >> i & 1 == 1);
-        for (player, slot) in slots.enumerate() {
-            if self.seats[slot].owner != THE_HOST {
-                inputs[player] = PlayerInput::default();
-            }
+    /// Lets time pass. `own` is what the people here are doing, by player. Before every step, `think` can change that for
+    /// bots, and gets to see the round as it is shown.
+    pub fn play(&mut self, now: f64, seconds: f64, own: &Inputs, think: impl FnMut(&World, &mut Inputs)) {
+        let Some(round) = &mut self.round else { return };
+        round.game.press(own);
+        settle(round, &mut self.guests, now);
+        round.game.refresh();
+        round.game.due += seconds * STEPS;
+        round.game.advance(think, |_, _| {});
+        settle(round, &mut self.guests, now);
+        round.game.refresh();
+        if seconds > 0.0 {
+            self.watch_lateness(now);
         }
+    }
+
+    /// Finds out how late the inputs of guests are, for them to know whether they come early enough to count.
+    fn watch_lateness(&mut self, now: f64) {
+        let Some(round) = &self.round else { return };
+        let shown = round.game.shows() as f32;
         for guest in &mut self.guests {
-            let theirs = guest.play(round.now);
-            for (person, player) in guest.yours.iter().enumerate() {
-                if let Some(player) = player {
-                    inputs[*player as usize] = theirs[person];
-                }
+            if guest.yours.iter().all(Option::is_none) || guest.got == 0 || now - guest.got_at > HOLDS_ON {
+                // Not just late, but not there.
+                guest.lateness.clear();
+                continue;
             }
+            guest.lateness.push_back(shown - guest.got as f32);
+            guest.lateness.drain(..guest.lateness.len().saturating_sub(LATENESS));
         }
-        round.history.push_back(inputs);
-        if round.history.len() > LONGEST_HISTORY {
-            round.history.pop_front();
-        }
-        inputs
     }
 
-    /// After every step, with its result.
-    pub fn stepped(&mut self, world: &World) {
-        if let Some(round) = self.round.as_mut().filter(|r| r.now % COMPARE_EVERY == 0) {
-            round.compare = (round.now, world.checksum());
-        }
+    /// What happened since the last call.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        self.round.as_mut().map(|r| std::mem::take(&mut r.game.events)).unwrap_or_default()
+    }
+    /// The corrections since the last call, to be able to hide them.
+    pub fn take_slips(&mut self) -> Vec<(World, World)> {
+        self.round.as_mut().map(|r| std::mem::take(&mut r.game.slips)).unwrap_or_default()
+    }
+    /// What the steps that were decided since the last call were played with.
+    pub fn take_record(&mut self) -> Vec<Inputs> {
+        self.round.as_mut().map(|r| std::mem::take(&mut r.game.record)).unwrap_or_default()
     }
 
     /// Tells everybody the news, if it is time. To be called every frame.
     pub fn tell(&mut self, now: f64, paused: bool, wins: &[u32; MAX_PLAYERS], ties: u32) {
-        self.guests.retain(|g| now - g.last_heard < PATIENCE);
+        let passed = now - std::mem::replace(&mut self.told, now);
+        let kept = KEPT[self.round.is_none() as usize];
+        for i in (0..self.guests.len()).rev() {
+            let guest = &mut self.guests[i];
+            guest.is_lost = guest.is_in && now - guest.last_heard > SILENCE;
+            if now - guest.last_heard < SILENCE {
+                guest.lost_for = 0.0;
+            } else if !paused || self.round.is_none() {
+                // While everything stands still, there is time to look for the cable.
+                guest.lost_for += passed.min(1.0);
+            }
+            if guest.lost_for > kept {
+                let guest = self.let_go(i);
+                self.out.push((guest.address, ToGuest::Bye { token: guest.token, why: Bye::TooLate }.write()));
+            }
+        }
+        if self.round.is_some() {
+            self.seat_newcomers();
+            self.name_everybody();
+        }
+        for seat in &mut self.seats {
+            if let Some(guest) = self.guests.iter().find(|g| g.id == seat.owner) {
+                *seat = guest.seat(seat.index);
+            }
+        }
         // Somebody who chooses a level is watched by everybody.
-        let every = if self.round.is_some() && (!paused || self.pick.is_some()) { PLAYING_EVERY } else { WAITING_EVERY };
-        for guest in self.guests.iter_mut().filter(|g| g.is_in && now - g.last_sent >= every) {
+        let is_playing = self.round.is_some() && (!paused || self.pick.is_some());
+        let turned = self.round.as_mut().map_or(0, |r| std::mem::take(&mut r.game.turned));
+        let (early, known) = self.round.as_ref().map(|r| r.game.early()).unwrap_or_default();
+        for guest in self.guests.iter_mut().filter(|g| g.is_in) {
+            guest.is_owed |= turned & !guest.players() != 0;
+            let every = if is_playing && now - guest.last_heard < SILENCE { playing_every(guest.ping, guest.is_owed) } else { WAITING_EVERY };
+            if now - guest.last_sent < every {
+                continue;
+            }
             guest.last_sent = now;
             guest.written += 1;
+            guest.is_owed = false;
+            let names = has_names(guest.written, self.round.is_some()).then_some(self.names);
+            let secret = self.password.as_ref().filter(|_| names.is_some());
             let mut news = FromHost {
                 token: guest.token,
                 number: guest.written,
                 echo: guest.time.0,
-                kept: ((now - guest.time.1) * 1000.0) as u16,
+                kept: to_micros((now - guest.time.1).max(0.0)),
                 you: guest.id,
                 seats: self.seats,
-                names: has_names(guest.written, self.round.is_some()).then_some(self.names),
+                names,
                 wins: *wins,
                 ties,
                 pick: self.pick,
                 only_choice: self.only_choice,
+                password: secret.map(|p| password::seal(p, guest.password.as_deref(), guest.token)).unwrap_or_default(),
                 round: None,
             };
             let mut steps = (0, None);
-            if let Some(r) = &self.round {
+            if let Some(Round { game, slots, history, .. }) = &self.round {
+                let late = guest.lateness.iter().copied().reduce(f32::max);
                 news.round = Some(RoundNews {
-                    number: r.number,
-                    config: r.config,
-                    seed: r.seed,
-                    looks: r.looks,
-                    slots: r.slots,
+                    number: game.number,
+                    config: game.config,
+                    seed: game.seed,
+                    looks: game.looks,
+                    slots: *slots,
                     yours: guest.yours,
                     paused,
-                    now: r.now,
-                    margin: guest.margins.iter().min().map(|m| (*m).clamp(-9999, 9999) as i16),
+                    now: game.now(),
+                    shown: game.shows(),
+                    part: (game.due.clamp(0.0, 1.0) * 255.0) as u8,
+                    margin: late.map(|late| (LATEST as f32 - late).clamp(-9999.0, 9999.0) as i16),
                     got: guest.got,
-                    compare: r.compare,
+                    compare: game.compare(),
+                    early,
                     steps: Default::default(),
                 });
-                let oldest = r.now + 1 - r.history.len() as u32;
+                let oldest = game.now() + 1 - history.len() as u32;
                 let first = (guest.have + 1).max(oldest);
-                steps = (first, Some(r.history.range((first - oldest) as usize..)));
+                steps = (first, Some(history.range((first - oldest) as usize..)));
             }
-            self.out.push((guest.address, news.write_with(steps.0, steps.1.into_iter().flatten())));
+            let steps = (steps.0, steps.1.into_iter().flatten().chain(&known).copied());
+            self.out.push((guest.address, news.write_with(steps.0, steps.1)));
         }
     }
 
     /// Throws a guest out, and says where they were. Only a relay can keep them from coming back.
     pub fn remove(&mut self, owner: u8) -> Option<SocketAddr> {
-        let guest = self.guests.remove(self.guests.iter().position(|g| g.id == owner)?);
+        let guest = self.let_go(self.guests.iter().position(|g| g.id == owner)?);
         for _ in 0..3 {
-            self.out.push((guest.address, ToGuest::Bye { token: guest.token, removed: true }.write()));
+            self.out.push((guest.address, ToGuest::Bye { token: guest.token, why: Bye::Removed }.write()));
         }
         Some(guest.address)
     }
@@ -377,19 +625,100 @@ impl Host {
         for guest in self.guests.drain(..) {
             // There is no answer to this, so it is said more than once.
             for _ in 0..3 {
-                self.out.push((guest.address, ToGuest::Bye { token: guest.token, removed: false }.write()));
+                self.out.push((guest.address, ToGuest::Bye { token: guest.token, why: Bye::HostLeft }.write()));
             }
         }
         self.round = None;
     }
 
-    pub fn take_messages(&mut self) -> Vec<(SocketAddr, Vec<u8>)> {
+    /// Whether anybody else can come in. While somebody is lost there has to be, or they could not come back.
+    pub fn has_room(&self) -> bool {
+        self.players() < MAX_PLAYERS && self.guests() < MOST_GUESTS || self.guests.iter().any(|g| g.is_lost)
+    }
+
+    /// Who presses at once may be passed on to. See [`Shortcut`].
+    pub fn shortcut(&self) -> Shortcut {
+        let is_playing = |g: &&Guest| g.is_in && !g.is_lost;
+        let guests = self.guests.iter().filter(is_playing).map(|g| (g.address, g.token, g.yours)).collect();
+        Shortcut { round: self.round.as_ref().map_or(0, |r| r.game.number), guests, passed: vec![] }
+    }
+
+    /// What has to be sent now.
+    pub fn take_messages(&mut self, now: f64) -> Vec<(SocketAddr, Vec<u8>)> {
+        for (from, nonce, at) in std::mem::take(&mut self.asked) {
+            let players = self.players();
+            let found = Found {
+                host: self.id,
+                name: self.name,
+                same_version: true,
+                players: players as u8,
+                has_room: self.has_room(),
+                playing: self.round.is_some(),
+                is_locked: self.is_locked(),
+                kept: (now - at).max(0.0),
+            };
+            self.out.push((from, ToGuest::Found { nonce, version: version(), found }.write()));
+        }
         std::mem::take(&mut self.out)
     }
 }
 
+/// Decides all steps for which it is known what everybody presses, and those that can't wait any longer.
+fn settle(round: &mut Round, guests: &mut [Guest], now: f64) {
+    // Who is waited for. Others are not there at the moment.
+    let mut here = u8::MAX;
+    for guest in guests.iter().filter(|g| now - g.last_heard > HOLDS_ON) {
+        guest.yours.iter().flatten().for_each(|player| here &= !(1 << player));
+    }
+    let game = &mut round.game;
+    while game.now() < game.shows() {
+        let step = game.now() + 1;
+        let is_known = |player: usize| here >> player & 1 == 0 || game.known_to(player) >= step;
+        if !(0..game.config.players).all(is_known) && game.shows() - step < LATEST {
+            break;
+        }
+        let mut inputs = game.best_inputs(here);
+        for guest in guests.iter_mut() {
+            for (person, player) in guest.yours.iter().enumerate() {
+                // No press may get lost.
+                if let Some(player) = player.map(usize::from).filter(|p| game.known_to(*p) < step) {
+                    add_late(&mut inputs[player], &mut guest.late[person]);
+                }
+            }
+        }
+        game.decide(inputs);
+        round.history.push_back(inputs);
+        if round.history.len() > LONGEST_HISTORY {
+            round.history.pop_front();
+        }
+    }
+}
+
+fn add_late(input: &mut crate::PlayerInput, late: &mut crate::PlayerInput) {
+    let newer = input.tapped;
+    add_presses(input, &std::mem::take(late));
+    // Of two directions the newer one counts.
+    input.tapped = newer.or(input.tapped);
+}
+
 impl Guest {
-    fn hear(&mut self, m: FromGuest, round: Option<(u32, u32)>, now: f64) {
+    /// The players there, a bit each.
+    fn players(&self) -> u8 {
+        self.yours.iter().flatten().fold(0, |bits, p| bits | 1 << p)
+    }
+
+    /// The numbers of the people there.
+    fn present(&self) -> impl Iterator<Item = u8> + use<> {
+        let people = if self.is_in { self.people } else { 0 };
+        (0..MAX_PLAYERS as u8).filter(move |p| people >> p & 1 == 1)
+    }
+
+    fn seat(&self, person: u8) -> Seat {
+        let device = if self.gamepads >> person & 1 == 1 { Device::Gamepad } else { Device::Keyboard };
+        Seat { owner: self.id, index: person, device, ping: self.ping, is_lost: self.is_lost }
+    }
+
+    fn hear(&mut self, m: FromGuest, game: Option<&mut Game>, now: f64) {
         self.last_heard = now;
         self.is_in = true;
         if m.number <= self.read {
@@ -399,50 +728,35 @@ impl Guest {
         self.time = (m.time, now);
         (self.ping, self.people, self.gamepads, self.next, self.pick) = (m.ping, m.people, m.gamepads, (m.next_after, m.next_choice), m.pick);
         self.names = m.names.unwrap_or(self.names);
-        let Some((_, step)) = round.filter(|r| r.0 == m.round) else { return };
+        if m.want.number != 0 && m.want.number != self.wanted {
+            (self.wanted, self.want) = (m.want.number, Some(m.want));
+        }
+        let Some(game) = game.filter(|g| g.number == m.round) else { return };
+        let step = game.now();
         self.have = self.have.max(m.have.min(step));
-        let before = self.got;
         for (i, inputs) in m.steps.list.iter().enumerate() {
             let at = m.steps.first + i as u32;
-            if at <= self.got || at > step + FURTHEST_AHEAD {
+            if at <= self.got || at > game.shows() + FURTHEST_AHEAD {
                 continue;
             }
-            self.got = at;
-            if at > step {
-                self.early.insert(at, *inputs);
-            } else {
-                // Too late, but no press may get lost.
-                for (last, input) in self.last.iter_mut().zip(inputs) {
-                    let mut input = *input;
-                    add_presses(&mut input, last);
-                    *last = input;
+            (self.got, self.got_at) = (at, now);
+            for (person, player) in self.yours.iter().enumerate() {
+                let Some(player) = player.map(usize::from) else { continue };
+                let mut input = inputs[person];
+                input.quits = false;
+                if at <= step {
+                    if at + STALE > step {
+                        add_presses(&mut self.late[person], &input);
+                    }
+                    continue;
                 }
+                // Some are missing after a long silence.
+                while game.known_to(player) + 1 < at {
+                    game.learn(player, game.known_to(player) + 1, without_presses(input));
+                }
+                add_late(&mut input, &mut self.late[person]);
+                game.learn(player, at, input);
             }
         }
-        // The guest has just jumped ahead, so how late it was before says nothing any more.
-        if self.got > step && before + LEAP < step {
-            self.margins.clear();
-        }
-    }
-
-    /// The inputs for this step. If they are not here yet, everything stays held as it was.
-    fn play(&mut self, step: u32) -> Inputs {
-        if self.got > 0 {
-            self.margins.push_back(self.got as i32 - step as i32);
-        }
-        if self.margins.len() > MARGIN_STEPS {
-            self.margins.pop_front();
-        }
-        let mut now = self.last;
-        if let Some(inputs) = self.early.remove(&step) {
-            for (now, input) in now.iter_mut().zip(inputs) {
-                let late = std::mem::replace(now, input);
-                add_presses(now, &late);
-                // Of two directions the newer one counts.
-                now.tapped = input.tapped.or(late.tapped);
-            }
-        }
-        self.last = now.map(without_presses);
-        now
     }
 }

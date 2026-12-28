@@ -558,21 +558,22 @@ const COLOURS: [Vec3; 5] = [Vec3::new(1.6, 0.25, 0.20), Vec3::new(0.25, 0.75, 1.
 
 pub fn follow(mut commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, kit: Res<Kit>, mut known: Local<Known>, mut places: Places) {
     let (Some(rules), Some(root)) = (&round.rules, stage.root) else { return };
-    let Some(coop) = rules.coop.as_ref() else { return };
-    if known.root != Some(root) || known.stage != Some(coop.stage) {
-        *known = Known { root: Some(root), stage: Some(coop.stage), ..default() };
+    let (level, number) = rules.place();
+    if known.root != Some(root) || known.stage != Some(number) {
+        *known = Known { root: Some(root), stage: Some(number), ..default() };
     }
     let known = &mut *known;
     float(&mut commands, &stage, &mut fx, rules, &round, &kit, known, root, &mut places);
-    if rules.level != Level::ToyCoop {
+    if level != Level::ToyCoop {
         return;
     }
+    if let Some(loco) = &rules.hazards.loco {
+        run_train(&mut commands, &mut stage, &mut fx, rules, loco, &kit, known, root, &mut places);
+    }
+    let Some(coop) = &rules.coop else { return };
     type_words(&mut commands, &mut stage, &mut fx, rules, coop, &kit, known, root, &mut places);
     if coop.stage == 0 {
         prowl(&mut commands, &mut stage, &mut fx, rules, &kit, known, root, &mut places);
-    }
-    if let Some(loco) = &coop.loco {
-        run_train(&mut commands, &mut stage, &mut fx, rules, loco, &kit, known, root, &mut places);
     }
     build_bridge(&mut commands, &mut stage, &mut fx, rules, coop, &kit, known, root, &mut places);
     if let Some(jack) = &coop.jack {
@@ -585,8 +586,12 @@ pub fn follow(mut commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<F
 #[allow(clippy::too_many_arguments)]
 fn float(commands: &mut Commands, stage: &Stage, fx: &mut Fx, rules: &Rules, round: &Round, kit: &Kit, known: &mut Known, root: Entity, places: &mut Places) {
     let looks = &kit.ideas.perils.toys;
+    let spots = round.spots();
+    let npcs = rules.npcs.iter().zip(&spots.npcs).filter(|(n, _)| n.bubbled.is_some()).map(|(_, (id, spot))| (*id, *spot));
+    let players = rules.players.iter().zip(&spots.players).enumerate().filter(|(_, (p, _))| p.is_alive() && p.is_bubbled(rules.now));
+    let caught: Vec<(u32, Vec2)> = npcs.chain(players.map(|(i, (_, spot))| (floater(i), *spot))).collect();
     known.bubbles.retain(|id, entity| {
-        let stays = rules.npcs.iter().any(|n| n.id == *id && n.bubbled.is_some());
+        let stays = caught.iter().any(|(c, _)| c == id);
         if !stays {
             if let Ok((place, ..)) = places.get(*entity) {
                 for _ in 0..14 {
@@ -598,15 +603,16 @@ fn float(commands: &mut Commands, stage: &Stage, fx: &mut Fx, rules: &Rules, rou
         }
         stays
     });
-    for (npc, (id, spot)) in rules.npcs.iter().zip(&round.spots().npcs) {
-        if npc.bubbled.is_none() {
-            continue;
-        }
+    for (id, spot) in &caught {
         let entity = *known.bubbles.entry(*id).or_insert_with(|| commands.spawn((Toy, solid(&looks.sphere, &looks.bubble, Transform::from_scale(Vec3::ZERO)), NotShadowCaster, ChildOf(root))).id());
         let t = stage.clock * 3.0 + *id as f32;
         let at = stage.place(*spot) + Vec3::Y * (rises(stage.clock, *id) + 0.50);
         set(places, entity, Transform::from_translation(at).with_scale(v(0.74 + 0.03 * t.sin(), 0.78 - 0.03 * t.sin(), 0.74 + 0.02 * t.cos())));
     }
+}
+/// The number that a player has in there, which nobody else has.
+pub fn floater(player: usize) -> u32 {
+    u32::MAX - player as u32
 }
 /// How high somebody in a bubble is.
 pub fn rises(clock: f32, id: u32) -> f32 {

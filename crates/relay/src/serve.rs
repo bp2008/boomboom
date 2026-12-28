@@ -108,7 +108,7 @@ pub fn describe(s: &Stats) -> Vec<(&'static str, String)> {
     vec![
         ("Version", format!("{a}.{b}.{c}")),
         ("Running for", if days > 0 { format!("{}, {hours} h", plural(days, "day")) } else { format!("{hours} h {minutes} min") }),
-        ("Games now", format!("{}, {} public, {} playing", s.games, s.public, s.playing)),
+        ("Games now", format!("{}, {} with a password, {} playing", s.games, s.locked, s.playing)),
         ("In them", format!("{} on {}", plural(s.players as u64, "player"), plural((s.games + s.guests) as u64, "computer"))),
         ("Games since start", s.hosted.to_string()),
         ("Traffic since start", format!("{size} in {}", plural(s.messages, "message"))),

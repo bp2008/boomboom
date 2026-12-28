@@ -9,7 +9,7 @@ use super::{
     scenery::put,
     shape::{Paint, Shape, lit},
     stage::Stage,
-    theme::{Placed, Scenery},
+    theme::{Model, Placed, Scenery},
 };
 use crate::settings::Quality;
 use bevy::{light::NotShadowCaster, prelude::*};
@@ -596,7 +596,7 @@ pub fn floors(stage: &Stage, areas: &[Rect], gap: f32) -> Vec<Mesh> {
 }
 
 /// Everything around a board of any shape: what [`super::scenery::surround`] does for the others.
-pub fn surround(commands: &mut Commands, stage: &mut Stage, root: Entity, s: &Scenery, relief: Option<&Relief>, seed: u32, quality: Quality) {
+pub fn surround(commands: &mut Commands, stage: &mut Stage, root: Entity, s: &Scenery, pieces: &[Placed<&Model>], relief: Option<&Relief>, seed: u32, quality: Quality) {
     let mut chance = Chance::new(seed);
     let c = &mut chance;
     let (width, height) = stage.size();
@@ -604,7 +604,7 @@ pub fn surround(commands: &mut Commands, stage: &mut Stage, root: Entity, s: &Sc
 
     // --- What there is only once ---
     let mut taken: Vec<(Vec3, f32)> = vec![];
-    for Placed { model, at, turn, size, clear, .. } in &s.pieces {
+    for Placed { model, at, turn, size, clear, .. } in pieces {
         let place = stage.place(*at);
         put(commands, root, model, Transform::from_translation(place).with_rotation(Quat::from_rotation_y(*turn)).with_scale(Vec3::splat(*size)), true, true);
         taken.push((place, *clear));
@@ -627,7 +627,7 @@ pub fn surround(commands: &mut Commands, stage: &mut Stage, root: Entity, s: &Sc
                 let out = Vec3::new(dx as f32, 0.0, -dy as f32);
                 let edge = stage.middle(pos) + out * (0.5 + gap);
                 let k = (x + 2 * y) as usize;
-                if s.pieces.iter().any(|p| p.opens.is_some_and(|o| o.contains(Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + Vec2::new(dx as f32, dy as f32) * 0.8))) {
+                if pieces.iter().any(|p| p.opens.is_some_and(|o| o.contains(Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + Vec2::new(dx as f32, dy as f32) * 0.8))) {
                     continue;
                 }
                 let kinds = if dy == 1 && !s.wall.is_empty() { &s.wall } else { &s.border };
@@ -653,7 +653,7 @@ pub fn surround(commands: &mut Commands, stage: &mut Stage, root: Entity, s: &Sc
     if quality == Quality::High && !s.carpet[0].is_empty() && !stage.mood.weather.is_snowy() {
         for tile in 0..(width * height) as usize {
             let pos = Pos::new(tile as i32 / height, tile as i32 % height);
-            if !stage.is_part(pos) || stage.terrain(pos) != Terrain::Land || s.pieces.iter().any(|p| p.opens.is_some_and(|o| o.contains(Vec2::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5)))) {
+            if !stage.is_part(pos) || stage.terrain(pos) != Terrain::Land || pieces.iter().any(|p| p.opens.is_some_and(|o| o.contains(Vec2::new(pos.x as f32 + 0.5, pos.y as f32 + 0.5)))) {
                 continue;
             }
             let kinds = &s.carpet[(pos.x + pos.y).rem_euclid(2) as usize];

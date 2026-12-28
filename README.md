@@ -24,7 +24,7 @@ Up to eight people can play, on one computer or over a network, each with a game
 
 The menus also work with the arrow keys, Enter and Escape, and with the mouse: click to choose, and right-click or turn the wheel to change a setting.
 
-Gamepads and the parts of the keyboard join with their first button press, and get the first free player.  To change that, open "Players".  There, everybody has a pointer with the name of their controller or keys on it, moved by walking.  Point at a free player and press the bomb button to become them, or the item button to not play.  The bomb button also frees the place of a controller that nobody has touched for 4 seconds.  IJKL is for keyboards without a numpad.
+Gamepads and the parts of the keyboard join with their first button press, and get the first free player.  To change that, open "Players".  Everybody has a cursor there, and all can choose at the same time.  Press the bomb button on a card to see what you can do with it: play there, enter your name, add a bot, or move somebody.  With the mouse, cards can be dragged.  IJKL is for keyboards without a numpad.
 
 Point at "Name", the button with the pencil on your own place, and press the bomb button to say who you are.  Wins, losses and ties then count for your name, whatever you play with.  Names go along with a controller or part of the keyboard when it changes places.  Tick "Names follow player numbers" to have them stay with Player 1, Player 2 and so on instead, also for the next time.
 
@@ -48,13 +48,17 @@ On the Alien Planet, some of the blocks have eggs in them.  Break an egg before 
 
 ![the alien planet: crystals, tubes and sleeping things between black spires](docs/alien-planet.jpg)
 
+Nine levels are places from the co-op levels below: two ships, the roofs of a train, a carpet with a toy train, islands in the sky and others.  Each has its own dangers, and a weapon hidden near the middle.  Their boards have whatever size is set.  [docs/new-arenas.md](docs/new-arenas.md) lists them all.
+
+![nine places from the co-op levels](docs/new-arenas.jpg)
+
 Ten levels are for everybody together, each with three stages and whatever waits at the end of the last one.  Whoever dies can be brought back.  A text on the screen says what there is to do.  [docs/co-op.md](docs/co-op.md) has the details.  "Co-op Levels" under "Options" hides such levels, or all others.
 
 In "Alien Planet Coop", you leave your ship, power up, fight your way through a cave full of aliens, and beat what lives at its end.
 
 ![the landing, the cave, the lair and the boss](docs/co-op.jpg)
 
-"Skull Cove Coop" goes from a beach over a pirate ship to its captain and a kraken.  "Dragon's Keep Coop" has a castle with a drawbridge, rivers of lava, and a dragon that no bomb can reach.  "Midnight Express Coop" is a train full of outlaws, on its way to a broken bridge.  Each of them hides a weapon that is found nowhere else.
+"Skull Cove Coop" goes from a beach over a pirate ship to its captain and a kraken.  "Dragon's Keep Coop" has a castle with a drawbridge, rivers of lava, and a dragon that no bomb can reach.  "Midnight Express Coop" is a train full of outlaws, on its way to a broken bridge.  Each of them hides a weapon of its own.
 
 ![the beach, two ships, the flagship; the castle, the depths, the dragon; the cars, the roofs, the engine](docs/co-op-levels.jpg)
 
@@ -66,7 +70,7 @@ In "Lost Valley Coop", dinosaurs are after a nest, and then after you.  "Toy Roo
 
 The size of the grid is under "Options", with a few to pick from and any odd width and height from 5 to 99.  Grids too small for everybody get wider.  The game runs in a window of any size, in a fullscreen window or fullscreen.  F11 or Alt+Enter switches between a window and the last of the other two.
 
-F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  Each of the fourteen levels has its own scenery, light and weather in 3D.  All but the Spooky Woods, the Graveyard, the Alien Planet and the co-op levels are modelled on their classic pictures:
+F2 swaps the 3D look and the classic one at any moment, even in the middle of a round.  So does "Graphics" under "Options" and in the pause menu.  Under "Options" it also has a lower quality for slower computers, and HDR for displays that are set to it.  Every level has its own scenery, light and weather in 3D.  The first seven are modelled on their classic pictures:
 
 ![six of the levels in 3D: forest, desert, wasteland, retro, snow and BoomBoom](docs/3d-levels.jpg)
 
@@ -81,14 +85,18 @@ Whenever you pick something up, a message above you says what it is.  For more b
 ## Playing over a network
 
 1. One player opens "Network Game" and chooses "Host a Game".  Windows may ask whether BoomBoom may use the network.  Allow it on private networks.
-2. The others open "Network Game" too.  Games on the same network show up there by themselves.  If one does not, choose "Join Address" and type the address the host sees.
+2. The others open "Network Game" too.  Games on the same network show up there by themselves.  If one does not, choose "Join by Address" and type or paste the address that the host sees in the lobby.
 3. When everybody is there, the host chooses "Play".
 
-Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the grid and rules, and the winner of a round the next level.  Whoever joins during a round watches until the next one.
+Every computer can bring several players, up to eight altogether, and all need the same version of the game.  The host picks the grid and rules, and the winner of a round the next level.  Whoever joins during a round watches until the next one.  Whoever loses the connection has 30 seconds to come back to their player, which the game tries by itself.  That also works after closing the game: start it again and join the same game.  Everybody finds the name and password of the game in the pause menu, to tell friends.
 
-Over the internet, "Online Games" under "Network Game" lists the games on a server, and hosts new ones there.  Nobody has to change their router for that.  There is no public server yet, but anybody can run one on Windows or Linux with little effort.  [docs/relay.md](docs/relay.md) tells how.
+A host can require a password.  The game suggests a short one, and shows a lock beside the names of such games.  Whoever has joined once need not type it again.
 
-Without a server, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Nothing is encrypted and there is no password, so whoever knows the address can join.
+Over the internet, "Online Games" under "Network Game" lists the games on a relay server, and hosts new ones there.  Nobody has to change their router for that.  "Advanced Options" there has the relay servers, and can add others.  Anybody can run one on Windows or Linux with little effort.  [docs/relay.md](docs/relay.md) tells how.
+
+During a round, the latency of every player is beside their name at the top.
+
+Without a server, the host's router has to forward UDP port 26260 to the host's computer, and the others type the host's public address.  Nothing is encrypted, and without a password whoever knows the address can join.
 
 [docs/network-play.md](docs/network-play.md) describes how it works and what was decided.
 

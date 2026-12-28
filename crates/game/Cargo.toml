@@ -20,10 +20,13 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "t
 boomboom-relay = { path = "../relay" }
 
 [target.'cfg(windows)'.dependencies]
-# For crash reports.
+# For crash reports, the clipboard and the addresses of this computer.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",

@@ -1,6 +1,6 @@
 # Menus, players, levels and results
 
-What was decided for joining, working the menus, choosing levels and counting results.  The code is in `crates/game/src`: `players.rs`, `pointers.rs`, `levels.rs` and `menu.rs`.
+What was decided for joining, working the menus, choosing levels and counting results.  The code is in `crates/game/src`: `players.rs`, `roster.rs`, `levels.rs` and `menu.rs`.
 
 ## Who works the menus
 
@@ -20,15 +20,25 @@ What was decided for joining, working the menus, choosing levels and counting re
 
 **7. A device is found** with its first button or key press.  It gets the first free player slot, except if somebody took it off before.
 
-**8. Pointers.**  In "Players" every device has a pointer that only it can move, with its name: "Controller 1", "Keyboard WASD" and so on.  All of them work at the same time, as this is the one screen where everybody does something of their own.
+**8. A card for every place.**  "Players" has eight of them.  Those that are taken are in the color of the player and show who it is, with what they play, and a small board with where they start.  Free ones are only an outline with a plus.
 
-**9. Taking a place:** point at a free player and press the bomb button.  You leave your old one.
+**9. A cursor for every device.**  All of them work at the same time, as this is the one screen where everybody does something of their own.  The cursor is a frame around a whole card with the name of the device on it, and jumps from card to card, so nothing small has to be hit.
 
-**10. Leaving:** press the item button anywhere, or the bomb button on "Not Playing".
+**10. Pressing the bomb button on a card opens a list** of what can be done there, with what most people want first.  So pressing it twice takes a free place, and twice on your own card is for your name.  The item button closes the list.
 
-**11. Idle devices** are those that have not moved for 4 seconds.  Anybody can free their place by pressing the bomb button on it, also with the mouse.  Places of devices in use are safe.
+| Card | What can be done |
+|---|---|
+| Free | Play here, add a bot |
+| Your own | Change your name, move, stop playing |
+| A bot | How well it plays, play here, move, remove |
+| Somebody else at this computer | Change places.  If they have not moved for 4 seconds: change their name, move them, take them out |
+| Somebody at another computer | The host can move them, or remove everybody at that computer |
 
-**12. Every place shows** its character in its color, and a small board with where it starts.  That depends on how many play and on the size of the grid, so it changes as people join.
+**11. Moving:** choose "Move", then another card.  Whoever is there comes here instead.  With the mouse, cards can simply be dragged.  The host can do so with everybody, so that teams can sit together.
+
+**12. "Add a Bot"** below the cards puts one in the first free place, as good as the last one.
+
+**12a. In a network game** everybody sees the same cards.  Guests can take a free place, and change what is theirs.  The rest is up to the host.  [network-play.md](network-play.md) says more.
 
 **13. A gamepad that comes back** after its battery was empty gets its place back if it is still free.
 
@@ -38,7 +48,7 @@ What was decided for joining, working the menus, choosing levels and counting re
 
 ### Bots
 
-**114. Adding one:** press the bomb button on "+ Bot" on a free place.  On the card of a bot, the same button goes from easy to medium to hard and then away again.  With the mouse, a click anywhere on that card does.
+**114. Adding one:** choose "Add a Bot" on a free place or below the cards.  In the list of a bot, left and right or the bomb button change how well it plays.
 
 **115. Three strengths.**  They follow the same rules as everybody and see no more than what is on the screen.
 
@@ -82,9 +92,13 @@ Out of 24 rounds each on the Temple, medium won 19 against easy (5 lost), and ha
 
 **113. Co-op levels** are in a part of their own beside the others, where their names are shown without "Coop".  Both parts have three rows.  [co-op.md](co-op.md) says more about them.
 
-**67. The pause menu** says which level this is, with its time of day and weather.
+**67. The pause menu** says which level this is, with its time of day and weather.  In a network game it also has the name and the password of the game, for friends who want to join.
 
 **119. "Outline Unbreakable Blocks"** in the pause menu and under "Graphics" draws a clear box with brighter edges around everything on the board that no bomb can open.  It is off at first, and only for this computer.
+
+**120. The pause menu on co-op levels** also says what there is to do on this stage, and how far that is.
+
+**121. Nine more levels** for everybody against everybody come after the first ones in the choice of levels, with smaller pictures.  "Random Choices" has a column "More Levels" for them.  [new-arenas.md](new-arenas.md) says what they are.
 
 ## Results
 
@@ -108,7 +122,9 @@ Out of 24 rounds each on the Temple, medium won 19 against easy (5 lost), and ha
 
 **32. One layout for all.**  Every screen has its title at the top, a panel with its lines, and a panel with help that is always at the same place and has room for three lines.  Values have a column of their own.  Arrows beside a value mean that left and right change it.
 
-**33. Lists of games** have four places, whether there are games or not, so that the lines around them stay when games come and go.  More than four have pages.
+**33. The screens for network games** have controls of their own, in `crates/game/src/ui.rs` and `lounge.rs`: tabs, lists that scroll, switches, dialogs and text fields.  Everything works with a mouse, the keyboard and a gamepad.  What is in a list moves only when the list itself changes.
+
+**33a. Text fields** work as people know them: the caret goes anywhere with the mouse or the arrows, text can be selected, copied, cut and pasted, and changes can be undone.  What was typed stays when the field loses the focus.  A click into a field never does anything else.
 
 **34. The Item Guide** shows all items at once.  Left and right lead to the next column.
 
@@ -122,7 +138,7 @@ Out of 24 rounds each on the Temple, medium won 19 against easy (5 lost), and ha
 
 ## Names
 
-**38. Giving a name:** in "Players", point at "Name" on your own place and press the bomb button, or click it with the mouse.  A press anywhere else on your place only tells you so, as it is too easy to do by accident.  Type it and press Enter, or pick the letters with a controller.  Names that have played at this computer can be picked from a list, whoever played last first, and typing narrows it down.  Nobody has to have a name.
+**38. Giving a name:** in "Players", open your own card and choose "Change Name".  Type it and press Enter, or pick the letters with a controller, whose menu button is "Done".  Escape or "Cancel" leaves it as it was.  Names that have played at this computer can be picked from a list, whoever played last first, and typing narrows it down.  Nobody has to have a name.
 
 **39. At most 12 letters.**  That is what fits above a health meter with eight players, and next to the hand.
 
@@ -136,7 +152,7 @@ Out of 24 rounds each on the Temple, medium won 19 against easy (5 lost), and ha
 
 **44. Kept for next time:** the name of whoever was in each of the eight places last.  It is saved as soon as it changes.  When the game is started again, whoever takes a place gets its name, no matter what they play with, and free places show it.  Controllers are only numbered by who presses first, so people may have to change places.  Because of that such a name stays with its place until somebody has played a round with it.  From then on it is theirs and goes along with them, as does one that was typed or picked.  "No Name" is remembered as well.
 
-**Names follow player numbers** is a box to tick at the top of "Players".  Normally a name belongs to a controller or a part of the keyboard, and goes along with it to another place.  With the box ticked it belongs to the place, and whoever takes that gets the name.  Nobody who is there loses their name by ticking it or not.  In a network game it is about the places at your own computer.
+**Names stay with the slots** is a switch below the cards in "Players".  Normally a name belongs to a controller or a part of the keyboard, and goes along with it to another place.  With the switch on it belongs to the place, and whoever takes that gets the name.  Nobody who is there loses their name by switching it.  In a network game it is about the places at your own computer.
 
 **45. The 200 names** that played last are kept.  A name without a finished round is not, as it may be a typing mistake.  Others can only be removed in `settings.txt`.
 
@@ -289,3 +305,5 @@ These are for the eyes only as well.  Computers in the same network game may sho
 **85. Lighter colours** than the clothes, so that all of them can be read on the dark cards.  Player 2, who is dressed in black, has light grey.
 
 **86. Whoever is out** has a paler card, which stays where it is.
+
+**122. Whoever does not play** has a message instead of a health meter: "Waiting for the next round", "Connection lost, waiting ..." or "Has left the game".

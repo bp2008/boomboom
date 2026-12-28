@@ -198,7 +198,7 @@ impl World {
         if let Some(jack) = self.coop.as_ref().and_then(|c| c.jack.as_ref()).filter(|j| j.is_out()) {
             jack.body().tiles().for_each(|p| tell(p, now, now + 1_500));
         }
-        if let Some(loco) = self.coop.as_ref().and_then(|c| c.loco.as_ref()) {
+        if let Some(loco) = &self.hazards.loco {
             if !loco.is_held(now) {
                 loco.cars().for_each(|p| tell(p, now, now + loco.passes_in()));
             }
@@ -765,6 +765,11 @@ impl Brain {
                     let mut open = ahead.take_while(|at| world.square(*at).is_some_and(|s| s.tile == Tile::Empty || s.terrain == Terrain::Deep));
                     open.any(|at| foes.contains(&at) || !p.is_boss() && world.things.iter().any(|t| t.pos == at && t.is_waiting_target()))
                 };
+                if p.item.kind == ItemKind::MagicWand && world.prey_of_wand(me, p.pos, p.facing).is_some() {
+                    // It finds the way by itself.
+                    input.use_item = true;
+                    return true;
+                }
                 if let Some(dir) = Dir::ALL.into_iter().find(hits) {
                     (input.face, input.use_item) = (Some(dir), p.facing == dir);
                     return true;

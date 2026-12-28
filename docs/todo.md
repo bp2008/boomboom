@@ -151,3 +151,22 @@ After the first evening with people on the levels from 54:
   - *Decided:* Off unless somebody wants it.  On the Graveyard, all crypts have the same shape now.
 - [x] **70. Order around the board,** also when a replay is dragged.
 - [x] **71. Not harder than it has to be with eight.**  Bosses and waves grew with every player, although more than four are in each other's way.
+
+After the second evening:
+
+- [x] **72. Enemies that did nothing:** whelps, drones, jellies and clowns, and gunners with somebody right beside them.
+  - *Decided:* Recordings can be searched for more of that with a small program.
+- [x] **73. The tyrant** doesn't come alone.
+- [x] **74. The Magic Wand** finds the nearest enemy by itself, and one can see the rabbit.
+  - *Decided:* It had always worked, but in 3D the enemy went on looking like itself.
+- [x] **75. Clear borders,** and large things that are as large as their tiles.
+  - *Decided:* The ground is darker where nobody can go, instead of a wall that would hide something.
+- [x] **76. Light** around ways out and above every Resurrection, and the task of a stage on the pause screen.
+- [x] **77. Belts** at the carnival run smoothly, no nest floats in the air, and nobody can take what lies on the desk for a floor.
+
+New levels, and another look at the old ones:
+
+- [x] **78. Layouts and enemies checked again.**  Bots played hundreds of rounds, and every stage was compared with the tiles below it.
+  - *Decided:* Nobody gets stuck at the corner of a belt any more, buzzards don't sit down beside the ground, bots keep away from what a turtle is about to do, and somebody comes back on a stage without blocks as well.
+- [x] **79. Nine more levels for everybody against everybody,** at places of the co-op levels and with their weapons.  See [new-arenas.md](new-arenas.md).
+  - *Decided:* They are drawn for the size that is set, instead of having maps.

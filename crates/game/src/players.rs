@@ -90,12 +90,12 @@ pub fn is_bot(seats: &Sources, slot: usize) -> bool {
     seats[slot].is_some_and(|s| !s.is_person())
 }
 
-/// Gives the first free slot to something nobody has used before. Those of `guests` only count as free
-/// if there is no other, as they would have to move. If all are taken, a bot has to go.
+/// Gives the first free slot to something nobody has used before. Those of `guests` are taken. If all are, a bot has
+/// to go, and if there is none, there is no room.
 pub fn sit_down(seats: &mut Sources, guests: &[bool; MAX_PLAYERS], source: Source) {
     let free = |i: &usize| seats[*i].is_none();
     if slot_of(seats, source).is_none()
-        && let Some(slot) = (0..MAX_PLAYERS).find(|i| free(i) && !guests[*i]).or_else(|| (0..MAX_PLAYERS).find(free)).or_else(|| (0..MAX_PLAYERS).rfind(|i| is_bot(seats, *i)))
+        && let Some(slot) = (0..MAX_PLAYERS).find(|i| free(i) && !guests[*i]).or_else(|| (0..MAX_PLAYERS).rfind(|i| is_bot(seats, *i)))
     {
         seats[slot] = Some(source);
     }
@@ -104,6 +104,17 @@ pub fn sit_down(seats: &mut Sources, guests: &[bool; MAX_PLAYERS], source: Sourc
 /// Leaves the slot, if there was one.
 pub fn stand_up(seats: &mut Sources, source: Source) {
     seats.iter_mut().filter(|s| **s == Some(source)).for_each(|s| *s = None);
+}
+
+/// Two slots change places, with whoever is there.
+pub fn swap_places(seats: &mut Sources, a: usize, b: usize) {
+    seats.swap(a, b);
+    for slot in [a, b] {
+        // Bots are known by where they are.
+        if let Some(Source::Bot(at, _)) = &mut seats[slot] {
+            *at = slot;
+        }
+    }
 }
 
 /// How long one hand keeps the menus to itself without doing anything, in seconds.

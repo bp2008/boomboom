@@ -523,7 +523,7 @@ fn across(w: &World) -> i32 {
 }
 
 const DASH: PlayerInput =
-    PlayerInput { tapped: None, held: [false; 4], stick_x: 0, stick_y: 0, face: None, bomb: false, use_item: true, use_held: false };
+    PlayerInput { tapped: None, held: [false; 4], stick_x: 0, stick_y: 0, face: None, bomb: false, use_item: true, use_held: false, quits: false };
 /// Wants to go somewhere else.
 const BACK: PlayerInput = PlayerInput { held: [true, false, true, false], face: Some(Dir::Up), use_item: false, ..DASH };
 

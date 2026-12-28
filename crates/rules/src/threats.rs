@@ -2,7 +2,7 @@
 //! breath of the dragon, and what is low above the tracks of a train. Everybody sees where it will be, and has time to
 //! get away.
 
-use crate::{Area, Dir, ExplosionKind, NpcKind, Pos, Shape, Sound, TICK_MS, ThingKind, Tile, World, maps::Threat};
+use crate::{Area, Coop, Dir, ExplosionKind, NpcKind, Pos, Shape, Sound, TICK_MS, ThingKind, Tile, World, maps::Threat};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum StrikeKind {
@@ -339,11 +339,15 @@ impl World {
     /// What comes next, as long as the stage goes on.
     pub(crate) fn threaten(&mut self) {
         let now = self.now;
-        let Some(coop) = self.coop.as_ref().filter(|c| now >= c.next_threat) else { return };
-        let threat = coop.map().threat;
+        let (threat, coop) = (self.hazards.threat, self.coop.as_ref());
+        if now < self.hazards.next {
+            return;
+        }
         let people: Vec<Pos> = self.players.iter().filter(|p| p.is_alive() && !p.is_boss()).map(|p| p.pos).collect();
-        let guns = self.things.iter().filter(|t| t.is_waiting_target()).count() as i64;
-        let is_angry = coop.beast.as_ref().is_some_and(|b| b.is_angry()) || coop.show.as_ref().is_some_and(|s| s.is_angry()) || match (&coop.dragon, self.boss()) {
+        // Nobody can silence those of an arena, which are out of reach.
+        let guns = if coop.is_none() { 1 } else { self.things.iter().filter(|t| t.is_waiting_target()).count() as i64 };
+        let is_wild = |c: &Coop| c.beast.as_ref().is_some_and(|b| b.is_angry()) || c.show.as_ref().is_some_and(|s| s.is_angry());
+        let is_angry = coop.is_some_and(is_wild) || match (coop.and_then(|c| c.dragon.as_ref()), self.boss()) {
             (Some(d), _) => d.is_angry(),
             (_, Some(b)) => b.health * 2 <= b.max_health,
             _ => false,
@@ -376,7 +380,7 @@ impl World {
             Threat::Tentacles => {
                 // From as many sides as there are arms, at somebody else each time.
                 let first = self.rng.below(4) as usize;
-                for k in 0..if is_angry { 3 } else { 2 } {
+                for k in 0..if is_angry { 3 } else if coop.is_none() { 1 } else { 2 } {
                     let at = people[(k + self.rng.below(people.len() as u32) as usize) % people.len()];
                     self.raise_arm(at, Dir::ALL[(first + k) % 4]);
                 }
@@ -423,6 +427,13 @@ impl World {
                 if is_angry { 3_600 } else { 4_600 }
             }
             Threat::Breath => self.dragon_acts(who),
+            Threat::Gantry if self.level.is_arena() && height >= 13 => {
+                // One of the trains, from its lowest row to its highest.
+                let trains = crate::arena::tracks(height);
+                let (low, high) = trains.iter().copied().find(|(_, high)| who.y <= *high).unwrap_or(trains[0]);
+                self.announce(StrikeKind::Gantry, Area::new(0, low, width - 1, high), Dir::Left);
+                9_000
+            }
             Threat::Gantry => {
                 let low = if who.y * 2 < height { 0 } else { height / 2 };
                 let area = Area { from: Pos::new(0, low), to: Pos::new(width - 1, low + height / 2) };
@@ -431,7 +442,7 @@ impl World {
             }
         };
         let pause = pause + i64::from(self.rng.below(pause as u32 / 4 + 1));
-        self.coop.iter_mut().for_each(|c| c.next_threat = now + pause);
+        self.hazards.next = now + pause;
     }
 
     /// An arm that comes over the edge this way, and gets most of the way across.

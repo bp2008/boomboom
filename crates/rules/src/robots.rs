@@ -1,7 +1,7 @@
 //! What there is in the robot factory: conveyor belts, rams that come out of the walls, a lift that has to be charged,
 //! power cells that somebody has to carry to where they belong, and gates made of light.
 
-use crate::{Area, Coop, Dir, Event, Item, ItemKind, Npc, Offset, Pos, Rng, Sound, StrikeKind, TICK_MS, Tile, World, maps::{Goal, Map, Threat}, smooth::speed};
+use crate::{Area, Coop, Dir, Event, Item, ItemKind, Npc, Offset, Pos, Rng, Sound, StrikeKind, TICK_MS, Tile, World, maps::{Map, Threat}, smooth::speed};
 
 /// How long a belt takes to carry something from one tile to the next.
 pub const BELT_MS: i64 = 380;
@@ -55,7 +55,7 @@ const SCORCH: i32 = 14;
 const SCORCHES_MS: i64 = 350;
 
 impl Line {
-    fn new(map: &Map, people: i32) -> Self {
+    pub(crate) fn new(map: &Map, people: i32) -> Self {
         let mut sockets: Vec<Pos> = map.all('U').collect();
         // Those in the middle first.
         sockets.sort_by_key(|p| ((2 * p.y - map.size.1 + 1).abs(), p.y));
@@ -66,6 +66,10 @@ impl Line {
             Area { from, to }
         });
         Line { sockets: sockets.into_iter().map(|p| (p, None)).collect(), gates: gates.collect() }
+    }
+    /// Only light, one tile each.
+    pub(crate) fn of_gates(at: Vec<Pos>) -> Self {
+        Line { sockets: vec![], gates: at.into_iter().map(|p| Area { from: p, to: p }).collect() }
     }
     pub fn missing(&self) -> usize {
         self.sockets.iter().filter(|(_, since)| since.is_none()).count()
@@ -92,11 +96,6 @@ impl Coop {
             let (from, to, way) = if p.x * 2 < right { (0, RAM_REACH - 1, Dir::Right) } else { (right + 1 - RAM_REACH, right, Dir::Left) };
             (Area::new(from, p.y - RAM_SIDE, to, p.y + RAM_SIDE), way)
         })
-    }
-    /// How this stage is furnished.
-    pub(crate) fn machines(map: &Map, people: i32) -> (Option<Lift>, Option<Line>) {
-        let lift = map.exit.filter(|_| map.goal == Goal::Hold).map(Lift::new);
-        (lift, (map.goal == Goal::Carry).then(|| Line::new(map, people)))
     }
 }
 
@@ -188,7 +187,7 @@ impl World {
 
     /// As many cells as there are sockets, wherever the drawing has room for them.
     pub(crate) fn lay_cells(&mut self) {
-        let Some((count, mut places)) = self.coop.as_ref().and_then(|c| Some((c.line.as_ref()?.sockets.len(), c.map().all('Q').collect::<Vec<_>>()))) else { return };
+        let Some((count, mut places)) = self.coop.as_ref().and_then(|c| Some((self.hazards.line.as_ref()?.sockets.len(), c.map().all('Q').collect::<Vec<_>>()))) else { return };
         for _ in 0..count {
             if places.is_empty() {
                 return;
@@ -215,9 +214,8 @@ impl World {
 
     pub(crate) fn update_line(&mut self) {
         let now = self.now;
-        let Some(coop) = &self.coop else { return };
-        let Some(line) = &coop.line else { return };
-        let time = now - coop.since;
+        let Some(line) = &self.hazards.line else { return };
+        let time = now - self.hazards.since;
         let mut hot: Vec<Area> = vec![];
         for (k, gate) in line.gates.iter().enumerate() {
             if line.burns(k, time) && line.turn(k, time) % SCORCHES_MS == 0 {
@@ -231,7 +229,7 @@ impl World {
             .collect();
         for (socket, who) in put_in {
             self.players[who].carries = false;
-            self.coop.iter_mut().filter_map(|c| c.line.as_mut()).for_each(|l| l.sockets[socket].1 = Some(now));
+            self.hazards.line.iter_mut().for_each(|l| l.sockets[socket].1 = Some(now));
             self.sound(Sound::CellPlaced);
         }
         if is_new {
@@ -255,7 +253,7 @@ impl World {
             let is_time = self.now > coop.since + 14_000;
             return is_time.then(|| lift.area.tiles().nth(me * 7 % 25)).flatten();
         }
-        let line = coop.line.as_ref()?;
+        let line = self.hazards.line.as_ref()?;
         if self.players[me].carries {
             return line.sockets.iter().filter(|(_, since)| since.is_none()).map(|(p, _)| *p).min_by_key(|p| p.distance(here));
         }
@@ -269,9 +267,9 @@ impl World {
 
     /// When the gates will burn, for the same.
     pub(crate) fn gates_ahead(&self, mut tell: impl FnMut(Pos, i64, i64)) {
-        let Some((line, since)) = self.coop.as_ref().and_then(|c| Some((c.line.as_ref()?, c.since))) else { return };
+        let Some(line) = &self.hazards.line else { return };
         for (k, gate) in line.gates.iter().enumerate() {
-            let turn = line.turn(k, self.now - since);
+            let turn = line.turn(k, self.now - self.hazards.since);
             let from = self.now - turn.min(0);
             let to = self.now - turn + GATE_BURNS_MS;
             // Nobody has to think further ahead than it takes to get through.
@@ -294,7 +292,8 @@ impl World {
             let mut sides: Vec<Dir> = Dir::ALL.into_iter().filter(|d| d.is_vertical() != facing.is_vertical()).collect();
             sides.rotate_left(chance as usize % 2);
             let onward = Some(facing).filter(|d| is_open(d) && chance != 0);
-            onward.or_else(|| sides.into_iter().find(is_open)).or(Some(facing).filter(is_open)).or(Some(facing.opposite()))
+            let back = Some(facing.opposite());
+            onward.or_else(|| sides.into_iter().find(is_open)).or(Some(facing).filter(is_open)).or(back.filter(is_open)).or_else(|| world.block_beside(here)).or(back)
         });
         if n.facing != facing {
             self.sound(Sound::SawTurns);
@@ -331,12 +330,10 @@ impl World {
 
     pub(crate) fn write_machines(&self, coop: &Coop, out: &mut impl FnMut(i64)) {
         coop.lift.iter().for_each(|l| out(l.charge));
-        coop.line.iter().flat_map(|l| &l.sockets).for_each(|(_, since)| out(since.unwrap_or(-1)));
         coop.overseer.iter().for_each(|o| o.write_state(out));
-        if coop.line.is_some() {
+        if self.hazards.line.is_some() {
             self.players.iter().for_each(|p| out(i64::from(p.carries)));
         }
-        self.slugs.iter().for_each(|s| out(s.since));
     }
 }
 

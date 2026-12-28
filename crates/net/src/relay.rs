@@ -6,7 +6,7 @@
 //! lots of data to somebody who never asked for it.
 
 use crate::{
-    secret, version,
+    Ping, secret, to_micros, to_ping, version,
     wire::{Reader, Writer},
 };
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -76,15 +76,15 @@ pub struct Status {
     pub players: u8,
     pub has_room: bool,
     pub is_playing: bool,
-    /// Others get in only with its number.
-    pub is_public: bool,
-    /// Milliseconds from the host to the server and back.
-    pub ping: u16,
+    /// Others get in only with its password, which the host checks and the server never sees.
+    pub is_locked: bool,
+    /// From the host to the server and back.
+    pub ping: Ping,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Listed {
-    /// Six digits. Also what people tell each other to get into a private game.
+    /// Six digits, which tell the server which game somebody wants to join. People never see them.
     pub id: u32,
     pub name: Name,
     pub status: Status,
@@ -107,7 +107,8 @@ pub struct Stats {
     pub release: Release,
     pub uptime: u64,
     pub games: u32,
-    pub public: u32,
+    /// Those with a password.
+    pub locked: u32,
     pub playing: u32,
     pub guests: u32,
     pub players: u32,
@@ -184,7 +185,9 @@ fn writer(kind: u8) -> Writer {
 impl Writer {
     fn status(&mut self, s: &Status) {
         self.u8(s.players);
-        self.u8(s.has_room as u8 | (s.is_playing as u8) << 1 | (s.is_public as u8) << 2);
+        // Servers from before there were passwords only list games with the third bit, and leave out the fourth.
+        // Then players hear from the host that it takes a password.
+        self.u8(s.has_room as u8 | (s.is_playing as u8) << 1 | 1 << 2 | (s.is_locked as u8) << 3);
         self.u16(s.ping);
     }
 }
@@ -194,7 +197,7 @@ impl<'a> Reader<'a> {
         let players = self.u8()?.min(boomboom_rules::MAX_PLAYERS as u8);
         let bits = self.u8()?;
         let bit = |i: u8| bits >> i & 1 == 1;
-        Some(Status { players, has_room: bit(0), is_playing: bit(1), is_public: bit(2), ping: self.u16()? })
+        Some(Status { players, has_room: bit(0), is_playing: bit(1), is_locked: bit(3), ping: self.u16()? })
     }
     fn rest(&mut self) -> &'a [u8] {
         std::mem::take(&mut self.0)
@@ -357,7 +360,7 @@ impl<'a> FromRelay<'a> {
                 w.u64(*nonce);
                 w.0.extend(s.release);
                 w.u64(s.uptime);
-                for n in [s.games, s.public, s.playing, s.guests, s.players] {
+                for n in [s.games, s.locked, s.playing, s.guests, s.players] {
                     w.u32(n);
                 }
                 for n in [s.hosted, s.messages, s.bytes, s.dropped] {
@@ -392,11 +395,11 @@ impl<'a> FromRelay<'a> {
                 let (nonce, release, uptime) = (r.u64()?, r.take()?, r.u64()?);
                 let small = [r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?];
                 let large = [r.u64()?, r.u64()?, r.u64()?, r.u64()?];
-                let [games, public, playing, guests, players] = small;
+                let [games, locked, playing, guests, players] = small;
                 let [hosted, messages, bytes, dropped] = large;
                 FromRelay::Stats {
                     nonce,
-                    stats: Stats { release, uptime, games, public, playing, guests, players, hosted, messages, bytes, dropped },
+                    stats: Stats { release, uptime, games, locked, playing, guests, players, hosted, messages, bytes, dropped },
                 }
             }
             _ => return None,
@@ -445,6 +448,19 @@ enum Wish {
     Join { id: u32 },
 }
 
+/// Asks a server whether it is there, to see how far away it is.
+pub fn knock(nonce: u64) -> Vec<u8> {
+    ToRelay::Knock { format: FORMAT, nonce }.write()
+}
+
+/// The answer to [`knock`], with its number and whether the server suits this version of the game.
+pub fn knocked(bytes: &[u8]) -> Option<(u64, bool)> {
+    match FromRelay::read(bytes)? {
+        FromRelay::Cookie { nonce, format, .. } => Some((nonce, format == FORMAT)),
+        _ => None,
+    }
+}
+
 /// The connection to a relay. Like the rest of this library it has neither a socket nor a clock.
 pub struct Client {
     nonce: u64,
@@ -461,6 +477,8 @@ pub struct Client {
     last_heard: f64,
     last_sent: f64,
     knocked: f64,
+    /// When we asked for the list, until it comes.
+    looked: Option<f64>,
     ping: Option<f64>,
     list: Option<List>,
     trouble: Option<Trouble>,
@@ -483,6 +501,7 @@ impl Client {
             last_heard: now,
             last_sent: f64::MIN,
             knocked: now,
+            looked: None,
             ping: None,
             list: None,
             trouble: None,
@@ -509,7 +528,7 @@ impl Client {
         self.wish(Wish::Join { id }, now);
     }
 
-    /// The number of the game that we host, once the server knows it.
+    /// That of the game that we host, once the server knows it.
     pub fn id(&self) -> Option<u32> {
         (self.id != 0).then_some(self.id)
     }
@@ -521,9 +540,9 @@ impl Client {
     pub fn list(&self) -> Option<&List> {
         self.list.as_ref()
     }
-    /// Milliseconds to the server and back.
-    pub fn ping(&self) -> u16 {
-        self.ping.map_or(0, |p| (p * 1000.0).max(1.0) as u16)
+    /// To the server and back.
+    pub fn ping(&self) -> Ping {
+        self.ping.map_or(0, to_ping)
     }
     /// Why it does not work. Somebody who only looks, or hosts already, keeps trying.
     pub fn trouble(&self) -> Option<Trouble> {
@@ -580,6 +599,9 @@ impl Client {
             }
             FromRelay::List { nonce, list } if nonce == self.nonce => {
                 (self.last_heard, self.list, self.trouble) = (now, Some(list), None);
+                if let Some(asked) = self.looked.take() {
+                    self.measure(now - asked);
+                }
             }
             FromRelay::Opened { nonce, id } if nonce == self.nonce => {
                 (self.last_heard, self.id, self.trouble) = (now, id, None);
@@ -596,7 +618,7 @@ impl Client {
             }
             FromRelay::Alive { time } => {
                 self.last_heard = now;
-                self.measure(((now * 1000.0) as u32).wrapping_sub(time) as f64 / 1000.0);
+                self.measure(to_micros(now).wrapping_sub(time) as f64 / 1e6);
             }
             FromRelay::Unknown if self.is_in || self.wish == Wish::Look || self.cookie.is_some() => self.start_over(),
             FromRelay::FromHost(bytes) if self.is_in => {
@@ -648,6 +670,8 @@ impl Client {
             self.cookie = None;
         }
         self.last_sent = now;
+        // An answer that never came must not be mixed up with the next one.
+        self.looked = (self.wish == Wish::Look && self.cookie.is_some()).then_some(now);
         let (nonce, version) = (self.nonce, version());
         let Some(cookie) = self.cookie else {
             self.knocked = now;
@@ -660,7 +684,7 @@ impl Client {
                 Wish::Join { id } => ToRelay::Join { cookie, nonce, id, version },
                 Wish::Host { .. } if self.is_in => {
                     self.said = self.status;
-                    ToRelay::Status { status: self.status, time: (now * 1000.0) as u32 }
+                    ToRelay::Status { status: self.status, time: to_micros(now) }
                 }
                 Wish::Host { key, name } => {
                     self.said = self.status;
@@ -682,7 +706,7 @@ mod tests {
 
     #[test]
     fn messages_survive_the_journey() {
-        let status = Status { players: 3, has_room: true, is_playing: false, is_public: true, ping: 80 };
+        let status = Status { players: 3, has_room: true, is_playing: false, is_locked: true, ping: 80 };
         for m in [
             ToRelay::Knock { format: 1, nonce: 2 },
             ToRelay::List { cookie: 1, nonce: 2, version: 3 },
@@ -701,7 +725,7 @@ mod tests {
             (0..bytes.len()).for_each(|n| _ = ToRelay::read(&bytes[..n]));
         }
         let games = vec![Listed { id: 123_456, name: [1, 2], status }; MOST_LISTED];
-        let stats = Stats { games: 1, public: 2, playing: 3, guests: 4, players: 5, bytes: 6, ..Default::default() };
+        let stats = Stats { games: 1, locked: 2, playing: 3, guests: 4, players: 5, bytes: 6, ..Default::default() };
         for m in [
             FromRelay::Cookie { nonce: 1, format: 2, cookie: 3 },
             FromRelay::List { nonce: 1, list: List { games, total: 99, others: 3, newest: [2, 1, 0] } },
@@ -733,6 +757,13 @@ mod tests {
         assert_eq!(cookie, b"BMBR\x10\x03\0\0\0\0\0\0\0\x01\x02\x04\0\0\0\0\0\0\0");
         let longer = [&cookie[..], b"more"].concat();
         assert!(FromRelay::read(&longer).is_some());
+    }
+
+    /// The server that everybody uses may be older than the game.
+    #[test]
+    fn older_servers_list_all_games() {
+        let bytes = ToRelay::Status { status: Status { is_locked: true, ..Default::default() }, time: 0 }.write();
+        assert_eq!(bytes[6], 0b1100);
     }
 
     #[test]

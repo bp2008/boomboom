@@ -62,6 +62,8 @@ impl Person {
         }
         self.input.bomb = rng.below(70) == 0;
         self.input.use_item = rng.below(150) == 0;
+        // Hardly anybody leaves in the middle of a round.
+        self.input.quits |= step > 3_000 && rng.below(40_000) == 0;
         self.input.use_held = rng.below(4) == 0 && self.input.use_item || (self.input.use_held && rng.below(10) != 0);
         self.input
     }
@@ -271,7 +273,7 @@ fn numbers_in_files_stay_what_they_are() {
          BubbleBlaster PuzzlePiece RailGun PowerCell Trident Grapnel MagicWand"
     );
     let levels: Vec<String> = Level::ALL.iter().map(|l| format!("{} {l:?}", *l as u8)).collect();
-    assert_eq!(levels.join(", "), "0 Forest, 1 Desert, 2 Wasteland, 3 Temple, 4 Retro, 5 Snow, 6 BoomBoom, 7 Woods, 8 Graveyard, 9 Planet, 10 PlanetCoop, 11 PirateCoop, 12 DragonCoop, 13 TrainCoop, 14 ValleyCoop, 15 ToyCoop, 16 FactoryCoop, 17 TempleCoop, 18 SkyCoop, 19 CarnivalCoop");
+    assert_eq!(levels.join(", "), "0 Forest, 1 Desert, 2 Wasteland, 3 Temple, 4 Retro, 5 Snow, 6 BoomBoom, 7 Woods, 8 Graveyard, 9 Planet, 10 PlanetCoop, 11 PirateCoop, 12 DragonCoop, 13 TrainCoop, 14 ValleyCoop, 15 ToyCoop, 16 FactoryCoop, 17 TempleCoop, 18 SkyCoop, 19 CarnivalCoop, 20 Cove, 21 Keep, 22 Express, 23 Valley, 24 Toys, 25 Works, 26 Sunken, 27 Harbor, 28 Carnival");
     let experiments: Vec<String> = Experiment::ALL.iter().map(|e| format!("{} {e:?}", *e as u8)).collect();
     assert_eq!(experiments.join(", "), "0 Holes, 1 Stopwatch, 2 Glutton, 3 Facehugger, 4 TurtleShell, 5 BombShells, 6 Mommet, 7 Firefighters, 8 Extinguisher, 9 Ghost");
     // Those of the items, and then the egg, which has a number of its own in files.

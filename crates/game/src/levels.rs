@@ -20,13 +20,13 @@ pub const TAP: f32 = 0.25;
 pub const CHOICES: usize = Level::ALL.len() + 1;
 const COLUMNS: usize = 6;
 /// When there are two sections side by side.
-const ROWS: usize = 3;
+const ROWS: usize = 4;
 
 /// The board of the pictures. Its shape is that of the frames.
 const SAMPLE: (i32, i32) = (13, 7);
 const PICTURE: Vec2 = Vec2::new(290.0, 157.0);
 /// With a section beside them there is less room for each.
-const SMALLER: f32 = 0.82;
+const SMALLER: f32 = 0.59;
 /// Between the two sections.
 const APART: f32 = 74.0;
 const GAP: f32 = 24.0;
@@ -115,6 +115,15 @@ fn special(choice: usize) -> &'static str {
         Some(Level::TempleCoop) => "All of you against the sea.  Wake a temple, guard a turtle, and light up the abyss.",
         Some(Level::SkyCoop) => "All of you against the storm.  Signal an airship, keep it in the air, and bring down the roc.",
         Some(Level::CarnivalCoop) => "All of you against the showfolk.  Shoot ducks, find a seat, and see through the ringmaster's tricks.",
+        Some(Level::Cove) => "Two ships side by side, with planks between them and guns that fire across.",
+        Some(Level::Keep) => "Rivers of lava in the caves of a castle, and a ceiling that comes down.",
+        Some(Level::Express) => "On the roofs of a train.  Mind the gaps, and move when the whistle blows.",
+        Some(Level::Valley) => "Pools of lava at the foot of a volcano that throws rocks.",
+        Some(Level::Toys) => "A toy train goes round and round the carpet.  A bomb on the rails stops it.",
+        Some(Level::Works) => "Belts carry you and your bombs, and gates of light go on and off.",
+        Some(Level::Sunken) => "Breathe where bubbles rise.  Tentacles come up through the floor.",
+        Some(Level::Harbor) => "Islands with bridges between them, in wind and lightning.",
+        Some(Level::Carnival) => "Carousels that turn, and hoops of fire that roll across.",
         Some(_) => "",
     }
 }
@@ -137,7 +146,7 @@ fn sections(coop: CoopLevels, selected: usize) -> [Section; 2] {
         let all: Vec<usize> = versus.into_iter().chain(together).collect();
         return [vec![], all.chunks(COLUMNS).map(<[usize]>::to_vec).collect()];
     }
-    let across = if together.is_empty() { COLUMNS } else { versus.len().div_ceil(ROWS) };
+    let across = if together.is_empty() { versus.len().div_ceil(ROWS - 1).max(COLUMNS) } else { versus.len().div_ceil(ROWS) };
     let columns = together.len().div_ceil(ROWS).max(1);
     [versus.chunks(across).map(<[usize]>::to_vec).collect(), together.chunks(columns).map(<[usize]>::to_vec).collect()]
 }
@@ -486,13 +495,13 @@ mod tests {
                 }
             }
         }
-        // Rows of 4, 4 and 3, with 4, 4 and 2 co-op levels beside them.
+        // Four rows of 5, with 3, 3, 3 and 1 co-op levels beside them.
         let step = |from, dir, rest, only| step(from, dir, rest, only, CoopLevels::Shown);
-        assert_eq!((together, CHOICES), (10, 21));
-        assert_eq!([(3, Dir::Right), (7, Dir::Right), (20, Dir::Right), (8, Dir::Left)].map(|(from, dir)| step(from, dir, 3, None)), [11, 15, 8, 20]);
-        assert_eq!([11, 13, 16, 0, 3, 7].map(|from| step(from, Dir::Down, 3, None)), [15, 17, 20, 4, 7, 10]);
-        assert_eq!([20, 17, 9].map(|from| step(from, Dir::Up, 3, None)), [16, 13, 5]);
-        assert_eq!([8, 10, CHOICES].map(|from| step(from, Dir::Down, 3, None)), [CHOICES, CHOICES + 2, 0]);
+        assert_eq!((together, CHOICES), (10, 30));
+        assert_eq!([(4, Dir::Right), (9, Dir::Right), (20, Dir::Right), (10, Dir::Left)].map(|(from, dir)| step(from, dir, 3, None)), [11, 14, 25, 19]);
+        assert_eq!([11, 14, 17, 0, 4, 9].map(|from| step(from, Dir::Down, 3, None)), [14, 17, 20, 5, 9, 24]);
+        assert_eq!([20, 17, 10].map(|from| step(from, Dir::Up, 3, None)), [17, 14, 5]);
+        assert_eq!([25, 27, CHOICES].map(|from| step(from, Dir::Down, 3, None)), [CHOICES, CHOICES + 2, 0]);
         assert_eq!(step(2, Dir::Up, 3, None), CHOICES + 2);
         // With only one level, everything below it can still be reached, and it from there.
         for rest in 1..7 {
@@ -511,7 +520,7 @@ mod tests {
             let columns = sections(coop, 0).each_ref().map(columns);
             let wide: f32 = columns.iter().filter(|c| **c > 0).map(|c| *c as f32 * (picture_size(columns).x + GAP) - GAP).sum();
             assert!(wide + if columns.contains(&0) { 0.0 } else { APART } <= WIDEST, "{columns:?}");
-            assert!(sections(coop, 0).iter().all(|s| s.len() <= if columns.contains(&0) { 2 } else { ROWS }));
+            assert!(sections(coop, 0).iter().all(|s| s.len() <= if columns.contains(&0) { ROWS - 1 } else { ROWS }));
         }
         // Even below the health meters there is room for the buttons, a hand and a line of text under all of this.
         assert!(1080.0 - crate::classic::BAR - 26.0 - 128.0 - depth() - 14.0 > 200.0, "{}", depth());

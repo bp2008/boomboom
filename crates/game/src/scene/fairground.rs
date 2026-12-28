@@ -2,16 +2,18 @@
 //! For whatever moves there see [`super::showfolk`].
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{self as m, STILL, polar, v},
     pirates::CORNER,
     saurs::flow,
     shape::{Paint, Shape, lit, on_ball},
-    theme::{Air, BULBS, Draft, Drift, Facing, Gate, Ground, HERE, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
+    theme::{Air, BULBS, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
     toys::{deck, even, furniture, glossy, hoop, on, spun},
 };
 use bevy::prelude::*;
+use boomboom_rules::World as Rules;
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -145,6 +147,17 @@ fn fence(look: usize) -> Shape {
         s.ball(v(x, 0.265, 0.0), v(0.080, 0.055, 0.022), STILL, 8, paint, (0.2, 1.0));
     }
     s.brick(v(0.0, 0.10, -0.03), v(0.50, 0.020, 0.012), 0.006, STILL, Paint::Timber, (0.1, 1.0));
+    s
+}
+
+/// A low rail of brass around a carousel.
+fn rail() -> Shape {
+    let mut s = Shape::default();
+    for x in [-0.5, 0.0] {
+        s.rod(v(x, 0.0, 0.0), v(x, 0.24, 0.0), (0.026, 0.022), 8, Paint::Gold, (0.0, 1.0));
+        s.ball(v(x, 0.265, 0.0), Vec3::splat(0.042), STILL, 8, Paint::Gold, (0.3, 1.0));
+    }
+    s.rod(v(-0.5, 0.20, 0.0), v(0.5, 0.20, 0.0), (0.017, 0.017), 6, Paint::Brass, (0.2, 1.0));
     s
 }
 
@@ -525,8 +538,7 @@ fn column() -> RawModel {
 }
 fn carousel() -> Draft {
     let air = by_night();
-    let mut around = scenery((0..2).map(fence).collect());
-    around.border = vec![];
+    let mut around = scenery(vec![rail()]);
     around.fullness = 0.0;
     around.pieces = vec![
         placed(skirt(REACH, 1.15), CORNER + DISK, 0.0),
@@ -830,8 +842,7 @@ fn big_top() -> Draft {
         saturation: 1.14,
         vignette: 0.60,
     };
-    let mut around = scenery(vec![fence(0)]);
-    around.border = vec![];
+    let mut around = scenery((0..2).map(fence).collect());
     around.fullness = 0.0;
     let middle = CORNER + RING;
     around.pieces = vec![placed(curb(EDGE), middle, 0.0), placed(painted(canvas_wall()), middle, 0.0), placed(curtain(), vec2(12.0, 19.3), 0.0)];
@@ -880,6 +891,85 @@ impl Lowered for RawModel {
         self.parts[0].at.translation.y -= by;
         self
     }
+}
+
+// --- Crooked Carnival, for everybody against everybody -------------------------------------------
+
+/// How deep the ground is below the stage that the board is on, and how far that goes on around it.
+const LOW: f32 = 1.1;
+const AROUND: f32 = 1.15;
+
+/// Where the middle of the ferris wheel is on such a board, and that of the roller coaster.
+pub fn rides(width: i32, height: i32) -> [Vec2; 2] {
+    let (middle, far) = (width as f32 / 2.0 - 0.5, height as f32 + 3.3);
+    let aside = (width as f32 * 0.28).max(4.8);
+    [vec2(middle + aside, far), vec2(middle - aside, far + 0.4)]
+}
+
+/// The edge of the stage: panels, a golden rim, and bulbs all along it. The middle of its top is the origin.
+fn edge(wide: f32, long: f32) -> RawModel {
+    let mut s = platform(wide, long, LOW);
+    let ways = [(0.0, long / 2.0, wide, 0.0), (0.0, -long / 2.0, wide, PI), (wide / 2.0, 0.0, long, PI / 2.0), (-wide / 2.0, 0.0, long, -PI / 2.0)];
+    let mut bulbs = vec![];
+    for (x, z, side, turn) in ways {
+        let turn = Quat::from_rotation_y(turn);
+        let count = (side / 0.95).round().max(1.0) as usize;
+        for k in 0..count {
+            let along = ((k as f32 + 0.5) / count as f32 - 0.5) * side;
+            let at = v(x, 0.0, z) + turn * v(along, 0.0, 0.0);
+            let half = side / count as f32 / 2.0 - 0.06;
+            s.brick(at + turn * v(0.0, -LOW / 2.0 - 0.05, 0.02), v(half, LOW / 2.0 - 0.14, 0.03), 0.02, turn, if k % 2 == 0 { Paint::Crimson } else { Paint::Tin }, (0.1, 1.0));
+            bulbs.extend([-0.25, 0.25].map(|off| at + turn * v(off * side / count as f32 * 2.0, -0.02, 0.09)));
+        }
+    }
+    with_bulbs(painted(s), &bulbs, 0.065)
+}
+
+fn on_the_midway(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let all = size + 2.0 * AROUND;
+    let deck = deck(Vec2::splat(-AROUND), size + AROUND);
+    let mut pieces = vec![placed(edge(all.x, all.y), size / 2.0 - 0.5, 0.0)];
+    let [wheel, coaster] = rides(rules.width, rules.height);
+    let mut spots = vec![thing(0, 0.0), thing(1, 0.0)];
+    (spots[0].at, spots[1].at) = (wheel, coaster);
+    let behind = size.y + 7.0;
+    let tents = [thing(2, 2.4), thing(3, 2.1), thing(4, 2.1)];
+    spots.extend(row(&tents, vec2(-4.0, behind), vec2(size.x + 4.0, behind)));
+    for x in [-3.9, size.x + 3.9] {
+        spots.extend(row(&[thing(3, 2.1).scaled(0.9), thing(6, 0.9).scaled(0.9), thing(5, 1.4).scaled(0.9).turned(if x < 0.0 { 0.3 } else { -0.3 }), thing(4, 2.1).scaled(0.9)], vec2(x, -1.6), vec2(x, size.y + 0.8)));
+    }
+    spots.extend(row(&[thing(5, 1.5).scaled(0.85), thing(6, 1.0).scaled(0.8), thing(8, 1.2)], vec2(-1.0, -3.1), vec2(size.x + 1.0, -3.1)));
+    spots.extend(arenas::aside(size, 9.0, 5.2, &[thing(4, 2.5), thing(5, 1.9).turned(0.3), thing(2, 2.8), thing(6, 1.4), thing(3, 2.5)]));
+    // Lamps with lights on a wire between them, along the back.
+    let count = (size.x / 7.0).round().max(1.0) as usize;
+    let far = size.y + AROUND + 0.45;
+    let post = |k: usize| -0.5 + (size.x + 1.0) * k as f32 / count as f32;
+    spots.extend((0..=count).map(|k| thing(7, 0.0).at(post(k), far)));
+    for k in 0..count {
+        let long = post(k + 1) - post(k);
+        pieces.push(placed(garland(v(0.0, 1.0, 0.0), v(long, 1.0, 0.0), 0.35 + 0.03 * long, (long * 2.2) as usize), vec2(post(k), far) - 0.5, 0.0));
+    }
+    spots.extend([-1.6, size.x + 1.6].map(|x| thing(7, 0.0).at(x, -0.6)));
+    Fitted { spots, pieces, decks: vec![deck], beyond: None }
+}
+
+/// A stage on the midway, with carousels in its floor.
+pub fn arena() -> Draft {
+    let stock = vec![
+        painted(wheel_stand()).raised(-LOW),
+        coaster().lowered(LOW),
+        flying(tent(2.2, 3.0, RED_AND_WHITE), 3.0, Paint::ToyBlue).lowered(LOW),
+        flying(tent(1.9, 2.6, [Paint::ToyPurple, Paint::ToyYellow]), 2.6, Paint::ToyRed).lowered(LOW),
+        flying(tent(1.9, 2.4, [Paint::ToyBlue, Paint::Petal]), 2.4, Paint::ToyYellow).lowered(LOW),
+        popcorn_cart().lowered(LOW),
+        high_striker().lowered(LOW),
+        lamp_post(1.9).lowered(LOW).shining(v(0.0, 1.2, 0.7), rgb(1.0, 0.80, 0.52), 24_000.0, 5.5),
+        painted(planter(0)).lowered(LOW),
+    ];
+    let mut own = arenas::fitted(carousel(), stock, on_the_midway);
+    own.scenery.as_mut().expect("it has some").drop = LOW + 0.02;
+    own
 }
 
 #[cfg(test)]

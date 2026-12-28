@@ -22,10 +22,8 @@ const BROOD_HURT_MS: i64 = 125;
 const LIES_MS: i64 = 2_000;
 /// How long it sticks to whom it hunts.
 const ALIEN_STICKS_MS: i64 = 4_000;
-/// How far those with guns see, and how long they aim. A whelp needs less time.
+/// How far those with guns see.
 const SEES: i32 = 7;
-pub const AIMS_MS: i64 = 850;
-const SPITS_MS: i64 = 600;
 /// How long a skeleton takes to fall apart, when nothing can hurt it, and until it gets up again.
 pub const FALLS_MS: i64 = 700;
 pub const LIES_AS_BONES_MS: i64 = 6_500;
@@ -100,6 +98,14 @@ impl NpcKind {
     pub const fn has_gun(self) -> bool {
         matches!(self, NpcKind::Gunner | NpcKind::Bandit | NpcKind::Spitter | NpcKind::Soldier | NpcKind::Clown)
     }
+    /// How long it aims, for everybody to see.
+    pub const fn aims_ms(self) -> i64 {
+        match self {
+            NpcKind::Whelp | NpcKind::Drone | NpcKind::Clown => 600,
+            NpcKind::Soldier | NpcKind::Buzzard => 700,
+            _ => 850,
+        }
+    }
     const fn has_claws(self) -> bool {
         matches!(self, NpcKind::Alien | NpcKind::Raider | NpcKind::Brute | NpcKind::Raptor | NpcKind::Spitter | NpcKind::Gremlin)
     }
@@ -143,7 +149,7 @@ impl NpcKind {
             NpcKind::Outlaw => 245,
             NpcKind::Gunner | NpcKind::Bandit => 300,
             NpcKind::Skeleton => 290,
-            NpcKind::Whelp => 280,
+            NpcKind::Whelp => 245,
             NpcKind::Raptor => 225,
             NpcKind::Spitter => 290,
             NpcKind::Soldier => 290,
@@ -197,6 +203,15 @@ pub struct Npc {
 }
 
 impl Npc {
+    fn new(id: u32, kind: NpcKind, pos: Pos, now: i64) -> Self {
+        Npc { id, kind, pos, offset: Offset::default(), facing: Dir::Down, health: kind.health(), since: now, goal: None, until: now, last: now, attacks: 0, grade: 0, max_health: kind.health(), enters: false, iced_until: now, slipped_until: now, aims_until: None, fallen: None, leaps_until: now, bubbled: None }
+    }
+    /// What there is to see of a player who has been turned into a rabbit.
+    pub fn as_rabbit(player: &crate::Player, index: usize) -> Self {
+        // Nobody else ever gets such a number.
+        let id = u32::MAX / 2 + index as u32;
+        Npc { offset: player.offset, facing: player.facing, ..Npc::new(id, NpcKind::Rabbit, player.pos, player.rabbit_until - crate::carnival::RABBIT_MS) }
+    }
     /// Still on its way out of the ground.
     pub fn is_rising(&self, now: i64) -> bool {
         self.kind == NpcKind::Zombie && now < self.since + Undead::RISE_MS
@@ -244,14 +259,18 @@ impl Npc {
             NpcKind::Crab => (1_200, (6 + self.grade / 2).clamp(5, 12)),
             NpcKind::Skeleton => (1_100, (7 + self.grade / 2).clamp(6, 14)),
             NpcKind::Gunner | NpcKind::Bandit => ((2_600 - 60 * i64::from(self.grade)).clamp(1_700, 2_600), 0),
-            NpcKind::Whelp => ((2_500 - 70 * i64::from(self.grade)).clamp(1_700, 2_500), 0),
-            NpcKind::Drone => ((2_800 - 60 * i64::from(self.grade)).clamp(1_900, 2_800), 0),
+            NpcKind::Whelp => ((2_100 - 70 * i64::from(self.grade)).clamp(1_400, 2_100), 0),
+            NpcKind::Drone => ((1_900 - 60 * i64::from(self.grade)).clamp(1_300, 1_900), 0),
             NpcKind::Soldier => ((2_700 - 60 * i64::from(self.grade)).clamp(1_800, 2_700), 0),
-            NpcKind::Clown => ((2_600 - 60 * i64::from(self.grade)).clamp(1_700, 2_600), 0),
+            NpcKind::Clown => ((1_900 - 60 * i64::from(self.grade)).clamp(1_300, 1_900), 0),
             NpcKind::Mouse => (NIPS_MS, (6 + self.grade / 2).clamp(5, 12)),
             NpcKind::Spitter => ((2_900 - 60 * i64::from(self.grade)).clamp(1_900, 2_900), 7),
             _ => (700, 10),
         }
+    }
+    /// The same for whoever is right beside it. Those with guns do not need them for that.
+    fn blow(&self) -> (i64, i32) {
+        if self.kind.has_gun() { (1_300, (4 + self.grade / 2).clamp(3, 9)) } else { self.attack() }
     }
     pub(crate) fn shift_times(&mut self, shift: impl Fn(&mut i64)) {
         [&mut self.since, &mut self.until, &mut self.last, &mut self.iced_until, &mut self.slipped_until, &mut self.leaps_until].into_iter().for_each(&shift);
@@ -291,8 +310,7 @@ impl World {
 
     fn add_npc(&mut self, kind: NpcKind, pos: Pos, goal: Option<u32>) -> &mut Npc {
         self.next_npc_id += 1;
-        let (id, now) = (self.next_npc_id, self.now);
-        self.npcs.push(Npc { id, kind, pos, offset: Offset::default(), facing: Dir::Down, health: kind.health(), since: now, goal, until: now, last: now, attacks: 0, grade: 0, max_health: kind.health(), enters: false, iced_until: now, slipped_until: now, aims_until: None, fallen: None, leaps_until: now, bubbled: None });
+        self.npcs.push(Npc { goal, ..Npc::new(self.next_npc_id, kind, pos, self.now) });
         self.npcs.last_mut().expect("just made")
     }
 
@@ -390,6 +408,11 @@ impl World {
         // Those that have come meanwhile.
         list.append(&mut self.npcs);
         self.npcs = list;
+    }
+
+    /// The way to something that can be broken, for those that are shut in.
+    pub(crate) fn block_beside(&self, here: Pos) -> Option<Dir> {
+        Dir::ALL.into_iter().find(|d| self.square(here + *d).is_some_and(|s| !s.is_outside && matches!(s.tile, Tile::Block | Tile::Hammered)))
     }
 
     /// Goes on, and asks for the way whenever it is in the middle of a tile. `None` is to stay there. Gives the way
@@ -587,6 +610,10 @@ impl World {
         if n.kind == NpcKind::Buzzard {
             return self.update_buzzard(n);
         }
+        if !matches!(n.kind, NpcKind::Mouse | NpcKind::Sawbot) && (now >= n.until || n.goal.is_none_or(|g| !self.players[g as usize].is_alive())) {
+            n.goal = self.nearest_player(n.pos, |i| self.players[i].is_human()).or_else(|| self.nearest_player(n.pos, |_| true)).map(|i| i as u32);
+            n.until = now + ALIEN_STICKS_MS;
+        }
         if n.kind.flies() {
             return if n.kind == NpcKind::Jelly { self.update_jelly(n) } else { self.update_whelp(n) };
         }
@@ -595,13 +622,10 @@ impl World {
             return self.sound(Sound::Slip);
         }
         match n.kind {
+            // Whom it is after makes no difference to these, and they need the time for something else.
             NpcKind::Mouse => return self.update_mouse(n),
             NpcKind::Sawbot => return self.update_sawbot(n),
             _ => {}
-        }
-        if now >= n.until || n.goal.is_none_or(|g| !self.players[g as usize].is_alive()) {
-            n.goal = self.nearest_player(n.pos, |i| self.players[i].is_human()).or_else(|| self.nearest_player(n.pos, |_| true)).map(|i| i as u32);
-            n.until = now + ALIEN_STICKS_MS;
         }
         if n.kind == NpcKind::Hound && !self.has_stopped() && self.hound_squeaks(n) {
             return;
@@ -627,7 +651,7 @@ impl World {
         let (to, there) = (prey.pos, spot(prey.pos, prey.offset));
         let here = spot(n.pos, n.offset);
         let gap = (here.x - there.x).abs() + (here.y - there.y).abs();
-        let (mut in_the_way, id, (pause, damage)) = (None, n.id, n.attack());
+        let (mut in_the_way, id, (pause, damage)) = (None, n.id, n.blow());
         if gap > TILE * 7 / 10 {
             in_the_way = self.stroll(n, |world, here| {
                 let is_taken = |next: Pos| crowd.iter().any(|(other, at)| *other < id && *at == next);
@@ -666,11 +690,18 @@ impl World {
 
     /// The way in which somebody stands, with nothing in between.
     pub(crate) fn sees_someone(&self, from: Pos, reach: i32) -> Option<Dir> {
+        self.looks_for_someone(from, reach, |s| s.tile == Tile::Empty)
+    }
+    /// The same for those who look over blocks.
+    fn sees_from_above(&self, from: Pos, reach: i32) -> Option<Dir> {
+        self.looks_for_someone(from, reach, |s| s.tile != Tile::Barrier)
+    }
+    fn looks_for_someone(&self, from: Pos, reach: i32, is_low: impl Fn(&crate::Square) -> bool) -> Option<Dir> {
         Dir::ALL.into_iter().find(|dir| {
             let mut at = from;
             for _ in 0..reach {
                 at = at + *dir;
-                let is_open = |s: &crate::Square| s.tile == Tile::Empty || s.terrain == Terrain::Deep;
+                let is_open = |s: &crate::Square| !s.is_outside && is_low(s) || s.terrain == Terrain::Deep;
                 if !self.square(at).is_some_and(is_open) || self.has_thing(at) {
                     return false;
                 }
@@ -689,6 +720,10 @@ impl World {
         if let Some(until) = n.aims_until {
             if now >= until {
                 (n.aims_until, n.last, n.attacks) = (None, now, n.attacks + 1);
+                if n.kind == NpcKind::Clown {
+                    // Nobody gets away from a pie that easily.
+                    n.facing = self.sees_someone(n.pos, SEES).unwrap_or(n.facing);
+                }
                 let (shot, sound) = match n.kind {
                     NpcKind::Spitter => (ShotKind::Acid, Sound::Spits),
                     NpcKind::Soldier => (ShotKind::Cork, Sound::CorkPops),
@@ -704,7 +739,7 @@ impl World {
             return false;
         }
         let Some(dir) = self.sees_someone(n.pos, SEES) else { return false };
-        (n.facing, n.aims_until) = (dir, Some(now + AIMS_MS));
+        (n.facing, n.aims_until) = (dir, Some(now + n.kind.aims_ms()));
         match n.kind {
             NpcKind::Spitter => {}
             NpcKind::Clown => self.sound(Sound::ClownHonks),
@@ -776,7 +811,7 @@ impl World {
             let seen = world.sees_someone(here, SEES).filter(|d| *d != facing.opposite() && is_open(d));
             let onward = seen.or(Some(facing).filter(is_open));
             let aside = || Dir::ALL.into_iter().filter(|d| *d != facing.opposite() && is_open(d)).min_by_key(|d| prey.map_or(0, |p| p.distance(here + *d)));
-            onward.or_else(aside).or(Some(facing.opposite()))
+            onward.or_else(aside).or(Some(facing.opposite()).filter(is_open)).or_else(|| world.block_beside(here)).or(Some(facing.opposite()))
         });
         let here = spot(n.pos, n.offset);
         let (pause, damage) = n.attack();
@@ -818,14 +853,10 @@ impl World {
         let is_ready = now >= n.last + n.attack().0;
         let (x, y) = (prey.x - n.pos.x, prey.y - n.pos.y);
         if is_ready {
-            let is_open = |p: Pos| self.square(p).is_some_and(|s| s.tile == Tile::Empty || s.terrain == Terrain::Deep);
-            let seen = match n.kind {
-                // Sparks do not get over blocks, so it has to see somebody.
-                NpcKind::Drone => self.sees_someone(n.pos, 5).filter(|_| is_open(n.pos)),
-                _ => Dir::ALL.into_iter().find(|d| (1..=FLAME).any(|k| n.pos.step(*d, k) == prey) && (1..FLAME).map(|k| n.pos.step(*d, k)).take_while(|p| *p != prey).all(is_open)),
-            };
+            // Both get over blocks: sparks fly above them, and fire burns its way through.
+            let seen = self.sees_from_above(n.pos, if n.kind == NpcKind::Drone { SEES } else { FLAME });
             if let Some(dir) = seen {
-                (n.facing, n.aims_until) = (dir, Some(now + SPITS_MS));
+                (n.facing, n.aims_until) = (dir, Some(now + n.kind.aims_ms()));
                 return;
             }
         }
@@ -854,10 +885,9 @@ impl World {
             if self.square(at).is_none_or(|s| s.is_outside || s.tile == Tile::Barrier && s.terrain != Terrain::Deep) {
                 break;
             }
-            let is_block = self.square(at).is_some_and(|s| s.tile != Tile::Empty && s.terrain != Terrain::Deep);
             let shape = if way.is_vertical() { crate::Shape::Vertical } else { crate::Shape::Horizontal };
             self.set_fire(at, 6 - k, shape, crate::ExplosionKind::Flamethrower, Some(way));
-            if is_block || self.has_fixture(at) {
+            if self.has_fixture(at) {
                 break;
             }
         }

@@ -728,10 +728,10 @@ fn turns(from: f32, to: f32, dt: f32, pace: f32) -> f32 {
 
 pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, kit: Res<Kit>, mut known: Local<Known>, places: Places) {
     let (Some(rules), Some(root)) = (&round.rules, stage.root) else { return };
-    let part = rules.coop.as_ref().map(|c| c.stage);
-    let is_new = known.root != Some(root) || known.stage != part;
+    let (_, part) = rules.place();
+    let is_new = known.root != Some(root) || known.stage != Some(part);
     if is_new {
-        *known = Known { root: Some(root), stage: part, ..default() };
+        *known = Known { root: Some(root), stage: Some(part), ..default() };
     }
     let known = &mut *known;
     let mut show = Show { commands, stage: &mut stage, fx: &mut fx, kit: &kit, root, places };

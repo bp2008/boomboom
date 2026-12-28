@@ -28,6 +28,9 @@ pub struct PlayerInput {
     /// The button that goes on doing something is being held: the bomb button if they are a werewolf, which keeps
     /// attacking, both of them if they have a relic, which makes them let go of it, and otherwise the item button.
     pub use_held: bool,
+    /// Whoever pressed all of this has left the game, for good. That is an input like any other, so that everybody's
+    /// round and every recording takes the player out at the same moment. See [`World::take_out`].
+    pub quits: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -105,10 +108,17 @@ pub struct Player {
     pub(crate) hammer_falls: Option<i64>,
     /// So long they have cream in their face. See carnival.rs.
     pub creamed_until: i64,
+    /// Floats in a bubble, or hops about as a rabbit, and can do nothing but that. So long after that nobody can do it to
+    /// them again. All of this only happens where everybody is against everybody.
+    pub bubbled_until: i64,
+    pub rabbit_until: i64,
+    pub(crate) spared_until: i64,
     /// Has a power cell in their hands, and can use nothing else until they put it down.
     pub carries: bool,
     /// So long they can still do without fresh air, on a level under water. See temple.rs.
     pub air: i64,
+    /// Nobody plays them any more, and nothing is left of them. They count as dead and can't be brought back.
+    pub is_gone: bool,
 }
 
 /// A player who came back as a zombie.
@@ -175,9 +185,13 @@ impl Player {
             hammer_falls: None,
             hands_off: 0,
             creamed_until: 0,
+            bubbled_until: 0,
+            rabbit_until: 0,
+            spared_until: 0,
             shots_fired: 0,
             carries: false,
             air: crate::FULL_AIR,
+            is_gone: false,
         }
     }
 
@@ -217,6 +231,12 @@ impl Player {
     pub fn is_frozen(&self, now: i64) -> bool {
         now < self.frozen_until
     }
+    pub fn is_rabbit(&self, now: i64) -> bool {
+        now < self.rabbit_until
+    }
+    pub fn is_bubbled(&self, now: i64) -> bool {
+        now < self.bubbled_until
+    }
     pub fn is_sick(&self) -> bool {
         self.sick_since.is_some()
     }
@@ -244,7 +264,7 @@ impl Player {
     }
     /// Everything that is meant to happen at a certain time, or has.
     pub(crate) fn shift_times(&mut self, shift: impl Fn(&mut i64)) {
-        for t in [&mut self.frozen_until, &mut self.next_move, &mut self.next_aura, &mut self.last_rocket, &mut self.dash_ready, &mut self.item.since, &mut self.ghostly_until, &mut self.last_spray, &mut self.clanked, &mut self.safe_until, &mut self.relic_ready, &mut self.relic_used, &mut self.hands_off, &mut self.creamed_until] {
+        for t in [&mut self.frozen_until, &mut self.next_move, &mut self.next_aura, &mut self.last_rocket, &mut self.dash_ready, &mut self.item.since, &mut self.ghostly_until, &mut self.last_spray, &mut self.clanked, &mut self.safe_until, &mut self.relic_ready, &mut self.relic_used, &mut self.hands_off, &mut self.creamed_until, &mut self.bubbled_until, &mut self.rabbit_until, &mut self.spared_until] {
             shift(t);
         }
         self.sick_since.iter_mut().for_each(&shift);
@@ -365,7 +385,8 @@ impl World {
             let here = spot(self.players[i].pos, self.players[i].offset);
             self.hurt_others(|pos, offset| close(here, spot(pos, offset)), 2);
         }
-        if matches!(self.players[i].item.kind, ItemKind::Popsicle | ItemKind::TwinPop) && self.touch_with_popsicle(i) {
+        let is_near_somebody = |w: &World| w.wolf.is_some() || !w.npcs.is_empty() || (0..w.players.len()).any(|j| j != i && w.touching(i, j));
+        if matches!(self.players[i].item.kind, ItemKind::Popsicle | ItemKind::TwinPop) && is_near_somebody(self) && !self.waits_for(i) && self.touch_with_popsicle(i) {
             self.used(i, self.players[i].item.kind);
             self.players[i].item = Item::new(ItemKind::None, now);
         }
@@ -383,16 +404,20 @@ impl World {
             p.dash = None;
         }
         let dashes = p.dash.is_some();
-        let helpless = frozen && (p.iced || p.slipping.is_some());
-        if helpless {
+        // Paws can hold nothing.
+        let has_paws = p.is_rabbit(now);
+        let helpless = frozen && (p.iced || p.slipping.is_some() || p.is_bubbled(now));
+        if helpless || has_paws {
             p.use_item = false;
             p.bomb = false;
+        }
+        if helpless {
             p.tapped = None;
         }
 
         if p.is_werewolf() {
             // Walks and turns first, further down.
-        } else if !helpless && (p.bomb || p.is_sick()) {
+        } else if !helpless && !has_paws && (p.bomb || p.is_sick()) {
             // The other button is looked at further down, also for whoever is sick and drops bombs all the time.
             let has_put_down = std::mem::take(&mut p.bomb) && self.put_down(i);
             if !has_put_down && !self.players[i].carries {
@@ -598,6 +623,9 @@ impl World {
             return;
         }
         if item.kind == ItemKind::PowerCell && !self.can_take_cell(i, &item) {
+            return;
+        }
+        if self.waits_for(i) {
             return;
         }
         self.square_mut(pos).item = Item::new(ItemKind::None, now);

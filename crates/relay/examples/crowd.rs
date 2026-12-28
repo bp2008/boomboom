@@ -73,7 +73,7 @@ fn main() {
             }
             message[..8].copy_from_slice(&start.elapsed().as_secs_f64().to_le_bytes());
             if p.is_host {
-                p.client.set_status(Status { players: 1 + p.others.len() as u8, has_room: true, is_playing: true, is_public: true, ping: 0 });
+                p.client.set_status(Status { players: 1 + p.others.len() as u8, has_room: true, is_playing: true, is_locked: false, ping: 0 });
                 for to in &p.others {
                     p.client.send(*to, &message);
                 }

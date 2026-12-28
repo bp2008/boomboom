@@ -204,7 +204,7 @@ impl World {
     pub(crate) fn let_go(&mut self, i: usize, are_held: bool) {
         let now = self.now;
         let p = &mut self.players[i];
-        if !are_held || !p.item.kind.is_relic() || !p.is_alive() || p.is_boss() || p.is_frozen(now) {
+        if !are_held || !p.item.kind.is_relic() || !p.is_alive() || p.is_boss() || p.is_frozen(now) || p.is_rabbit(now) {
             p.lets_go = None;
             return;
         }

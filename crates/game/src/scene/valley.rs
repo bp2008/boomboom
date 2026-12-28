@@ -2,6 +2,7 @@
 //! foot of a volcano.
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     castle::skull,
@@ -11,11 +12,11 @@ use super::{
     saurs::{Skin as Hide, flow},
     shape::{Paint, Shape, lit, on_ball},
     stage::Stage,
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Lamp, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Lamp, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
 };
 use crate::round::Round;
 use bevy::prelude::*;
-use boomboom_rules::Level;
+use boomboom_rules::{Level, World as Rules};
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -989,8 +990,7 @@ pub fn drafts() -> Vec<Draft> {
 
 /// Smoke over the mountain, spray where the water comes down, and what flies about when somebody is at the nest.
 pub fn breathe(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, mut hurt_at: Local<i64>) {
-    let Some(rules) = round.rules.as_ref().filter(|r| r.level == Level::ValleyCoop) else { return };
-    let Some(coop) = &rules.coop else { return };
+    let Some(rules) = round.rules.as_ref().filter(|r| r.place().0 == Level::ValleyCoop) else { return };
     let dt = stage.dt;
     let mist = |fx: &mut Fx, at: Vec3, wide: f32| {
         if fx.chance.unit() < dt * 16.0 {
@@ -998,11 +998,11 @@ pub fn breathe(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, 
             fx.puff(at + off, v(0.0, 0.5, 0.5) + off * 0.4, 0.26, 1.8, 0.20);
         }
     };
-    match coop.stage {
+    match rules.place().1 {
         0 => {
             let foot = stage.place(vec2(RAVINE - 0.5, 18.2)) - Vec3::Y * 1.3;
             mist(&mut fx, foot, 0.9);
-            if let Some(ward) = coop.ward() {
+            if let Some(ward) = rules.coop.as_ref().and_then(|c| c.ward()) {
                 let middle = stage.place(vec2(12.0, 8.0));
                 stage.shine_little(middle + v(0.0, 2.2, 1.2), Vec3::new(1.0, 0.86, 0.55), 12_000.0, 3.6);
                 if ward.hurt_at != *hurt_at && ward.hurt_at > 0 {
@@ -1021,7 +1021,7 @@ pub fn breathe(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, 
             }
         }
         _ => {
-            let crater = stage.place(vec2(11.0, 18.9)) + Vec3::Y * (TOP * 0.64 - 0.2);
+            let crater = stage.place(mountain(rules)) + Vec3::Y * (TOP * 0.64 - 0.2);
             if fx.chance.unit() < dt * 13.0 {
                 let off = fx.chance.direction() * v(0.8, 0.2, 0.8);
                 let up = v(0.9, 1.1, -0.9) + off * 0.3;
@@ -1033,6 +1033,62 @@ pub fn breathe(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, 
             }
         }
     }
+}
+
+// --- Lost Valley, for everybody against everybody ------------------------------------------------
+
+/// Where the mountain is, as the board counts its tiles.
+fn mountain(rules: &Rules) -> Vec2 {
+    if rules.level.is_arena() { vec2(rules.width as f32 / 2.0 - 0.5, rules.height as f32 + 3.4) } else { vec2(11.0, 18.9) }
+}
+
+fn below_the_mountain(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let peak = mountain(rules);
+    let mut spots = vec![thing(0, 3.4).scaled(0.64).at(peak.x + 0.5, peak.y + 0.5)];
+    for (from, to) in [(-1.5, size.x / 2.0 - 3.4), (size.x / 2.0 + 3.4, size.x + 1.5)] {
+        spots.extend(row(&[thing(1, 1.7), thing(4, 0.8), thing(2, 1.9), thing(5, 0.7)], vec2(from, size.y + 2.2), vec2(to, size.y + 2.2)));
+    }
+    let side = 1.6;
+    spots.extend([
+        thing(3, 1.0).scaled(0.62).turned(0.5).at(-side, 1.2),
+        thing(5, 0.6).at(size.x + side, 1.0),
+        thing(4, 0.6).at(size.x + side, size.y - 1.0),
+        thing(6, 0.0).scaled(0.8).at(size.x * 0.12, size.y + 2.4),
+        thing(6, 0.0).scaled(0.65).at(size.x * 0.88, size.y + 4.0),
+    ]);
+    // Rocks in the lakes around it.
+    for x in [-5.6, size.x + 5.6] {
+        spots.extend(row(&[thing(7, 1.6), thing(8, 1.4)], vec2(x, -1.0), vec2(x, size.y + 1.0)));
+    }
+    spots.extend(arenas::aside(size, 9.6, 4.6, &[thing(8, 2.4), thing(7, 2.0), thing(8, 2.0).turned(1.0)]));
+    let beyond = move |p: Vec2| {
+        let bump = super::land::bumps(p * 0.7);
+        let out = ((p - size / 2.0) / (size / 2.0 + vec2(2.7, 2.2))).abs().powf(4.0);
+        // Lakes of lava to both sides, and the mountain behind.
+        if p.y < size.y && (out.x + out.y).powf(0.25) > 1.0 + 0.08 * bump {
+            return -1.0;
+        }
+        0.08 * bump.abs() + 0.16 * (p.y - size.y - 0.4).clamp(0.0, 5.0)
+    };
+    Fitted { spots, beyond: Some(Box::new(beyond)), ..default() }
+}
+
+/// The foot of the volcano.
+pub fn arena() -> Draft {
+    let basalt = |wide: f32, deep: f32| painted(columns(wide, deep)).and(columns_light(wide, deep).finish(), Skin::Warning, HERE, None);
+    let stock = vec![
+        painted(volcano()).and(magma().finish(), Skin::Ember, HERE, None).shining(v(0.0, TOP + 0.9, 0.2), rgb(1.0, 0.30, 0.05), 30_000.0, 6.0),
+        painted(columns(3.0, 2.4)),
+        painted(columns(3.4, 2.4)),
+        painted(great_skull()),
+        painted(horned_skull()),
+        painted(super::models::dead_tree()),
+        flying(1.8, 0.12).raised(3.0),
+        basalt(2.0, 2.0).raised(-0.6),
+        basalt(3.0, 2.0).raised(-0.7),
+    ];
+    arenas::fitted(eruption(), stock, below_the_mountain)
 }
 
 #[cfg(test)]

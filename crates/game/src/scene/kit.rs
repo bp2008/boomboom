@@ -8,7 +8,7 @@ use super::{
     sky,
     tracks,
     woods,
-    theme::{self, Coat, Draft, Gate, Ground, Lamp, Land, Model, Part, Placed, Prop, RawModel, Rubble, Scenery, Skin, Theme},
+    theme::{self, Coat, Draft, Gate, Ground, Lamp, Land, Model, Part, Prop, RawModel, Rubble, Scenery, Skin, Theme},
 };
 use crate::{
     canvas::{Atlas, asset},
@@ -76,6 +76,8 @@ pub struct Clothes {
 pub struct Kit {
     /// One for each level.
     pub themes: Vec<Theme>,
+    /// What everything they are made of is covered with.
+    coats: HashMap<Skin, Coat>,
     /// How the ground of each level is by itself, on the board and around it.
     pub grounds: Vec<[Wet; 2]>,
     /// What gets wet or snowed on otherwise.
@@ -153,6 +155,15 @@ impl Kit {
     pub fn item(&self, kind: ItemKind) -> Handle<Mesh> {
         self.items[item_frame(kind)].clone()
     }
+    /// Something that is only made when it is needed.
+    pub fn model(&self, raw: RawModel, meshes: &mut Assets<Mesh>) -> Model {
+        coated_with(&self.coats, raw, meshes)
+    }
+}
+
+fn coated_with(coats: &HashMap<Skin, Coat>, raw: RawModel, meshes: &mut Assets<Mesh>) -> Model {
+    let parts = raw.parts.into_iter().map(|p| Part { mesh: meshes.add(p.mesh), skin: coats[&p.skin].clone(), at: p.at, motion: p.motion });
+    Model { parts: parts.collect(), lights: raw.lights }
 }
 
 /// How many pictures there are of items, with some that are not used.
@@ -391,6 +402,7 @@ pub fn unpack(
         None if matches!(skin, Skin::Canopy | Skin::Scorch) => Coat::Sheer(skins[&skin].clone()),
         None => Coat::Solid(skins[&skin].clone()),
     };
+    let coats: HashMap<Skin, Coat> = skins.keys().map(|skin| (*skin, coat(*skin))).chain([(Skin::Pool, coat(Skin::Pool))]).collect();
     let grounds_as_made = made.themes.iter().map(|t| [&t.floor, &t.ground].map(|g| Wet { params: g.params, look: g.look, ..default() })).collect();
     let mut ground = |g: Ground<usize>| {
         let mut base = g.texture.map_or_else(StandardMaterial::default, |t| grounds[t].clone());
@@ -407,18 +419,11 @@ pub fn unpack(
         .themes
         .into_iter()
         .map(|draft| {
-            let mut model = |raw: RawModel| Model {
-                parts: raw
-                    .parts
-                    .into_iter()
-                    .map(|p| Part { mesh: meshes.add(p.mesh), skin: coat(p.skin), at: p.at, motion: p.motion })
-                    .collect(),
-                lights: raw.lights,
-            };
+            let mut model = |raw: RawModel| coated_with(&coats, raw, &mut meshes);
             let scenery = draft.scenery.map(|s| Scenery {
                 border: s.border.into_iter().map(&mut model).collect(),
                 wall: s.wall.into_iter().map(&mut model).collect(),
-                pieces: s.pieces.into_iter().map(|p| Placed { model: model(p.model), at: p.at, turn: p.turn, size: p.size, clear: p.clear, opens: p.opens }).collect(),
+                pieces: s.pieces.into_iter().map(|p| p.with_own(&mut model)).collect(),
                 gap: s.gap,
                 carpet: s.carpet.map(|kinds| kinds.into_iter().map(&mut model).collect()),
                 props: s.props.into_iter().map(|p| Prop { model: model(p.model), high: p.high, wide: p.wide, share: p.share }).collect(),
@@ -427,6 +432,8 @@ pub fn unpack(
                 lamp: s.lamp.map(|l| Lamp { model: model(l.model), at: l.at, colour: l.colour, strength: l.strength, flame: l.flame }),
                 back: s.back.into_iter().map(&mut model).collect(),
                 drop: s.drop,
+                fit: s.fit,
+                stock: s.stock.into_iter().map(&mut model).collect(),
                 land: s.land.map(|l| Land {
                     beyond: l.beyond,
                     level: l.level,
@@ -473,6 +480,7 @@ pub fn unpack(
     let faint = [&art_lit, &skins[&Skin::Ice]].map(|m| (m.clone(), mats.get(m).expect("just made").emissive)).into();
     let kit = Kit {
         themes,
+        coats,
         grounds: grounds_as_made,
         weathered: weathered.into_values().collect(),
         faint,
@@ -640,6 +648,10 @@ pub fn ripple(
         }
         if own.look.x == 3.0 || own.look.x >= 7.0 {
             now.look.y *= mood.daylight;
+            // The picture gets brighter the darker it is, and clouds must not be brighter than the ground above them.
+            if own.look.x >= 7.0 {
+                now.look.y *= mood.daylight.sqrt();
+            }
         }
         // Lights to look at rather than to see by.
         if own.look.x == 1.0 || own.look.x == 2.0 {

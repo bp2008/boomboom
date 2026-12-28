@@ -1,7 +1,8 @@
 //! Turns gamepads and the keyboard into presses for the menus and inputs for the rules.
 
 use crate::{
-    menu::Menu,
+    field::Edit,
+    menu::{Menu, Screen},
     players::{Control, Hand, Keys, Source, Sources, sit_down, slot_of, stand_up},
     round::Round,
     settings::Settings,
@@ -18,6 +19,8 @@ const MENU_ZONE: f32 = 0.6;
 /// In menus, seconds until a held direction repeats, and between repeats.
 const REPEAT_AFTER: f32 = 0.4;
 const REPEAT_EVERY: f32 = 0.07;
+/// On the players' screen there are fewer steps to take.
+const REPEAT_SLOWLY: f32 = 0.16;
 
 struct Layout {
     /// In the order of [`Dir::ALL`].
@@ -89,11 +92,13 @@ pub enum Press {
     /// The same as the bomb button in menus.
     Enter,
     Digit(u8),
-    /// The dot or colon of an address, or a letter.
-    Mark(char),
     /// Of a name, just as it was typed.
     Text(char),
     Erase,
+    /// In a text field.
+    Edit(Edit),
+    /// To the next thing on the screen, or the one before.
+    Tab(bool),
     /// The mouse, on the selected line.
     Click,
     RightClick,
@@ -149,8 +154,8 @@ pub struct Input {
     /// Gamepads that have been seen with their stick at rest. Others may have it stuck.
     rested: Vec<Entity>,
     stick_was: [Option<Dir>; MAX_PLAYERS],
-    /// The direction held in a menu, by whom, and when it repeats.
-    repeat: Option<(Hand, Dir, f32)>,
+    /// The directions held in a menu, by whom, and when they repeat.
+    repeat: Vec<(Hand, Dir, f32)>,
 }
 
 impl Input {
@@ -218,6 +223,31 @@ impl Input {
     }
     pub fn people(&self) -> usize {
         self.seats.iter().flatten().filter(|s| s.is_person()).count()
+    }
+    /// The same people as in an earlier copy of the game, unless somebody plays here already. Nobody has to press anything
+    /// before they are back in their places.
+    pub fn sit_again(&mut self, people: &Sources) {
+        if self.people() > 0 {
+            return;
+        }
+        let mut pads = self.pads.len()..MAX_PLAYERS;
+        for (slot, source) in people.iter().enumerate() {
+            let source = match source {
+                Some(Source::Keys(keys)) => {
+                    if !self.keys.contains(keys) {
+                        self.keys.push(*keys);
+                    }
+                    Source::Keys(*keys)
+                }
+                // Gamepads get their numbers anew, in the order in which they are used.
+                Some(Source::Pad(_)) => match pads.next() {
+                    Some(pad) => Source::Pad(pad),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            self.seats[slot] = Some(source);
+        }
     }
     /// Somebody has to play in a game with other computers.
     pub fn seat_somebody(&mut self) {
@@ -328,7 +358,6 @@ fn toward(dir: Dir) -> Vec2 {
 pub fn read(
     mut input: ResMut<Input>,
     keys: Res<ButtonInput<KeyCode>>,
-    letters: Res<ButtonInput<Key>>,
     mut texts: MessageReader<KeyboardInput>,
     pads: Query<(Entity, &Gamepad)>,
     round: Res<Round>,
@@ -362,10 +391,14 @@ pub fn read(
     let typing = menu.is_typing();
     let mut held: Vec<(Hand, Dir)> = vec![];
 
-    desk(input, &keys, &letters, typing, menu.is_naming(), &mut held);
+    desk(input, &keys, typing, &menu, &mut held);
     // These come as often as a key repeats, and put together, if it takes two for a letter.
-    for typed in texts.read().filter(|t| menu.is_naming() && t.state.is_pressed()) {
-        if typed.logical_key == Key::Backspace {
+    for typed in texts.read().filter(|t| t.state.is_pressed()) {
+        if menu.is_editing() {
+            input.presses.extend(edit(typed, &keys).into_iter().map(|e| (Hand::Desk, Press::Edit(e))));
+        } else if !menu.is_naming() {
+            continue;
+        } else if typed.logical_key == Key::Backspace {
             input.presses.push((Hand::Desk, Press::Erase));
         } else if let Some(text) = &typed.text {
             input.presses.extend(text.chars().filter(|c| is_allowed(*c)).map(|c| (Hand::Desk, Press::Text(c))));
@@ -433,23 +466,26 @@ pub fn read(
     }
 
     let now = time.elapsed_secs();
-    // Whoever has the menus counts, or if that is nobody, the first who holds a direction.
-    let held = match input.control.holder() {
-        Some(holder) => held.into_iter().find(|h| h.0.owner(&input.seats) == holder.owner(&input.seats)),
-        None => held.first().copied(),
+    // Whoever has the menus counts, or if that is nobody, the first who holds a direction. On the players' screen all do.
+    let is_for_all = menu.screen == Screen::Players;
+    let held: Vec<(Hand, Dir)> = match input.control.holder() {
+        _ if playing => vec![],
+        _ if is_for_all => held,
+        Some(holder) => held.into_iter().find(|h| h.0.owner(&input.seats) == holder.owner(&input.seats)).into_iter().collect(),
+        None => held.into_iter().take(1).collect(),
     };
-    input.repeat = match (held.filter(|_| !playing), input.repeat) {
-        (Some((hand, dir)), Some((_, before, at))) if dir == before => {
-            if now >= at {
+    let before = std::mem::take(&mut input.repeat);
+    for (hand, dir) in held {
+        let at = match before.iter().find(|b| (b.0, b.1) == (hand, dir)) {
+            Some((.., at)) if now >= *at => {
                 input.presses.push((hand, Press::Move(dir)));
-                Some((hand, dir, now + REPEAT_EVERY))
-            } else {
-                input.repeat
+                now + if is_for_all { REPEAT_SLOWLY } else { REPEAT_EVERY }
             }
-        }
-        (Some((hand, dir)), _) => Some((hand, dir, now + REPEAT_AFTER)),
-        (None, _) => None,
-    };
+            Some((.., at)) => *at,
+            None => now + REPEAT_AFTER,
+        };
+        input.repeat.push((hand, dir, at));
+    }
 
     for reach in &input.reaches {
         input.control.keep(reach.hand, &input.seats, now);
@@ -458,19 +494,67 @@ pub fn read(
     input.control.expire(now, |hand| if let Hand::Source(Source::Pad(i)) = hand { connected[i] } else { true });
 }
 
+/// What a key does in a text field. These come as often as a key repeats, with what the keyboard makes of them
+/// in every country.
+fn edit(typed: &KeyboardInput, keys: &ButtonInput<KeyCode>) -> Vec<Edit> {
+    let down = |a, b| keys.any_pressed([a, b]);
+    let shift = down(KeyCode::ShiftLeft, KeyCode::ShiftRight);
+    let alt = down(KeyCode::AltLeft, KeyCode::AltRight);
+    let ctrl = if cfg!(target_os = "macos") { down(KeyCode::SuperLeft, KeyCode::SuperRight) } else { down(KeyCode::ControlLeft, KeyCode::ControlRight) };
+    // Both together are how some keyboards write "@".
+    let command = ctrl && !alt;
+    let one = match (&typed.logical_key, typed.key_code) {
+        (Key::ArrowLeft, _) => Some(Edit::Left { word: command, select: shift }),
+        (Key::ArrowRight, _) => Some(Edit::Right { word: command, select: shift }),
+        (Key::Home, _) => Some(Edit::Home { select: shift }),
+        (Key::End, _) => Some(Edit::End { select: shift }),
+        (Key::Backspace, _) => Some(Edit::Backspace { word: command }),
+        (Key::Delete, _) if shift => Some(Edit::Cut),
+        (Key::Delete, _) => Some(Edit::Delete { word: command }),
+        (Key::Insert, _) if shift => Some(Edit::Paste),
+        (Key::Insert, _) if command => Some(Edit::Copy),
+        (Key::Character(c), code) if command => match (c.to_ascii_lowercase().as_str(), code) {
+            ("a", _) => Some(Edit::SelectAll),
+            ("c", _) => Some(Edit::Copy),
+            ("x", _) => Some(Edit::Cut),
+            ("v", _) => Some(Edit::Paste),
+            ("z", _) => Some(Edit::Undo),
+            // Where letters are others, the places of the keys still count.
+            (_, KeyCode::KeyA) if !c.is_ascii() => Some(Edit::SelectAll),
+            (_, KeyCode::KeyC) if !c.is_ascii() => Some(Edit::Copy),
+            (_, KeyCode::KeyX) if !c.is_ascii() => Some(Edit::Cut),
+            (_, KeyCode::KeyV) if !c.is_ascii() => Some(Edit::Paste),
+            (_, KeyCode::KeyZ) if !c.is_ascii() => Some(Edit::Undo),
+            _ => None,
+        },
+        _ => None,
+    };
+    if one.is_some() || command {
+        return one.into_iter().collect();
+    }
+    typed.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_control()).map(Edit::Insert).collect()
+}
+
 /// Keys that belong to no player.
-fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Key>, typing: bool, naming: bool, held: &mut Vec<(Hand, Dir)>) {
+fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, typing: bool, menu: &Menu, held: &mut Vec<(Hand, Dir)>) {
+    let (naming, editing) = (menu.is_naming(), menu.is_editing());
     let mut press = |press| input.presses.push((Hand::Desk, press));
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     const ENTER: [KeyCode; 3] = [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space];
     if keys.just_pressed(KeyCode::Escape) {
         press(Press::Menu);
     }
-    let enter = if naming { &ENTER[..2] } else { &ENTER }.iter().copied();
+    // Space is a letter like any other there.
+    let enter = if naming || editing { &ENTER[..2] } else { &ENTER }.iter().copied();
     if keys.any_just_pressed(enter) && !alt {
         press(Press::Enter);
     }
-    for (key, dir) in ARROWS.into_iter().zip(Dir::ALL) {
+    if keys.just_pressed(KeyCode::Tab) && !alt {
+        press(Press::Tab(keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])));
+    }
+    // The other two move within the text.
+    let arrows = ARROWS.into_iter().zip(Dir::ALL).filter(|(_, d)| !editing || matches!(d, Dir::Up | Dir::Down));
+    for (key, dir) in arrows {
         if keys.just_pressed(key) {
             press(Press::Move(dir));
         }
@@ -478,22 +562,10 @@ fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Ke
             held.push((Hand::Desk, dir));
         }
     }
-    if typing && !naming {
+    if typing && !naming && !editing {
         for (digit, either) in DIGITS.into_iter().enumerate() {
             if keys.any_just_pressed(either) {
                 press(Press::Digit(digit as u8));
-            }
-        }
-        for key in letters.get_just_pressed() {
-            // Numpads have a comma in some countries.
-            match key {
-                Key::Character(c) if c == "." || c == "," => press(Press::Mark('.')),
-                Key::Character(c) => {
-                    if let Some(c) = c.chars().next().filter(|c| c.is_ascii_alphabetic() || matches!(c, ':' | '-')) {
-                        press(Press::Mark(c.to_ascii_lowercase()));
-                    }
-                }
-                _ => {}
             }
         }
         if keys.just_pressed(KeyCode::Backspace) {
@@ -501,7 +573,7 @@ fn desk(input: &mut Input, keys: &ButtonInput<KeyCode>, letters: &ButtonInput<Ke
         }
     }
     let is_down = keys.any_pressed(ENTER) && !alt;
-    if is_down || keys.any_pressed(ARROWS) {
+    if is_down || keys.any_pressed(ARROWS) || editing && keys.get_pressed().next().is_some() {
         input.reaches.push(Reach { hand: Hand::Desk, push: Vec2::ZERO, bomb: is_down, item: false });
     }
 }

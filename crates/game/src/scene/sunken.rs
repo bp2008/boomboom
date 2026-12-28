@@ -2,16 +2,18 @@
 //! and the abyss below, where nothing shines but what lives there. For whatever moves see [`super::depths`].
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{STILL, polar, v},
     pirates::CORNER,
     saurs::flow,
     shape::{Paint, Shape, lit, on_ball},
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Land, Motion, Placed, RawModel, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
     toys::{even, glossy, hoop, on, spun},
 };
 use bevy::prelude::*;
+use boomboom_rules::{Dir, Pos, Terrain, World as Rules};
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -407,9 +409,10 @@ fn great_clam() -> Shape {
         h.tube(&rim, 8, even, glossy(Paint::Kraken));
         h
     };
-    s.add(&half(true), Transform::from_xyz(0.0, 0.46, -0.55));
-    s.add(&half(false), Transform::from_xyz(0.0, 0.55, -0.62).with_rotation(Quat::from_rotation_x(-1.05) * Quat::from_rotation_z(PI)).with_scale(v(1.0, 1.0, 1.0)));
-    s.ball(v(0.0, 0.46, -0.10), Vec3::splat(0.27), STILL, 18, Paint::Petal, (0.35, 1.0));
+    // The lower half lies on all of its tiles.
+    s.add(&half(true), Transform::from_xyz(0.0, 0.56, -1.22).with_scale(v(0.88, 1.2, 2.50)));
+    s.add(&half(false), Transform::from_xyz(0.0, 0.62, -1.20).with_rotation(Quat::from_rotation_x(-1.05) * Quat::from_rotation_z(PI)).with_scale(v(0.88, 1.2, 1.60)));
+    s.ball(v(0.0, 0.50, 0.05), Vec3::splat(0.36), STILL, 20, Paint::Petal, (0.35, 1.0));
     s
 }
 /// Three by four: a ship that never got to where it was going. Half of its planks are gone.
@@ -660,7 +663,7 @@ fn gate() -> Draft {
         Placed { turn: -PI / 2.0 + 0.0, opens: Some(Rect::new(24.0, 4.0, 30.0, 12.0)), ..placed(painted(sea_gate()), vec2(28.85, 8.0), 3.6) },
         guard(0.10, 3.6, 16.6, 0.80),
         guard(-0.10, 17.8, 16.6, 0.80),
-        Placed { turn: 0.5, size: 1.3, ..placed(painted(great_clam()), vec2(10.4, 16.9), 1.8) },
+        Placed { turn: 0.5, size: 1.1, ..placed(painted(great_clam()), vec2(10.4, 17.1), 1.8) },
         Placed { turn: 0.8, size: 0.9, ..placed(painted(sunken_head()), vec2(26.8, 1.2), 1.4) },
         Placed { turn: 0.3, size: 1.5, ..placed(painted(reef(0)), vec2(26.6, 14.4), 1.2) },
         placed(school(5281, 16, Paint::ToyYellow, 2.3, 2.3, 0.055), vec2(8.0, 16.4), 0.0),
@@ -849,7 +852,7 @@ fn halls() -> Draft {
         placed(lamp_of_the_sea(), vec2(-1.7, 4.0), 0.6),
         placed(lamp_of_the_sea(), vec2(-1.7, 10.0), 0.6),
         placed(lamp_of_the_sea(), vec2(27.0, -0.6), 0.6),
-        Placed { turn: 0.15, size: 1.3, ..placed(painted(great_clam()), vec2(11.0, 0.0), 1.8) },
+        Placed { turn: 0.15, size: 0.95, ..placed(painted(great_clam()), vec2(11.0, 0.1), 1.8) },
         Placed { turn: -0.4, size: 1.2, ..placed(painted(sunken_head()), vec2(34.2, 1.6), 1.6) },
         placed(school(5341, 18, Paint::ToyYellow, 2.6, 2.4, 0.055), vec2(10.5, 16.6), 0.0),
         placed(school(5342, 14, Paint::ToyBlue, 1.7, 1.9, -0.06), vec2(27.0, 0.0), 0.0),
@@ -1104,6 +1107,88 @@ pub fn first() -> Draft {
 /// Those after the first one.
 pub fn drafts() -> Vec<Draft> {
     vec![halls(), abyss()]
+}
+
+// --- Sunken Temple, for everybody against everybody ----------------------------------------------
+
+/// How far the floor of the hall goes on around the board, and how deep the sand is below it.
+const FLOOR: Vec2 = Vec2::new(3.4, 3.4);
+const SAND: f32 = 1.4;
+
+/// Pale stones around every hole in the floor, so that nobody misses them in this light.
+fn curbs(rules: &Rules) -> Shape {
+    let mut s = Shape::default();
+    let is_hole = |p: Pos| rules.square(p).is_some_and(|s| s.terrain == Terrain::Deep);
+    for (p, _) in rules.squares().filter(|(p, _)| is_hole(*p)) {
+        for dir in Dir::ALL.into_iter().filter(|d| !is_hole(p + *d)) {
+            let (dx, dy) = dir.delta();
+            let edge = vec2(p.x as f32 + 0.5, p.y as f32 + 0.5) + 0.47 * vec2(dx as f32, dy as f32);
+            for k in [-0.33, 0.0, 0.33] {
+                let half = if dx == 0 { v(0.155, 0.05, 0.05) } else { v(0.05, 0.05, 0.155) };
+                let at = edge + k * vec2(dy.abs() as f32, dx.abs() as f32);
+                s.brick(v(at.x, -0.005, -at.y), half, 0.02, STILL, Paint::Tin, (0.35, 1.0));
+            }
+        }
+    }
+    s
+}
+
+fn in_the_hall(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let behind = size.y + 1.9;
+    let mut spots = row(&[thing(2, 2.2), thing(3, 0.8), thing(5, 0.7), thing(3, 0.8), thing(1, 2.0).scaled(1.2).turned(0.2), thing(4, 0.8), thing(5, 0.7), thing(0, 1.6).turned(0.15)], vec2(-2.2, behind), vec2(size.x + 2.2, behind));
+    for (x, turn) in [(-1.9, 0.6), (size.x + 1.9, -0.6)] {
+        spots.extend(row(&[thing(5, 0.7), thing(6, 1.0), thing(4, 0.9), thing(7, 1.0).turned(turn)], vec2(x, 0.0), vec2(x, size.y)));
+    }
+    spots.extend(row(&[thing(0, 1.7).scaled(0.9).turned(0.15), thing(6, 1.0), thing(5, 0.8), thing(1, 1.6).scaled(1.1).turned(-0.4), thing(7, 1.0)], vec2(0.0, -1.7), vec2(size.x, -1.7)));
+    spots.extend([
+        thing(8, 0.0).at(size.x * 0.3, size.y + 2.0),
+        thing(9, 0.0).at(size.x * 0.8, size.y + 1.0),
+        thing(10, 0.0).at(size.x + 1.0, -1.0),
+        thing(10, 0.0).at(-1.0, size.y * 0.4),
+    ]);
+    // Weeds grow up through the holes in the floor.
+    for (k, (p, _)) in rules.squares().filter(|(_, s)| s.terrain == Terrain::Deep).enumerate() {
+        let shift = 0.18 * (k as f32 * 2.3).sin();
+        spots.push(thing(11 + k % 2, 0.0).turned(k as f32 * 1.7).at(p.x as f32 + 0.5 + shift, p.y as f32 + 0.5 - shift));
+    }
+    spots.extend(arenas::aside(size, FLOOR.x + 5.4, 3.6, &[thing(13, 2.0).scaled(1.35), thing(15, 1.2).scaled(1.3), thing(14, 2.2).scaled(1.5).turned(2.0), thing(15, 1.0).scaled(1.1).turned(1.0), thing(13, 2.4).scaled(1.7).turned(0.8)]));
+    let pieces = vec![placed(painted(curbs(rules)), CORNER, 0.0)];
+    // What the sand has not covered yet, all around.
+    let (low, high) = (-FLOOR - 2.0, size + FLOOR + 2.0);
+    let outside = [thing(13, 1.5).scaled(1.35), thing(15, 0.8).scaled(1.3), thing(14, 1.5).scaled(1.35).turned(2.0), thing(15, 0.8).scaled(1.2).turned(1.0)];
+    for (from, to) in [(low, vec2(high.x, low.y)), (vec2(low.x, high.y), high), (vec2(low.x, low.y + 2.0), vec2(low.x, high.y - 2.0)), (vec2(high.x, low.y + 2.0), vec2(high.x, high.y - 2.0))] {
+        spots.extend(row(&outside, from, to));
+    }
+    let beyond = move |p: Vec2| if p.cmpgt(-FLOOR).all() && p.cmplt(size + FLOOR).all() { 0.0 } else { -SAND - 0.1 };
+    Fitted { spots, pieces, beyond: Some(Box::new(beyond)), ..default() }
+}
+
+/// The drowned halls.
+pub fn arena() -> Draft {
+    let weed = |seed: u32, high: f32| weeds(seed, high).raised(-SAND);
+    let stock = vec![
+        painted(great_clam()),
+        painted(sunken_head()),
+        painted(octopus()),
+        painted(tall_column(5, 2.7)),
+        painted(tall_column(6, 1.5)),
+        lamp_of_the_sea(),
+        painted(reef(0)),
+        painted(reef(1)),
+        school(5341, 18, Paint::ToyYellow, 2.6, 2.4, 0.055),
+        school(5342, 14, Paint::ToyBlue, 1.7, 1.9, -0.06),
+        school(5343, 12, Paint::Violet, 1.8, 1.6, 0.07),
+        weed(5360, 1.7),
+        weed(5361, 1.5),
+        painted(reef(0)).raised(-SAND),
+        painted(reef(2)).raised(-SAND),
+        weed(5350, 1.5),
+    ];
+    let mut own = arenas::fitted(halls(), stock, in_the_hall);
+    let land = own.scenery.as_mut().and_then(|s| s.land.as_mut()).expect("it has some");
+    (land.level, land.depth, land.bank) = (-SAND - 0.2, SAND + 0.1, 0.12);
+    own
 }
 
 #[cfg(test)]

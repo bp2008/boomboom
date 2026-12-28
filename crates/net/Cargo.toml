@@ -6,3 +6,5 @@ edition.workspace = true
 
 [dependencies]
 boomboom-rules = { path = "../rules" }
+# For the passwords of games.
+sha2 = { version = "0.11", default-features = false }

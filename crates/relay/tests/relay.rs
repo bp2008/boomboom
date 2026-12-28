@@ -5,7 +5,7 @@ use boomboom_net::{
     relay::{Client, Denial, FORMAT, FromRelay, Status, ToRelay, Trouble, is_behind, the_host},
 };
 use boomboom_relay::{Relay, Settings};
-use boomboom_rules::{Config, Level, Rng, World};
+use boomboom_rules::{Config, Level, Rng};
 use std::net::SocketAddr;
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -101,15 +101,12 @@ struct Computer {
     client: Client,
     host: Option<Host>,
     guest: Option<Guest>,
-    world: Option<World>,
     rng: Rng,
-    due: f64,
-    is_public: bool,
 }
 
 impl Computer {
     fn new(n: u8) -> Self {
-        Computer { address: at(n), client: Client::new(0.0), host: None, guest: None, world: None, rng: Rng::new(n as u64), due: 0.0, is_public: true }
+        Computer { address: at(n), client: Client::new(0.0), host: None, guest: None, rng: Rng::new(n as u64) }
     }
     fn hosting(n: u8, now: f64) -> Self {
         let mut c = Self::new(n);
@@ -118,8 +115,11 @@ impl Computer {
         c
     }
     fn join(&mut self, id: u32, now: f64) {
+        self.join_with(id, None, now);
+    }
+    fn join_with(&mut self, id: u32, password: Option<&str>, now: f64) {
         self.client.join(id, now);
-        self.guest = Some(Guest::new(the_host(), 1, now));
+        self.guest = Some(Guest::new(the_host(), 1, password.map(String::from), now));
     }
     fn id(&self) -> u32 {
         self.client.id().unwrap()
@@ -145,23 +145,18 @@ impl Computer {
     fn frame(&mut self, now: f64) {
         let inputs = self.inputs();
         if let Some(host) = &mut self.host {
-            if let Some(world) = &mut self.world {
-                self.due += FRAME * 200.0;
-                while self.due >= 1.0 {
-                    self.due -= 1.0;
-                    world.step(&host.step(&inputs)[..world.players.len()]);
-                    host.stepped(world);
-                }
+            if host.game().is_some() {
+                host.play(now, FRAME, &inputs, |_, _| {});
             } else {
                 host.arrange(&std::array::from_fn(|i| i == 0));
             }
             host.tell(now, false, &[0; 8], 0);
-            host.take_messages().iter().for_each(|(to, bytes)| self.client.send(*to, bytes));
-            let status = Status { players: host.players() as u8, has_room: host.players() < 8, is_playing: self.world.is_some(), is_public: self.is_public, ping: 0 };
+            host.take_messages(now).iter().for_each(|(to, bytes)| self.client.send(*to, bytes));
+            let status = Status { players: host.players() as u8, has_room: host.players() < 8, is_playing: host.game().is_some(), is_locked: host.is_locked(), ping: 0 };
             self.client.set_status(status);
         }
         if let Some(guest) = &mut self.guest {
-            guest.play(FRAME, &inputs);
+            guest.play(now, &inputs);
             guest.tell(now);
             guest.take_messages().iter().for_each(|bytes| self.client.send(the_host(), bytes));
         }
@@ -171,7 +166,6 @@ impl Computer {
         let host = self.host.as_mut().unwrap();
         let config = Config { level: Level::Temple, players: host.players(), width: 13, height: 9, veteran: false, smooth: true, experiments: Default::default(), rates: Default::default(), bots: Default::default() };
         host.start(config, 9, [0, 0]);
-        self.world = Some(World::new(config, 9));
     }
 }
 
@@ -224,7 +218,7 @@ fn a_round_is_played_through_the_server_and_its_restart() {
 #[test]
 fn versions_do_not_mix() {
     let mut net = Net::new();
-    let status = Status { players: 1, has_room: true, is_public: true, ..Default::default() };
+    let status = Status { players: 1, has_room: true, ..Default::default() };
     let open = |net: &mut Net, n: u8, version, release| {
         let cookie = net.cookie(at(n));
         let answer = net.ask(at(n), ToRelay::Open { cookie, nonce: 1, key: n as u64, id: 0, version, release, name: [0, 0], status });
@@ -260,26 +254,33 @@ fn versions_do_not_mix() {
 }
 
 #[test]
-fn private_games_need_their_number() {
+fn games_with_a_password_are_listed_as_such() {
     let mut net = Net::new();
-    let (mut h, mut a) = (Computer::hosting(1, 0.0), Computer::new(2));
-    h.is_public = false;
-    net.wait(&mut [&mut h, &mut a], "game", 5.0, |c| c[0].client.id().is_some() && c[1].client.list().is_some());
-    net.pass(&mut [&mut h, &mut a], 3.0);
-    assert_eq!(a.client.list().unwrap().total, 0);
+    let (mut h, mut a, mut b) = (Computer::hosting(1, 0.0), Computer::new(2), Computer::new(3));
+    h.host.as_mut().unwrap().set_password(Some("tiger482".into()));
+    net.wait(&mut [&mut h, &mut a, &mut b], "game", 5.0, |c| c[1].client.list().is_some_and(|l| l.games.len() == 1));
+    assert!(a.client.list().unwrap().games[0].status.is_locked);
+    assert_eq!(net.relay.as_ref().unwrap().stats(0.0).locked, 1);
+    // The server lets everybody ask, and the host decides.
     a.join(h.id(), net.now);
-    net.wait(&mut [&mut h, &mut a], "guest", 5.0, |c| is_seated(c[1]));
+    net.wait(&mut [&mut h, &mut a, &mut b], "answer", 5.0, |c| c[1].guest.as_ref().unwrap().is_over() == Some(Reason::NeedsPassword));
+    b.join_with(h.id(), Some("tiger482"), net.now);
+    net.wait(&mut [&mut h, &mut a, &mut b], "guest", 5.0, |c| is_seated(c[2]));
+}
 
-    // Trying numbers gets nowhere, even when the right one comes up.
-    let cookie = net.cookie(at(3));
-    for i in 0..30 {
-        net.now += 0.1;
-        net.ask(at(3), ToRelay::Join { cookie, nonce: 1, id: 100 + i, version: boomboom_net::version() });
-    }
-    let join = ToRelay::Join { cookie, nonce: 1, id: h.id(), version: boomboom_net::version() };
-    assert_eq!(FromRelay::read(&net.ask(at(3), join.clone())[0]), Some(FromRelay::Denied { nonce: 1, why: Denial::NoGame }));
-    net.now += 11.0;
-    assert_eq!(FromRelay::read(&net.ask(at(3), join)[0]), Some(FromRelay::Joined { nonce: 1 }));
+#[test]
+fn everybody_can_see_how_far_away_a_server_is() {
+    let mut net = Net::new();
+    let answer = net.ask(at(1), ToRelay::read(&boomboom_net::relay::knock(77)).unwrap());
+    assert_eq!(boomboom_net::relay::knocked(&answer[0]), Some((77, true)));
+    assert_eq!(boomboom_net::relay::knocked(&FromRelay::Cookie { nonce: 5, format: FORMAT + 1, cookie: 1 }.write()), Some((5, false)));
+
+    // Somebody who only looks at the list knows it as well.
+    net.line = Line { delay: 0.04, lost: 0 };
+    let mut a = Computer::new(2);
+    net.pass(&mut [&mut a], 6.0);
+    let ping = a.client.ping() as f64 / 10.0;
+    assert!((80.0..=115.0).contains(&ping), "{ping} ms");
 }
 
 #[test]
@@ -300,7 +301,7 @@ fn a_removed_guest_stays_out() {
     assert_eq!((a.client.trouble(), h.host.as_ref().unwrap().players()), (Some(Trouble::Denied(Denial::Removed)), 1));
 
     // Without the relay, the guest hears it from the host itself.
-    let (mut host, mut guest) = (Host::default(), Guest::new(at(1), 1, 0.0));
+    let (mut host, mut guest) = (Host::default(), Guest::new(at(1), 1, None, 0.0));
     for i in 1..20 {
         let now = i as f64 * 0.1;
         guest.tell(now);
@@ -310,7 +311,7 @@ fn a_removed_guest_stays_out() {
             host.remove(host.seats()[0].owner);
         }
         host.tell(now, false, &[0; 8], 0);
-        host.take_messages().iter().for_each(|(_, b)| guest.receive(at(1), b, now));
+        host.take_messages(now).iter().for_each(|(_, b)| guest.receive(at(1), b, now));
     }
     assert_eq!(guest.is_over(), Some(Reason::Removed));
 }
@@ -399,7 +400,7 @@ fn everything_has_its_limit() {
 fn nonsense_does_no_harm() {
     let mut net = Net::new();
     let mut rng = Rng::new(8);
-    let status = Status { is_public: true, ..Default::default() };
+    let status = Status { is_locked: true, ..Default::default() };
     let addresses: Vec<SocketAddr> = (1..12).map(at).collect();
     let cookies: Vec<u64> = addresses.iter().map(|a| net.cookie(*a)).collect();
     let relay = net.relay.as_mut().unwrap();

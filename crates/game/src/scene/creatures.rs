@@ -15,7 +15,7 @@ use super::{
 };
 use crate::round::Round;
 use bevy::{light::NotShadowCaster, prelude::*};
-use boomboom_rules::{AIMS_MS, CROUCHES_MS, LEAPS_FOR_MS, LIES_AS_BONES_MS as BONES_LIE_MS, NpcKind, Spray, ThingKind, Undead, WINDS_MS};
+use boomboom_rules::{CROUCHES_MS, LEAPS_FOR_MS, LIES_AS_BONES_MS as BONES_LIE_MS, Npc, NpcKind, Spray, ThingKind, Undead, WINDS_MS};
 use std::{collections::HashMap, f32::consts::{PI, TAU}};
 
 /// Parts that move against each other.
@@ -394,8 +394,10 @@ pub fn follow(
     let swapped = std::mem::replace(&mut known.was_feast, rules.feast.is_some()) != rules.feast.is_some();
 
     // --- Walkers ---
+    let walkers = spots.walkers(rules);
     known.walkers.retain(|id, w| {
-        let keep = rules.npcs.iter().any(|n| n.id == *id);
+        // Magic can make something else of them.
+        let keep = walkers.iter().any(|(n, _)| n.id == *id && n.kind == w.kind);
         if !keep {
             commands.entity(w.entity).despawn();
             let at = stage.place(w.spot);
@@ -415,14 +417,15 @@ pub fn follow(
         }
         keep
     });
-    for (npc, (id, spot)) in rules.npcs.iter().zip(&spots.npcs) {
+    for (npc, spot) in &walkers {
+        let id = &npc.id;
         let is_held = rules.are_foes_held() && npc.kind != NpcKind::Firefighter;
         let (dt, clock) = if is_held { (0.0, stage.foes_clock) } else { (dt, clock) };
         if is_held {
             tick_around(&mut fx, stage.place(*spot) + Vec3::Y * 0.7, stage.dt);
         }
         let walker = known.walkers.entry(*id).or_insert_with(|| Walker {
-            entity: spawn(&mut commands, &kit, root, npc.kind, stage.place(*spot), npc.goal.filter(|_| npc.kind == NpcKind::Zombie).and_then(|g| round.slots.get(g as usize).copied())),
+            entity: spawn(&mut commands, &kit, root, npc.kind, stage.place(*spot), sign_of(npc, rules).and_then(|i| round.slot(i))),
             kind: npc.kind,
             spot: *spot,
             walk: 0.0,
@@ -563,7 +566,7 @@ pub fn follow(
             is_right: npc.attacks % 2 == 0,
             aims: npc.aims_until.map_or(0.0, |until| {
                 let left = (until - now) as f32;
-                if npc.kind == NpcKind::Mouse { (left / 200.0).min((WINDS_MS as f32 - left) / 200.0).clamp(0.0, 1.0) } else if npc.kind == NpcKind::Raptor { (2.0 * (1.0 - left / CROUCHES_MS as f32)).clamp(0.0, 1.0) } else { (1.0 - (left / AIMS_MS as f32 - 0.7) / 0.3).clamp(0.0, 1.0) }
+                if npc.kind == NpcKind::Mouse { (left / 200.0).min((WINDS_MS as f32 - left) / 200.0).clamp(0.0, 1.0) } else if npc.kind == NpcKind::Raptor { (2.0 * (1.0 - left / CROUCHES_MS as f32)).clamp(0.0, 1.0) } else { (1.0 - (left / npc.kind.aims_ms() as f32 - 0.7) / 0.3).clamp(0.0, 1.0) }
             }),
             hop,
             recoil: if npc.attacks > 0 { (1.0 - since / 0.3).max(0.0) } else { 0.0 },
@@ -711,7 +714,16 @@ pub(super) fn tick_around(fx: &mut Fx, middle: Vec3, dt: f32) {
 }
 
 /// `prey` is the slot of whoever a zombie is after. It wears a scarf in their colour.
-fn spawn(commands: &mut Commands, kit: &Kit, root: Entity, kind: NpcKind, ground: Vec3, prey: Option<usize>) -> Entity {
+/// The player whose colour it wears: a zombie that of its prey, and somebody who is a rabbit their own.
+fn sign_of(npc: &Npc, rules: &boomboom_rules::World) -> Option<usize> {
+    match npc.kind {
+        NpcKind::Zombie => npc.goal.map(|goal| goal as usize),
+        NpcKind::Rabbit => (0..rules.players.len()).find(|i| Npc::as_rabbit(&rules.players[*i], *i).id == npc.id),
+        _ => None,
+    }
+}
+
+fn spawn(commands: &mut Commands, kit: &Kit, root: Entity, kind: NpcKind, ground: Vec3, sign: Option<usize>) -> Entity {
     let looks = &kit.ideas;
     let mut whole = commands.spawn((Transform::from_translation(ground - Vec3::Y * if kind == NpcKind::Zombie { 1.1 } else { 0.0 }), Visibility::Inherited, ChildOf(root)));
     whole.with_children(|p| {
@@ -733,7 +745,14 @@ fn spawn(commands: &mut Commands, kit: &Kit, root: Entity, kind: NpcKind, ground
         if is_of_foes(kind) || matches!(kind, NpcKind::Raider | NpcKind::Brute) {
             p.spawn((Frozen, Visibility::Hidden, solid(&kit.chunk, &kit.ice, Transform::from_xyz(0.0, 0.50, 0.03).with_scale(Vec3::new(0.80, 1.08, 0.76)))));
         }
-        if let Some(slot) = prey {
+        if let Some(slot) = sign.filter(|_| kind == NpcKind::Rabbit) {
+            // Their own hat, a collar, and a tail.
+            let hat = Transform::from_xyz(0.0, 0.42, 0.16).with_rotation(Quat::from_rotation_x(0.12)).with_scale(Vec3::splat(0.42));
+            p.spawn(solid(&kit.hat, &looks.sheets[slot], hat));
+            let collar = Transform::from_xyz(0.0, 0.255, 0.125).with_rotation(Quat::from_rotation_x(0.7)).with_scale(Vec3::new(0.60, 1.5, 0.60));
+            p.spawn(solid(&kit.ring, &looks.sheets[slot], collar));
+            p.spawn(solid(&kit.ball, &looks.sheets[slot], Transform::from_xyz(0.0, 0.23, -0.25).with_scale(Vec3::splat(0.075))));
+        } else if let Some(slot) = sign {
             let scarf = Transform::from_xyz(0.0, 0.715, 0.045).with_scale(Vec3::new(0.62, 1.5, 0.62));
             p.spawn(solid(&kit.ring, &looks.sheets[slot], scarf));
             let end = Transform::from_xyz(0.07, 0.62, 0.21).with_rotation(Quat::from_rotation_z(0.2)).with_scale(Vec3::new(0.055, 0.17, 0.02));

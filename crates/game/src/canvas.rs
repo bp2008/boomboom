@@ -66,8 +66,6 @@ pub enum Picture {
     Levels,
     /// The letters of [`Fonts::plain`].
     Print,
-    /// For what can be written on.
-    Pencil,
     /// For round corners.
     Disc,
 }
@@ -353,13 +351,13 @@ impl Font {
 }
 
 #[derive(Resource)]
-pub struct Pictures([Handle<Image>; 13]);
+pub struct Pictures([Handle<Image>; 12]);
 
 fn load(app: &mut App) {
     app.insert_resource(Atlas::parse(include_str!(asset!("pictures/sprites.pack"))));
     app.insert_resource(Fonts::new());
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-    let [edge, inside, pencil, disc] = crate::pointers::pictures().map(|image| images.add(image));
+    let [edge, inside, disc] = crate::pointers::pictures().map(|image| images.add(image));
     let mut add = |png: &[u8], magnify: ImageFilterMode| {
         let magnify = if exact() { ImageFilterMode::Nearest } else { magnify };
         let sampler =
@@ -383,7 +381,6 @@ fn load(app: &mut App) {
         edge,
         add(include_bytes!(asset!("pictures/levels.jpg")), ImageFilterMode::Linear),
         add(include_bytes!(asset!("fonts/Menu.png")), ImageFilterMode::Linear),
-        pencil,
         disc,
     ];
     app.insert_resource(Pictures(handles));

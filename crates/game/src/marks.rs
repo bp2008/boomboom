@@ -70,6 +70,8 @@ pub fn thick_bar(canvas: &mut Canvas, middle: Vec2, size: Vec2, share: f32, colo
 
 /// So long after a stage has begun it can be read what there is to do.
 const TOLD_MS: i64 = 9_000;
+/// And so long that somebody has become a rabbit.
+const RABBIT_MS: f32 = 1_800.0;
 
 /// What there is to be done on a stage: its name, and what to do.
 fn task(level: Level, stage: u8) -> [&'static str; 2] {
@@ -105,6 +107,13 @@ fn task(level: Level, stage: u8) -> [&'static str; 2] {
         (_, 1) => ["Into the Cave", "Fight your way through to the far end"],
         _ => ["The Lair", "Defeat the alien"],
     }
+}
+
+/// What there is to do on this stage, for whoever wants to read it again: its name, the task, and how far that is.
+pub fn objective(rules: &Rules) -> Option<([&'static str; 2], Option<String>)> {
+    let coop = rules.coop.as_ref()?;
+    let is_open = coop.opened.is_some_and(|at| at > coop.since);
+    Some((task(rules.level, coop.stage), next(rules, coop).or(is_open.then(|| "The way on is open!".into()))))
 }
 
 /// What the targets of a stage are called: one, and several of them.
@@ -223,7 +232,7 @@ fn next(rules: &Rules, coop: &Coop) -> Option<String> {
             _ => format!("The lift is {share}% charged"),
         });
     }
-    if let Some(line) = coop.line.as_ref().filter(|l| l.missing() > 0) {
+    if let Some(line) = rules.hazards.line.as_ref().filter(|l| l.missing() > 0) {
         return Some(match line.missing() { 1 => "1 socket needs a power cell".into(), n => format!("{n} sockets need a power cell") });
     }
     if let Some(overseer) = &coop.overseer {
@@ -387,7 +396,7 @@ pub fn draw(
         let colour = if share > 0.5 { rgb(150, 232, 110) } else if share > 0.25 { rgb(255, 196, 60) } else { rgb(255, 84, 62) };
         thick_bar(&mut canvas, above.at(spot + Vec2::Y * 1.2, 1.3), Vec2::new(above.wide(spot) * 2.4, 18.0), share, lit(colour));
     }
-    for (npc, (_, spot)) in rules.npcs.iter().zip(&spots.npcs) {
+    for (npc, spot) in &spots.walkers(rules) {
         let (high, colour) = match npc.kind {
             NpcKind::Alien => (1.62, rgb(150, 232, 110)),
             NpcKind::Raider | NpcKind::Brute | NpcKind::Pirate | NpcKind::Gunner | NpcKind::Skeleton | NpcKind::Whelp | NpcKind::Outlaw | NpcKind::Bandit | NpcKind::Raptor | NpcKind::Spitter | NpcKind::Soldier | NpcKind::Mouse | NpcKind::Sawbot | NpcKind::Drone | NpcKind::Crab | NpcKind::Jelly | NpcKind::Gremlin | NpcKind::Buzzard | NpcKind::Clown | NpcKind::Hound if npc.fallen.is_some() || npc.is_entering(rules.now) || npc.health >= npc.max_health => continue,
@@ -405,7 +414,21 @@ pub fn draw(
             NpcKind::Buzzard => (1.45, rgb(255, 140, 110)),
             NpcKind::Clown => (1.62, rgb(255, 196, 60)),
             NpcKind::Hound => (1.20, rgb(120, 210, 255)),
-            NpcKind::Rabbit => continue,
+            NpcKind::Rabbit => {
+                // Everybody should know what the wand has done.
+                let age = (rules.now - npc.since) as f32 / RABBIT_MS;
+                if age < 1.0 {
+                    let (at, scale) = (above.at(*spot, 2.3 + 0.6 * age), 0.56);
+                    let (text, font) = ("Rabbit!", &fonts.plain);
+                    let left = at.x - font.width(text) * scale / 2.0;
+                    let alpha = ((1.0 - age) * 4.0).min(1.0);
+                    for (x, y) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
+                        font.draw_scaled(&mut canvas, text, left + x, at.y + y, scale, [0.06, 0.0, 0.10, alpha]);
+                    }
+                    font.draw_scaled(&mut canvas, text, left, at.y, scale, [0.94 * light, 0.66 * light, light, alpha]);
+                }
+                continue;
+            }
             // Only if there is something to be told.
             NpcKind::Zombie if npc.health < npc.kind.health() => (1.22, rgb(178, 206, 120)),
             _ => continue,

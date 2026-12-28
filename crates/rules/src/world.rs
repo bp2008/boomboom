@@ -1,6 +1,6 @@
 use crate::{
-    Bots, Coop, Dir, Experiments, Feast, Floor, Item, ItemKind, Level, Morsel, Npc, Offset, Player, PlayerInput, Pos, Rates, Rng, Spray, Stopwatch,
-    Shot, Storm, Strike, TICK_MS, Terrain, Thing, Werewolf, coop, exact_step_delay, path, step_delay,
+    Bots, Coop, Dir, Experiments, Feast, Floor, Guess, Item, ItemKind, Level, Morsel, Npc, Offset, Player, PlayerInput, Pos, Rates, Rng, Spray, Stopwatch,
+    Hazards, Shot, Storm, Strike, TICK_MS, Terrain, Thing, Werewolf, arena, coop, exact_step_delay, path, step_delay,
 };
 
 /// How long an explosion stays at each strength on its way down to nothing.
@@ -111,6 +111,8 @@ pub struct Square {
     pub belt: Option<Dir>,
     /// Bubbles rise there, on a level under water. See temple.rs.
     pub has_air: bool,
+    /// What an arena is built around. No earthquake moves it, and nothing gets through its floor.
+    pub is_fixed: bool,
 }
 
 impl Square {
@@ -134,6 +136,7 @@ impl Square {
             has_piece: false,
             belt: None,
             has_air: false,
+            is_fixed: false,
         }
     }
     pub fn is_burning(&self) -> bool {
@@ -594,6 +597,10 @@ impl Level {
             Level::ToyCoop if stage == 1 => Sound::FootstepsGrass,
             Level::PirateCoop | Level::DragonCoop | Level::TrainCoop | Level::ToyCoop | Level::FactoryCoop | Level::TempleCoop => Sound::FootstepsTile,
             Level::Temple | Level::Retro | Level::BoomBoom => Sound::FootstepsTile,
+            _ => match self.origin() {
+                Some((level, stage)) => level.footstep(stage),
+                None => Sound::FootstepsTile,
+            },
         }
     }
 }
@@ -642,6 +649,8 @@ pub struct World {
     pub(crate) next_feast: Option<usize>,
     /// Which stage it is, and what else there is only where everybody is on the same side.
     pub coop: Option<Coop>,
+    /// What goes on by itself. See arena.rs.
+    pub hazards: Hazards,
     /// So long everything stands still, in milliseconds.
     pub pause: i64,
     pub experiments: Experiments,
@@ -651,6 +660,8 @@ pub struct World {
     pub(crate) next_npc_id: u32,
     /// What happened during the last step.
     pub events: Vec<Event>,
+    /// Only where a round is shown before it is certain. See guess.rs.
+    pub(crate) guess: Guess,
     pub tally: Tally,
     pub(crate) rng: Rng,
     pub(crate) squares: Vec<Square>,
@@ -708,6 +719,12 @@ impl World {
             Some((squares, spawns, coop)) => (squares, spawns, Some(coop)),
             None => (squares, spawns, None),
         };
+        let mut squares = squares;
+        let hazards = match &coop {
+            Some(coop) => coop.hazards(0),
+            None if level.is_arena() => arena::build(level, &mut squares, (width, height), &spawns, &mut rng),
+            None => Hazards::default(),
+        };
 
         let mut world = World {
             level,
@@ -736,12 +753,14 @@ impl World {
             feast: None,
             next_feast: None,
             coop,
+            hazards,
             pause: 0,
             experiments,
             rates,
             bots,
             next_npc_id: 0,
             events: vec![],
+            guess: Guess::default(),
             tally: Tally {
                 appeared: [0; ITEMS],
                 players: vec![Deeds::default(); players],
@@ -758,6 +777,9 @@ impl World {
         };
         world.open_eyes();
         world.furnish();
+        if level.is_arena() {
+            world.hide_relics();
+        }
         world
     }
 
@@ -771,6 +793,12 @@ impl World {
     pub fn step(&mut self, inputs: &[PlayerInput]) {
         self.now += TICK_MS;
         self.events.clear();
+        self.guess.clear();
+        for i in 0..self.players.len().min(inputs.len()) {
+            if inputs[i].quits && !self.players[i].is_gone && !self.players[i].is_boss() {
+                self.take_out(i);
+            }
+        }
         if self.pause > 0 {
             self.pause -= TICK_MS;
             return self.shift_all(TICK_MS);
@@ -800,7 +828,9 @@ impl World {
                 continue;
             }
             let input = self.input_of(i, inputs);
+            self.guess.acts = Some(i);
             self.update_player(i, &input);
+            self.guess.acts = None;
         }
         self.update_angel();
         self.update_rockets();
@@ -821,18 +851,20 @@ impl World {
         self.count_eyes();
         self.begin_feast();
         self.update_coop();
+        self.update_hazards();
     }
 
     /// Whether anything of the graveyard or the experiments can happen at all.
     pub(crate) fn has_news(&self) -> bool {
-        matches!(self.level, Level::Graveyard | Level::Planet) || self.level.is_coop() || self.experiments != Experiments::NONE
+        matches!(self.level, Level::Graveyard | Level::Planet) || self.level.is_coop() || self.level.is_arena() || self.experiments != Experiments::NONE
     }
 
     // --- Looking at the board --------------------------------------------------------------------
 
     /// What it sounds like to walk here.
     pub(crate) fn footstep(&self) -> Sound {
-        self.level.footstep(self.coop.as_ref().map_or(0, |c| c.stage))
+        let (level, stage) = self.place();
+        level.footstep(stage)
     }
 
     fn index(&self, p: Pos) -> Option<usize> {
@@ -900,7 +932,7 @@ impl World {
         self.square(p).is_some_and(|s| s.fires > 0)
     }
     pub(crate) fn has_player(&self, p: Pos) -> bool {
-        self.players.iter().any(|pl| pl.pos == p)
+        self.players.iter().any(|pl| pl.pos == p && !pl.is_gone)
     }
     /// Rolling and line bombs stop at blocks, bombs, players and items.
     pub(crate) fn bomb_can_enter(&self, p: Pos) -> bool {
@@ -912,7 +944,11 @@ impl World {
     }
 
     pub(crate) fn sound(&mut self, sound: Sound) {
-        self.events.push(Event::Sound(sound));
+        if let Some(i) = self.guess.acts.filter(|i| self.is_guessed(*i)) {
+            self.guess.doubtful.push((i, Event::Sound(sound)));
+        } else {
+            self.events.push(Event::Sound(sound));
+        }
     }
 
     // --- Board -----------------------------------------------------------------------------------
@@ -955,11 +991,13 @@ impl World {
         }
     }
 
+    /// In a co-op level the dead neither have a disease nor catch one, as the others have to get past them.
     fn spread_disease(&mut self) {
+        let is_coop = self.level.is_coop();
         for i in 0..self.players.len() {
-            if self.players[i].is_sick() {
+            if self.players[i].is_sick() && !self.players[i].is_gone {
                 for j in 0..self.players.len() {
-                    if j != i && self.touching(i, j) {
+                    if j != i && self.touching(i, j) && (!is_coop || self.players[j].is_alive()) {
                         self.players[j].infect(self.now);
                     }
                 }
@@ -968,6 +1006,9 @@ impl World {
     }
 
     pub(crate) fn take_banana_peel(&mut self, p: Pos) -> bool {
+        if self.square(p).is_some_and(|s| s.banana_peel) && self.guess.acts.is_some_and(|i| self.waits_for(i)) {
+            return false;
+        }
         std::mem::take(&mut self.square_mut(p).banana_peel)
     }
 
@@ -1083,6 +1124,9 @@ impl World {
         if self.is_time_stopped() && self.stopwatch.as_ref().is_some_and(|w| w.owner == i) || self.players[i].is_rising(now) || self.is_safe(i) {
             return;
         }
+        if self.waits_for(i) {
+            return;
+        }
         let p = &mut self.players[i];
         if way == Some(p.facing.opposite()) && p.has_hugger(now) {
             p.alien = None;
@@ -1090,6 +1134,8 @@ impl World {
         }
         let p = &mut self.players[i];
         let amount = if p.is_ghostly(now) { p.half_of(amount) } else { amount };
+        // Rabbits are small.
+        let amount = if p.is_rabbit(now) { 2 * amount } else { amount };
         p.health = (p.health - amount).max(0);
         let sound = match (p.is_werewolf(), p.health) {
             _ if p.is_boss() => Sound::BossHurt,
@@ -1120,11 +1166,37 @@ impl World {
         self.drop_relic(i);
         self.put_down(i);
         if self.level.is_coop() {
+            self.players[i].sick_since = None;
             // Nobody else has their detonator, and the others still need the way.
             for bomb in 0..self.bombs.len() {
                 if self.bombs[bomb].owner == i && self.bombs[bomb].explodes_at.is_none() {
                     self.set_fuse(bomb, ItemKind::None);
                 }
+            }
+        }
+    }
+
+    /// Somebody has left the game, and so does their player: at once, and without a body. The others get what everybody
+    /// may need, and nobody has to wait for bombs that only they could set off.
+    pub(crate) fn take_out(&mut self, i: usize) {
+        let now = self.now;
+        // During a feast, everybody comes back from what was before it.
+        if let Some(feast) = &mut self.feast {
+            feast.saved.take_out(i);
+        }
+        let died = &mut self.tally.players[i].died_at;
+        *died = died.or(Some(now));
+        let p = &mut self.players[i];
+        let was_alive = p.is_alive();
+        (p.is_gone, p.health, p.fell, p.alien, p.sick_since, p.dash, p.claws, p.undead) = (true, 0, None, None, None, None, None, None);
+        p.drop_wishes();
+        if was_alive && self.feast.is_none() {
+            self.drop_relic(i);
+            self.put_down(i);
+        }
+        for bomb in 0..self.bombs.len() {
+            if self.bombs[bomb].owner == i && self.bombs[bomb].explodes_at.is_none() {
+                self.set_fuse(bomb, ItemKind::None);
             }
         }
     }
@@ -1266,7 +1338,7 @@ impl World {
 
     pub(crate) fn kick_bomb(&mut self, at: Pos, dir: Dir, strength: u32) -> bool {
         let Some(id) = self.square(at).and_then(|s| s.bomb) else { return false };
-        if !self.bomb_can_enter(at + dir) {
+        if !self.bomb_can_enter(at + dir) || self.guess.acts.is_some_and(|i| self.waits_for(i)) {
             return false;
         }
         let i = self.bombs.iter().position(|b| b.id == id).expect("the board only refers to live bombs");
@@ -1634,7 +1706,9 @@ impl World {
                 let pos = Pos::new(x, y);
                 let empty = Item::new(ItemKind::None, self.now);
                 let sq = self.square_mut(pos);
-                sq.tile = Tile::Empty;
+                if sq.terrain != Terrain::Deep {
+                    sq.tile = Tile::Empty;
+                }
                 if sq.item.kind != ItemKind::WerewolfHead {
                     sq.item = empty;
                 }
@@ -1685,10 +1759,10 @@ impl World {
                 let a = Pos::new(x, y);
                 let tx = self.rng.below(self.width as u32) as i32;
                 let b = Pos::new(tx, self.rng.below(self.height as u32) as i32);
-                if a == b {
+                let (ia, ib) = (self.index(a).unwrap(), self.index(b).unwrap());
+                if a == b || self.squares[ia].is_fixed || self.squares[ib].is_fixed {
                     continue;
                 }
-                let (ia, ib) = (self.index(a).unwrap(), self.index(b).unwrap());
                 self.squares.swap(ia, ib);
                 let swap = |p: &mut Pos| {
                     if *p == a {
@@ -1769,6 +1843,7 @@ impl World {
             self.write_wolf(out);
             self.write_news(out);
             self.write_coop(out);
+            self.write_hazards(out);
             self.write_threats(out);
         }
     }

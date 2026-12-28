@@ -111,7 +111,7 @@ Levels where all players are on the same side, against others who walk by themse
 
 **40. The canyon.**  A tyrannosaur comes after everybody from the left, faster if they are far ahead.  Whatever it gets to is gone, and its bite does 34 damage.  A bomb right in front of its nose holds it up for 2.6 seconds, but not again for the next 6.
 
-**41. The tyrant** is three tiles wide and walks on the board.  It runs at whoever is in line with it, which red marks show, through blocks and pillars.  Only large basalt rocks stop it.  Then it is dazed for 4.6 seconds, and everything hurts it twice as much.  The volcano behind it throws stones.
+**41. The tyrant** is three tiles wide and walks on the board.  It runs at whoever is in line with it, which red marks show, through blocks and pillars.  Only large basalt rocks stop it.  Then it is dazed for 4.6 seconds, and everything hurts it twice as much.  The volcano behind it throws stones, and raptors and spitters come to its help every few seconds.
 
 ## Toy Room Coop
 
@@ -169,7 +169,7 @@ Levels where all players are on the same side, against others who walk by themse
 
 **61. The carousel** has two rings that turn against each other.  Whenever the music stops, everybody needs a seat within four seconds, before the clowns take them.  Seats are the tiles in the light.  Whoever stands gets hurt, and after five good rounds the way is open.
 
-**62. The big top.**  The ringmaster hides in one of several hats, which change places faster and faster.  Blow up the right one, and he lies there for 7.5 seconds.  The wrong one makes him laugh.  The treasure is the **Magic Wand**: it turns the first enemy ahead into a rabbit for 6.5 seconds, or opens a block, up to eight tiles away and every 4 seconds.  The rules are in `carnival.rs`, the places in `fairground.rs`, whoever lives there in `showfolk.rs`, and the songs in `crates/music/src/carnival.rs`.
+**62. The big top.**  The ringmaster hides in one of several hats, which change places faster and faster.  Blow up the right one, and he lies there for 7.5 seconds.  The wrong one makes him laugh.  The treasure is the **Magic Wand**: it turns the nearest enemy into a rabbit for 6.5 seconds, up to eight tiles away in any direction, whatever is in between.  The rabbit hurts nobody and leaves an item behind.  If nobody is there, or a boss is straight ahead, the magic flies ahead instead, hurts the boss or opens a block.  All of this every 4 seconds.  The rules are in `carnival.rs`, the places in `fairground.rs`, whoever lives there in `showfolk.rs`, and the songs in `crates/music/src/carnival.rs`.
 
 ## After the first evening with people
 
@@ -181,16 +181,30 @@ Levels where all players are on the same side, against others who walk by themse
 
 | Level | 2 | 4 | 8 |
 |---|---|---|---|
-| Skull Cove | 4 | 5 | 2 |
-| Dragon's Keep | 6 | 7 | 7 |
-| Midnight Express | 7 | 4 | 6 |
-| Lost Valley | 4 | 6 | 4 |
-| Toy Room | 6 | 8 | 5 |
-| Robot Works | 8 | 8 | 6 |
-| Sunken Temple | 6 | 7 | 5 |
-| Sky Harbor | 3 | 7 | 5 |
-| Crooked Carnival | 8 | 8 | 6 |
+| Skull Cove | 4 | 5 | 3 |
+| Dragon's Keep | 5 | 7 | 8 |
+| Midnight Express | 5 | 4 | 6 |
+| Lost Valley | 3 | 6 | 5 |
+| Toy Room | 8 | 8 | 6 |
+| Robot Works | 6 | 8 | 6 |
+| Sunken Temple | 6 | 6 | 6 |
+| Sky Harbor | 4 | 7 | 4 |
+| Crooked Carnival | 5 | 8 | 8 |
 
 **66. What is there to stay.**  Each stage has a single model for all blocks of one tile that nothing can break: a square one with a symbol on it.  Those of several tiles are large things that nobody would mistake for a crate.  They are in `crates/game/src/scene/bulwarks.rs`.  For whoever still can't tell, "Outline Unbreakable Blocks" in the pause menu and under "Graphics" draws a box around each, in both looks.  It is off at first, and in `outline.rs`.
 
 **67. Around the board** things stand in rows and pairs instead of anywhere, nothing lies on rails or in walls any more, and all of it stays where it is when a replay is dragged.
+
+## After the second evening
+
+**68. Enemies that did nothing.**  Whelps, drones and jellies never got a target when they came by themselves, so they stayed where they were.  Clowns almost always missed, and whoever stood right beside a gunner was safe.  Now all of them come after somebody and hurt them, which a test checks for each kind.  `cargo run --release -p boomboom-replay --example foes -- FILE...` reads recordings and shows how far each kind of enemy went on each stage, how often it attacked, and how much of that hit.
+
+**69. Where one can walk.**  The ground is darker wherever nobody can go, right up to the edges of the tiles, whatever the shape of an island or a deck is.  That goes for the tiles below large things as well.  A test compares the size of those things with the tiles that they take.
+
+**70. Ways out** have a green line around them from the beginning.  Once they are open, light rises from it.  A Resurrection that lies somewhere has a beam of golden light above it.  Both are in `beacons.rs`, and the classic look has simple ones.
+
+**71. What there is to do** can be read again on the pause screen, together with how much of it is left.  Special weapons say what they do for five seconds when somebody picks them up.
+
+**72. The dead** don't keep a disease on co-op levels, and don't give it to anybody.
+
+**73. Places for everybody against everybody.**  One place of each co-op level is an ordinary level as well, together with its weapon.  [new-arenas.md](new-arenas.md) says how.

@@ -4,6 +4,7 @@ use super::{
     creatures,
     fx::{EMBER, FROST, Fx, PORTAL},
     kit::{Kit, Metal, turn_along},
+    playthings,
     stage::{REACH, Stage, is_anew, solid, turn_between},
 };
 use crate::round::Round;
@@ -220,7 +221,7 @@ fn wear(b: &mut ChildSpawnerCommands, kit: &Kit, clothes: &super::kit::Clothes, 
     let (props, painted) = (&kit.ideas.perils, &kit.ideas.painted);
     // Hats are made for a head that is smaller, with its middle at 0.15.
     let hat = |size: f32, y: f32| Transform::from_xyz(0.0, 0.68 - 0.15 * size + y, -0.01).with_scale(Vec3::splat(size));
-    match level {
+    match level.origin().map_or(level, |(level, _)| level) {
         Level::PirateCoop => {
             b.spawn(solid(&props.bandana, &clothes.trim, hat(1.36, 0.03)));
             // On top of that, as nobody can have too many hats.
@@ -300,7 +301,7 @@ pub fn follow(
         *shown = Some(this);
         // See [`super::invaders`] for the boss.
         for (i, spot) in spots.players.iter().enumerate().filter(|(i, _)| !rules.players[*i].is_boss()) {
-            let has_ideas = rules.experiments.count() > 0 || rules.level.is_coop() || matches!(rules.level, Level::Graveyard | Level::Planet);
+            let has_ideas = rules.experiments.count() > 0 || rules.level.is_coop() || rules.level.is_arena() || matches!(rules.level, Level::Graveyard | Level::Planet);
             spawn(&mut commands, &stage, &kit, i, round.slot(i).unwrap_or(0), *spot, rules.level, has_ideas);
         }
         return;
@@ -313,7 +314,7 @@ pub fn follow(
         // Time may have stopped for all but one.
         let dt = if rules.stopwatch.as_ref().is_some_and(|w| w.owner == p.index) { stage.own_dt } else { stage.dt };
         // See [`super::beast`] and [`super::creatures`].
-        p.hidden = player.is_werewolf() || (rules.feast.is_some() && player.is_alive()) || rules.is_left_behind(p.index);
+        p.hidden = player.is_werewolf() || (rules.feast.is_some() && player.is_alive()) || (player.is_rabbit(rules.now) && player.is_alive()) || rules.is_left_behind(p.index);
         visibility.set_if_neq(if p.hidden { Visibility::Hidden } else { Visibility::Inherited });
         if p.hidden {
             (p.spot, p.health, p.torch) = (target, player.health, 0.0);
@@ -411,6 +412,11 @@ pub fn follow(
             turn = Quat::from_rotation_y(0.35) * Quat::from_rotation_x(-PI / 2.0 * p.fallen);
             // Laid out in the middle of the tile, head at the far side.
             at += Vec3::new(0.0, 0.24, 0.42) * p.fallen;
+        } else if player.is_bubbled(rules.now) {
+            // Turns slowly in there, see [`playthings`].
+            let id = playthings::floater(p.index);
+            turn = Quat::from_euler(EulerRot::YXZ, stage.clock * 1.3 + p.index as f32, 0.5 * (stage.clock * 1.7).sin(), 0.4 * (stage.clock * 1.1).cos());
+            at.y += playthings::rises(stage.clock, id);
         } else if cheers(rules, p.index) {
             at.y += (stage.clock * 7.0).sin().abs() * 0.4;
             turn = Quat::from_rotation_y((stage.clock * 3.5).sin() * 0.6);

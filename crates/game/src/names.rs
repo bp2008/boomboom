@@ -2,17 +2,17 @@
 //! or by picking one of the names that have played here. On top of the players' screen.
 
 use crate::{
-    canvas::{Canvas, Font, Fonts, Rgba, WHITE},
+    canvas::{Canvas, Fonts, Rgba, WHITE},
     input::{Input, Press},
     menu::Menu,
-    players::{Hand, Keys, PATIENCE, Source, slot_of},
-    pointers::{boxed, colour},
+    players::{Hand, Keys, PATIENCE, Source},
     round::Round,
     settings::Settings,
+    ui::{self, DIM, FAINT, PALE, SMALL, TEXT, WARN, write},
 };
 use bevy::prelude::*;
 use boomboom_net::{LONGEST_NAME, PlayerName, is_allowed};
-use boomboom_rules::Dir;
+use boomboom_rules::{Dir, MAX_PLAYERS};
 
 /// The letters on the screen, with what the button says that leads to them. A keyboard can also type
 /// those that are not here.
@@ -35,6 +35,7 @@ enum Key {
     /// More letters.
     Page,
     Done,
+    Cancel,
     /// One of the names that have played here.
     Known(usize),
     Nobody,
@@ -50,6 +51,8 @@ pub enum Answer {
 pub struct Naming {
     /// Whose name it is.
     pub source: Source,
+    /// Where they are, as everybody knows it.
+    slot: Option<usize>,
     text: String,
     /// The name is the one from before, and typing starts a new one.
     is_old: bool,
@@ -76,7 +79,8 @@ impl Key {
             Key::Space => cell(465.0, 384.0, 237.0, 82.0),
             Key::Erase => cell(710.0, 384.0, 237.0, 82.0),
             Key::Page => cell(955.0, 384.0, 237.0, 82.0),
-            Key::Done => cell(220.0, 284.0, 972.0, 82.0),
+            Key::Done => cell(465.0, 284.0, 727.0, 82.0),
+            Key::Cancel => cell(220.0, 284.0, 237.0, 82.0),
             Key::Known(i) => cell(1240.0, 812.0 - 62.0 * i as f32, 460.0, 56.0),
             Key::Nobody => cell(1240.0, 284.0, 460.0, 82.0),
         }
@@ -84,10 +88,11 @@ impl Key {
 }
 
 impl Naming {
-    pub fn new(source: Source, input: &Input, settings: &Settings, now: f32) -> Self {
+    pub fn new(source: Source, slot: Option<usize>, input: &Input, settings: &Settings, now: f32) -> Self {
         let name = input.name(source);
         let mut naming = Naming {
             source,
+            slot,
             text: name.to_string(),
             is_old: true,
             selected: Key::Done,
@@ -126,7 +131,7 @@ impl Naming {
 
     fn keys(&self, known: usize) -> Vec<Key> {
         let letters = (0..PAGES[self.page].1.chars().count()).map(Key::Letter);
-        let others = [Key::Shift, Key::Space, Key::Erase, Key::Page, Key::Done, Key::Nobody];
+        let others = [Key::Shift, Key::Space, Key::Erase, Key::Page, Key::Cancel, Key::Done, Key::Nobody];
         letters.chain(others).chain((0..known).map(Key::Known)).collect()
     }
 
@@ -216,6 +221,11 @@ impl Naming {
                 self.selected = Key::Done;
             }
             Press::Item => self.erase(),
+            // The button that starts games also ends typing, as it does everywhere else.
+            Press::Menu if hand == Hand::Source(self.source) && self.source.is_pad() => {
+                self.selected = Key::Done;
+                return self.choose(&known, input);
+            }
             Press::Menu => return Some(Answer::Cancel),
             Press::Click => {
                 self.selected = self.mouse.and_then(|at| self.under(at, known.len()))?;
@@ -236,6 +246,7 @@ impl Naming {
             Key::Page => self.page = (self.page + 1) % PAGES.len(),
             Key::Known(i) => return known.get(i).map(|name| Answer::Name(*name)),
             Key::Nobody => return Some(Answer::Name(PlayerName::default())),
+            Key::Cancel => return Some(Answer::Cancel),
             Key::Done => {
                 let name = PlayerName::new(&self.text);
                 match self.other(&name, input) {
@@ -247,74 +258,64 @@ impl Naming {
         None
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, fonts: &Fonts, input: &Input, settings: &Settings) {
+    /// `colours` are those of the slots.
+    pub fn draw(&self, canvas: &mut Canvas, fonts: &Fonts, input: &Input, settings: &Settings, colours: [Rgba; MAX_PLAYERS]) {
         let corner = canvas.corner();
         let shifted = |r: Rect| Rect::from_corners(r.min + corner, r.max + corner);
         let font = &fonts.plain;
-        let own = colour(slot_of(&input.seats, self.source));
-        let edge: Rgba = [0.35, 0.36, 0.5, 1.0];
+        let own = self.slot.map_or(PALE, |slot| colours[slot]);
         let (width, height) = (canvas.size.x, canvas.size.y);
         canvas.fill(0.0, 0.0, width, height, [0.0, 0.0, 0.0, 0.7]);
-        boxed(canvas, shifted(PANEL), edge, [0.05, 0.05, 0.11, 1.0]);
-
-        let left = |canvas: &mut Canvas, text: &str, x: f32, middle: f32, width: f32, scale: f32, colour: Rgba| {
-            let scale = font.fit(text, width, scale);
-            font.draw_scaled(canvas, text, corner.x + x, corner.y + middle + font.cap * scale / 2.0, scale, colour);
-        };
-        let title = match slot_of(&input.seats, self.source).filter(|_| input.by_slot) {
+        ui::panel(canvas, shifted(PANEL));
+        let left = |canvas: &mut Canvas, text: &str, x: f32, middle: f32, width: f32, scale: f32, colour: Rgba| write(canvas, font, text, corner.x + x, width, corner.y + middle, 0.0, scale, colour);
+        let title = match self.slot {
             Some(slot) => format!("Who is Player {}?", slot + 1),
             None => format!("Who plays with {}?", self.source.name()),
         };
-        left(canvas, &title, FIELD.min.x, 914.0, FIELD.width(), 0.6, WHITE);
-        let grey = [0.62, 0.62, 0.7, 1.0];
-        left(canvas, "Has played here", Key::Known(0).place().min.x, 844.0, 460.0, 0.42, grey);
+        left(canvas, &title, FIELD.min.x, 914.0, FIELD.width(), 0.62, WHITE);
+        left(canvas, "Has played here", Key::Known(0).place().min.x, 844.0, 460.0, SMALL, DIM);
 
-        let field = shifted(FIELD);
-        boxed(canvas, field, own, [0.0, 0.0, 0.0, 1.0]);
+        ui::framed(canvas, shifted(FIELD), 14.0, 3.0, own, [0.015, 0.018, 0.045, 1.0]);
         let scale = font.fit(&"W".repeat(LONGEST_NAME), FIELD.width() - 90.0, 0.8);
         let text = if self.is_old { self.text.clone() } else { format!("{}_", self.text) };
-        let (text, shade) = if text.is_empty() { ("_".to_string(), WHITE) } else { (text, if self.is_old { grey } else { WHITE }) };
+        let (text, shade) = if text.is_empty() { ("_".to_string(), WHITE) } else { (text, if self.is_old { DIM } else { WHITE }) };
         left(canvas, &text, FIELD.min.x + 30.0, FIELD.center().y, FIELD.width() - 60.0, scale, shade);
 
         let known = self.known(input, settings);
+        if known.is_empty() {
+            left(canvas, "Nobody else yet", Key::Known(0).place().min.x, 784.0, 460.0, SMALL, FAINT);
+        }
         for key in self.keys(known.len()) {
             let area = shifted(key.place());
             let is_selected = key == self.selected;
-            let face = match key {
-                _ if is_selected => [0.24, 0.25, 0.42, 1.0],
-                Key::Shift if self.shift => [0.3, 0.3, 0.2, 1.0],
-                _ => [0.1, 0.11, 0.2, 1.0],
+            let (edge, face) = match key {
+                Key::Done => ([0.24, 0.48, 0.98, 1.0], [0.13, 0.36, 0.86, 1.0]),
+                Key::Shift if self.shift => ([0.98, 0.76, 0.26, 1.0], [0.3, 0.26, 0.12, 1.0]),
+                _ => ([0.27, 0.29, 0.46, 1.0], if is_selected { [0.2, 0.22, 0.4, 1.0] } else { [0.115, 0.125, 0.225, 1.0] }),
             };
             if is_selected {
-                // White around it, as some players are nearly black.
-                boxed(canvas, area.inflate(5.0), WHITE, own);
+                canvas.fill_round(area.inflate(5.0), 17.0, own);
             }
-            boxed(canvas, area, if is_selected { own } else { edge }, face);
+            ui::framed(canvas, area, 12.0, 2.0, edge, face);
             let text = match key {
                 Key::Letter(i) => self.letter(i).to_string(),
                 Key::Shift => "Shift".into(),
                 Key::Space => "Space".into(),
-                Key::Erase => "Erase".into(),
+                Key::Erase => "Backspace".into(),
                 Key::Page => PAGES[(self.page + 1) % PAGES.len()].0.into(),
                 Key::Done => "Done".into(),
+                Key::Cancel => "Cancel".into(),
                 Key::Known(i) => known[i].to_string(),
                 Key::Nobody => "No Name".into(),
             };
-            write_in(canvas, font, &text, area, if matches!(key, Key::Letter(_)) { 0.6 } else { 0.48 });
+            write(canvas, font, &text, area.min.x + 12.0, area.width() - 24.0, area.center().y, 0.5, if matches!(key, Key::Letter(_)) { 0.6 } else { TEXT }, WHITE);
         }
         let help = self.note.as_deref().unwrap_or(match self.source.is_pad() {
-            true => "Bomb button: choose.  Item button: erase.  Menu button: leave it as it was.",
+            true => "Bomb button: choose.  Item button: erase.  Menu button: done.",
             false => "Type a name and press Enter.  Escape leaves it as it was.",
         });
-        left(canvas, help, FIELD.min.x, 155.0, 1480.0, 0.44, if self.note.is_some() { WHITE } else { grey });
+        left(canvas, help, FIELD.min.x, 155.0, 1480.0, SMALL, if self.note.is_some() { WARN } else { DIM });
     }
-}
-
-/// In the middle of an area, and smaller if it does not fit.
-fn write_in(canvas: &mut Canvas, font: &Font, text: &str, area: Rect, scale: f32) {
-    let scale = font.fit(text, area.width() - 24.0, scale);
-    let at = Vec2::new(area.center().x - font.width(text) * scale / 2.0, area.center().y + font.cap * scale / 2.0);
-    font.draw_scaled(canvas, text, at.x, at.y, scale, WHITE);
 }
 
 /// Gives this name to somebody here. If somebody who does not play has it, they lose it.
@@ -397,7 +398,7 @@ mod tests {
         let (input, settings) = two();
         for page in 0..PAGES.len() {
             for known in [0, 3, KNOWN] {
-                let mut naming = Naming { page, ..Naming::new(WASD, &input, &settings, 0.0) };
+                let mut naming = Naming { page, ..Naming::new(WASD, None, &input, &settings, 0.0) };
                 let keys = naming.keys(known);
                 for (i, key) in keys.iter().enumerate() {
                     let area = key.place();
@@ -437,7 +438,7 @@ mod tests {
     #[test]
     fn names_are_typed() {
         let (input, settings) = two();
-        let mut naming = Naming::new(WASD, &input, &settings, 0.0);
+        let mut naming = Naming::new(WASD, None, &input, &settings, 0.0);
         type_text(&mut naming, &input, &settings, "  zoë\u{202e}  Müller-Lüdenscheidt");
         assert_eq!(naming.text, "zoë Müller-L");
         naming.press(&input, &settings, Hand::Desk, Press::Erase, 0.0);
@@ -450,7 +451,7 @@ mod tests {
     #[test]
     fn a_controller_can_spell() {
         let (input, settings) = two();
-        let mut naming = Naming::new(PAD, &input, &settings, 0.0);
+        let mut naming = Naming::new(PAD, None, &input, &settings, 0.0);
         let press = |naming: &mut Naming, press| naming.press(&input, &settings, Hand::Source(PAD), press, 0.0);
         // A, then b, as only the first one is a capital letter.
         press(&mut naming, Press::Bomb);
@@ -471,6 +472,19 @@ mod tests {
     }
 
     #[test]
+    fn a_controller_is_done_with_one_button() {
+        let (input, settings) = two();
+        let press = |naming: &mut Naming, hand, press| naming.press(&input, &settings, hand, press, 0.0);
+        let mut naming = Naming::new(PAD, Some(1), &input, &settings, 0.0);
+        type_text(&mut naming, &input, &settings, "Bo");
+        assert_eq!(press(&mut naming, Hand::Source(PAD), Press::Menu), Some(Answer::Name(PlayerName::new("Bo"))));
+        // Escape leaves everything as it was.
+        assert_eq!(press(&mut naming, Hand::Desk, Press::Menu), Some(Answer::Cancel));
+        naming.selected = Key::Cancel;
+        assert_eq!(press(&mut naming, Hand::Source(PAD), Press::Bomb), Some(Answer::Cancel));
+    }
+
+    #[test]
     fn known_names_can_be_picked_but_not_shared() {
         let (mut input, mut settings) = two();
         for name in ["Anna", "Ben", "Bea"] {
@@ -478,7 +492,7 @@ mod tests {
         }
         settings.scores.meet(PlayerName::new("Elsewhere"), false);
         give(&mut input, &mut settings, WASD, PlayerName::new("ben"));
-        let mut naming = Naming::new(PAD, &input, &settings, 0.0);
+        let mut naming = Naming::new(PAD, None, &input, &settings, 0.0);
         let show = |n: &Naming, i: &Input, s: &Settings| n.known(i, s).iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert_eq!(show(&naming, &input, &settings), ["Bea", "Anna"]);
         assert_eq!(naming.selected, Key::Known(0));
@@ -558,7 +572,7 @@ mod tests {
     #[test]
     fn a_mouse_that_lies_still_is_no_trouble() {
         let (input, settings) = two();
-        let mut naming = Naming::new(PAD, &input, &settings, 0.0);
+        let mut naming = Naming::new(PAD, None, &input, &settings, 0.0);
         let at = Key::Page.place().center();
         naming.point(at, 0);
         naming.point(at, 0);

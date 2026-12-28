@@ -6,7 +6,9 @@ use boomboom_rules::{Bots, Config, Experiments, ItemKind, Level, Loot, MAX_PLAYE
 
 pub const MAGIC: &[u8; 7] = b"BMBPLAY";
 /// Goes up when earlier versions of the game can no longer make sense of the file.
-pub const FORMAT: u8 = 1;
+///
+/// 2: players can leave in the middle of a round.
+pub const FORMAT: u8 = 2;
 
 /// The number of the alien egg among the item rates. It used to come right after the last item, wherever that was.
 const EGG: u8 = 255;

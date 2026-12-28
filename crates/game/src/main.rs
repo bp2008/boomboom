@@ -1,32 +1,42 @@
 //! BoomBoom. The rules live in their own library, crates/rules; this is everything around them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adapters;
 mod canvas;
 #[cfg(feature = "capture")]
 mod capture;
 mod classic;
+mod clipboard;
 mod clock;
 mod conditions;
 mod crash;
 mod eye;
+mod field;
 mod hud;
 mod input;
+mod lan;
 mod levels;
-mod marks;
 mod line;
+mod lounge;
+mod marks;
 mod menu;
 mod names;
 mod online;
 mod pickups;
 mod players;
 mod pointers;
+mod roster;
 mod record;
+mod relays;
 mod round;
 mod scene;
 mod settings;
 mod sound;
 mod theater;
+mod ui;
+mod visits;
 mod weapons;
+mod wire;
 
 use bevy::{
     prelude::*,
@@ -90,7 +100,7 @@ fn main() {
         .init_resource::<round::Round>()
         .init_resource::<eye::Eye>()
         .init_resource::<menu::Menu>()
-        .init_resource::<online::Online>()
+        .insert_resource(online::Online::new(visits::Visits::at(settings::data_folder().map(|f| f.join("visits.txt")))))
         .init_resource::<menu::Lights>()
         .init_resource::<pickups::Messages>()
         .init_resource::<record::Making>()
@@ -98,7 +108,7 @@ fn main() {
         .add_systems(
             Update,
             (
-                (canvas::measure, window_mode, swap_look, input::read, names::keep, menu::point, online::listen, theater::control, menu::control, round::play, theater::play, eye::follow, record::follow, online::tell).chain(),
+                (canvas::measure, window_mode, swap_look, input::read, names::keep, menu::point, online::listen, theater::control, menu::control, round::play, online::tell, theater::play, eye::follow, record::follow, online::stay_awake).chain(),
                 (sound::reconnect, sound::effects, sound::storm, sound::music, sound::pause).chain(),
                 scene::systems(),
                 (menu::move_lights, classic::draw, marks::draw, weapons::draw, pickups::follow, pickups::draw, theater::draw, menu::draw, canvas::flush).chain(),

@@ -13,7 +13,7 @@ use super::{
     land::{self, Relief},
     scenery::{self, LARGE},
     sky::{self, Mood},
-    theme::{self, Theme},
+    theme::{self, Model, Placed, Theme},
     tracks::{self, Tracks, Trail},
 };
 use crate::{conditions::Weather, eye::Eye, round::{Round, Spots}, settings::{Quality, Settings}};
@@ -462,6 +462,7 @@ pub fn follow(
     round: Res<Round>,
     settings: Res<Settings>,
     kit: Res<Kit>,
+    mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let Some(rules) = &round.rules else { return };
     let stage = &mut *stage;
@@ -480,7 +481,7 @@ pub fn follow(
         let outside = rules.squares().map(|(_, s)| s.is_outside).collect();
         let terrain = rules.squares().map(|(_, s)| s.terrain).collect();
         *stage = Stage { round: Some(round.number), seed: round.seed(), level, look, outside, terrain, mood, shadows, lamps, size, clock: stage.clock, began: stage.clock, dt: stage.dt, ..default() };
-        surround(&mut commands, stage, &kit, rules, settings.quality);
+        surround(&mut commands, stage, &kit, rules, settings.quality, &mut meshes);
         let kit = &*kit;
         let empty = |_| Spot { ground: Ground::Floor, built: None, eyes: None, item: None, peel: None, floor: None, morsel: None, fire: 0, beam: None };
         stage.spots = (0..size.0 * size.1).map(empty).collect();
@@ -989,22 +990,21 @@ fn share_shadows(claims: &mut [Claim], glows: &mut [Glow], dt: f32, is_first: bo
 }
 
 /// Everything around the board, and the ground.
-fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, rules: &Rules, quality: Quality) {
+fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, rules: &Rules, quality: Quality, meshes: &mut Assets<Mesh>) {
     let root = commands.spawn((Belongs, Transform::default())).id();
     stage.root = Some(root);
     let theme = &kit.themes[stage.look];
     // Each of its areas, where the board is no rectangle.
     let land = theme.scenery.as_ref().and_then(|s| s.land.as_ref());
-    let relief = land.map(|land| Relief::new(rules, land));
+    let mut fitted = theme.scenery.as_ref().and_then(|s| s.fit).map(|fit| fit(rules)).unwrap_or_default();
+    let made: Vec<Placed> = std::mem::take(&mut fitted.pieces).into_iter().map(|p| p.with_own(|m| kit.model(m, meshes))).collect();
+    let relief = land.map(|land| Relief::new(rules, land, &fitted));
     let shore = relief.as_ref().filter(|_| (4.0..6.0).contains(&kit.grounds[stage.look][1].look.x)).map(Relief::shore);
-    let areas = rules.coop.as_ref().map(|c| {
-        if let Some(relief) = &relief {
-            return relief.meshes();
-        }
+    let areas = relief.as_ref().map(Relief::meshes).or_else(|| rules.coop.as_ref().map(|c| {
         let all = [Some(c.field()), Some(c.start()), c.exit()].into_iter().flatten();
         let rects: Vec<Rect> = all.map(|a| Rect::new(a.from.x as f32, a.from.y as f32, a.to.x as f32 + 1.0, a.to.y as f32 + 1.0)).collect();
         expedition::floors(stage, &rects, theme.scenery.as_ref().map_or(0.2, |s| s.gap))
-    });
+    }));
     // The temple stands in water.
     let (floor, drop) = theme.scenery.as_ref().map_or((stage.half() + 0.16, 0.34), |s| (stage.half() + s.gap, s.drop));
     let (on, off) = (theme.floor.clone(), theme.ground.clone());
@@ -1028,11 +1028,12 @@ fn surround(commands: &mut Commands, stage: &mut Stage, kit: &Kit, rules: &Rules
         }
     });
     match &theme.scenery {
-        Some(s) if rules.coop.is_some() => {
+        Some(s) if rules.coop.is_some() || land.is_some() => {
             if let Some(land) = land {
                 land::furnish(commands, stage, root, rules, land);
             }
-            expedition::surround(commands, stage, root, s, relief.as_ref(), stage.seed, quality);
+            let pieces: Vec<Placed<&Model>> = s.pieces.iter().chain(&made).map(|p| p.with(&p.model)).chain(theme::apart(&fitted.spots).into_iter().map(|p| p.with(&s.stock[p.model]))).collect();
+            expedition::surround(commands, stage, root, s, &pieces, relief.as_ref(), stage.seed, quality);
         }
         Some(s) => scenery::surround(commands, stage, root, s, stage.seed, quality),
         None => terrace(commands, stage, kit, root, floor),

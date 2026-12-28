@@ -41,7 +41,7 @@ impl Gust {
 impl World {
     /// The one that blows, or that is about to.
     pub fn gust(&self) -> Option<&Gust> {
-        self.coop.as_ref()?.gust.as_ref().filter(|g| self.now < g.until)
+        self.hazards.gust.as_ref().filter(|g| self.now < g.until)
     }
     /// Whether something right beside this tile keeps this wind off.
     pub fn is_sheltered(&self, p: Pos, dir: Dir) -> bool {
@@ -58,10 +58,10 @@ impl World {
         if !self.level.is_high_up() || self.are_foes_held() {
             return;
         }
-        let Some(last) = self.coop.as_ref().map(|c| c.gust) else { return };
+        let last = self.hazards.gust;
         // The bird makes its own.
         let is_calm = self.roc().is_some();
-        let calm_since = last.map_or(self.coop.as_ref().map_or(now, |c| c.since), |g| g.until);
+        let calm_since = last.map_or(self.hazards.since, |g| g.until);
         if is_calm || now < calm_since + CALM_MS {
             return;
         }
@@ -72,7 +72,7 @@ impl World {
     }
     fn raise_wind(&mut self, dir: Dir, ms: i64) {
         let now = self.now;
-        self.coop.iter_mut().for_each(|c| c.gust = Some(Gust::new(dir, now, ms)));
+        self.hazards.gust = Some(Gust::new(dir, now, ms));
         self.sound(Sound::WindRises);
     }
 }
@@ -429,8 +429,7 @@ impl World {
 
 // --- Those who fly about ---------------------------------------------------------------------------
 
-/// How long a buzzard aims before it comes down, how long it is on its way, and how long it sits there after that.
-pub const SWOOPS_AFTER_MS: i64 = 800;
+/// How long a buzzard is on its way down, and how long it sits there after that.
 pub const SWOOPS_FOR_MS: i64 = 450;
 pub(crate) const SWOOP_MS: i64 = 90;
 pub const SITS_MS: i64 = 1_700;
@@ -449,7 +448,9 @@ impl World {
             }
             return;
         }
-        if n.attacks > 0 && now < n.last + SWOOPS_FOR_MS + SITS_MS {
+        let is_tired = n.attacks > 0 && now < n.last + SWOOPS_FOR_MS + SITS_MS;
+        // There is nothing to sit on beside the board.
+        if is_tired && self.square(n.pos).is_some_and(|s| !s.is_outside && s.terrain != crate::Terrain::Deep) {
             return;
         }
         let Some(prey) = self.nearest_player(n.pos, |i| self.players[i].is_human()).map(|i| self.players[i].pos) else { return };
@@ -457,8 +458,8 @@ impl World {
         let along = if x > 0 { Dir::Right } else { Dir::Left };
         let up = if y > 0 { Dir::Up } else { Dir::Down };
         let is_in_line = x == 0 || y == 0;
-        if n.offset == Offset::default() && is_in_line && (2..=5).contains(&prey.distance(n.pos)) {
-            (n.facing, n.aims_until) = (if x == 0 { up } else { along }, Some(now + SWOOPS_AFTER_MS));
+        if !is_tired && n.offset == Offset::default() && is_in_line && (2..=5).contains(&prey.distance(n.pos)) {
+            (n.facing, n.aims_until) = (if x == 0 { up } else { along }, Some(now + n.kind.aims_ms()));
             return;
         }
         // Into the same row or column first, whichever is closer, and away from whoever is right below it.
@@ -492,14 +493,20 @@ impl World {
         }
     }
 
+    /// Straight on, until it is level with somebody and turns towards them.
     fn swoop(&mut self, n: &mut Npc) {
+        if n.offset == Offset::default() {
+            let ways = Dir::ALL.into_iter().filter(|d| *d != n.facing.opposite());
+            let sees = |d: &Dir| (1..=3).any(|k| self.players.iter().any(|p| p.is_human() && p.pos == n.pos.step(*d, k)));
+            n.facing = ways.into_iter().find(sees).unwrap_or(n.facing);
+        }
         self.fly(n, n.facing, SWOOP_MS);
         let here = spot(n.pos, n.offset);
         let hit = (0..self.players.len()).find(|i| self.players[*i].is_alive() && crate::smooth::close(here, spot(self.players[*i].pos, self.players[*i].offset)));
         if let Some(i) = hit {
             // Once is enough. It lands where they are.
             n.leaps_until = self.now;
-            self.strike(i, 12 + (n.grade / 2).clamp(0, 7), n.facing);
+            self.strike(i, 10 + (n.grade / 2).clamp(0, 7), n.facing);
         }
     }
 
@@ -530,6 +537,7 @@ pub const HOOK_BACK_MS: i64 = 48;
 const HOOK: i32 = 14;
 /// Whoever was pulled needs a moment to get up again.
 const DAZED_MS: i64 = 900;
+const STUMBLES_MS: i64 = 250;
 
 /// What a hook on a rope has got hold of. The rules move it at once, and whoever draws it has time for that.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -542,6 +550,8 @@ pub struct Hook {
     pub since: i64,
     /// Which one it pulls over to them, and to which tile.
     pub takes: Option<(u32, Pos)>,
+    /// The same for another player, and from where.
+    pub drags: Option<(usize, Pos)>,
     /// Where it pulls them.
     pub reels: Option<Pos>,
 }
@@ -565,14 +575,15 @@ impl World {
     pub(crate) fn throw_hook(&mut self, i: usize, from: Pos, dir: Dir) {
         let now = self.now;
         let (mut at, mut last_free) = (from, from);
-        let (mut takes, mut reels) = (None, None);
+        let (mut takes, mut drags, mut reels) = (None, None, None);
+        let beside = if self.is_walkable(from + dir) { from + dir } else { from };
         for _ in 0..HOOK_REACH {
             let next = at + dir;
             let Some(sq) = self.square(next).filter(|s| !s.is_outside) else { break };
             let (is_deep, is_solid) = (sq.terrain == crate::Terrain::Deep, sq.tile != Tile::Empty);
             at = next;
             if let Some(id) = self.npcs.iter().find(|n| n.pos == at && n.kind.is_foe() && !n.is_entering(now)).map(|n| n.id) {
-                let place = if self.is_walkable(from + dir) { from + dir } else { from };
+                let place = beside;
                 takes = Some((id, place));
                 self.hurt_npcs(&|p, _| p == at, HOOK);
                 for n in self.npcs.iter_mut().filter(|n| n.id == id) {
@@ -588,6 +599,7 @@ impl World {
             let foe = (0..self.players.len()).find(|j| *j != i && self.players[*j].pos == at && self.players[*j].is_alive() && !self.are_friends(i, *j));
             if let Some(j) = foe {
                 self.harm_from(j, HOOK, Some(dir));
+                drags = Some((j, at)).filter(|_| self.players[j].is_alive() && !self.players[j].is_boss() && !self.is_safe(j));
                 break;
             }
             if self.has_thing(at) || is_solid && !is_deep {
@@ -603,7 +615,13 @@ impl World {
                 last_free = at;
             }
         }
-        let hook = Hook { owner: i, dir, from, to: at, since: now, takes, reels };
+        let hook = Hook { owner: i, dir, from, to: at, since: now, takes, drags, reels };
+        if let Some((j, _)) = drags {
+            let p = &mut self.players[j];
+            (p.pos, p.offset, p.trail) = (beside, Offset::default(), None);
+            p.drop_wishes();
+            p.freeze(now, hook.ends() - now + STUMBLES_MS);
+        }
         let p = &mut self.players[i];
         if let Some(to) = reels {
             (p.pos, p.offset, p.trail) = (to, Offset::default(), None);
@@ -612,7 +630,7 @@ impl World {
         } else {
             p.freeze(now, 160);
         }
-        self.sound(if takes.is_some() || reels.is_some() { Sound::GrapnelHolds } else { Sound::GrapnelFires });
+        self.sound(if takes.is_some() || drags.is_some() || reels.is_some() { Sound::GrapnelHolds } else { Sound::GrapnelFires });
         self.hooks.push(hook);
     }
 }
@@ -643,20 +661,17 @@ impl World {
 
 impl Coop {
     pub(crate) fn shift_sky(&mut self, by: i64) {
-        self.gust.iter_mut().for_each(|g| g.shift_times(by));
         self.roc.iter_mut().for_each(|r| r.shift_times(by));
     }
 }
 
 impl World {
     pub(crate) fn write_sky(&self, coop: &Coop, out: &mut impl FnMut(i64)) {
-        coop.gust.iter().for_each(|g| out(g.since * 4 + g.dir as i64));
         coop.flight.iter().for_each(|f| out(f.way * 100_000 + f.height));
         if let Some(r) = &coop.roc {
             for v in [i64::from(r.health), r.mood as i64, r.since, r.until, r.side as i64, i64::from(r.lane), i64::from(r.turn)] {
                 out(v);
             }
         }
-        self.hooks.iter().for_each(|h| out(h.since));
     }
 }

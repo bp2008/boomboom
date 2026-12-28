@@ -803,7 +803,10 @@ impl Level {
             Level::TempleCoop => Some(ItemKind::Trident),
             Level::SkyCoop => Some(ItemKind::Grapnel),
             Level::CarnivalCoop => Some(ItemKind::MagicWand),
-            _ => None,
+            _ => match self.origin() {
+                Some((level, _)) => level.relic(),
+                None => None,
+            },
         }
     }
 }

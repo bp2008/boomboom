@@ -108,10 +108,16 @@ pub struct Settings {
     pub window: (u32, u32),
     /// The host that was typed in last.
     pub address: String,
-    /// The relay server for online games, or [`SERVER`] if empty.
+    /// The relay servers that somebody has added, and which one is used. If empty, that is [`SERVER`].
+    pub relays: Vec<String>,
     pub server: String,
-    /// Whether games hosted there are listed for everybody.
-    pub is_public: bool,
+    /// Whether games of others were last looked for on the internet.
+    pub is_online_tab: bool,
+    /// Whether games hosted here take a password, and which one. It is kept even if they do not.
+    pub is_locked: bool,
+    pub password: String,
+    /// The network adapters that others can't join through.
+    pub adapters_off: Vec<String>,
     /// Names belong to the player slots, instead of what somebody plays with.
     pub names_by_slot: bool,
     /// Who was in each slot last.
@@ -121,8 +127,11 @@ pub struct Settings {
 /// In the file, instead of a time of day or weather.
 const RANDOM: &str = "random";
 
-/// The usual relay server. There is none yet, so everybody has to type one.
-pub const SERVER: &str = "";
+/// The usual relay server. The game only ever calls it that, and never shows where it is.
+pub const SERVER: &str = "bbrelay.bp2008.org";
+pub const DEFAULT_RELAY: &str = "Default Relay Server";
+/// More of their own don't fit on the screen.
+pub const MOST_RELAYS: usize = 5;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -152,8 +161,12 @@ impl Default for Settings {
             display: default(),
             window: (1280, 720),
             address: String::new(),
+            relays: vec![],
             server: String::new(),
-            is_public: true,
+            is_online_tab: false,
+            is_locked: false,
+            password: String::new(),
+            adapters_off: vec![],
             names_by_slot: false,
             slot_names: default(),
         }
@@ -288,7 +301,7 @@ impl Settings {
         let level = self.level.map_or(-1, |l| l as i32);
         let mut text = format!(
             "ties={}\nlevel={level}\nveteran={}\nsmooth_movement={}\noverscan={}\nshow_scores={}\nshow_held_items={}\nshow_item_names={}\nshow_outlines={}\nboard_width={}\nboard_height={}\n\
-             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\nonline_server={}\nlist_online_games={}\n",
+             display={}\nscene={}\nhigh_quality={}\nhdr={}\nwindow_width={}\nwindow_height={}\njoin_address={}\nonline_server={}\n",
             self.scores.ties,
             self.veteran,
             self.smooth,
@@ -306,9 +319,10 @@ impl Settings {
             self.window.0,
             self.window.1,
             self.address,
-            self.server,
-            self.is_public
+            self.server
         );
+        text += &format!("relay_servers={}\nlook_online={}\nhost_with_password={}\nhost_password={}\n", self.relays.join(" "), self.is_online_tab, self.is_locked, self.password);
+        text += &format!("network_adapters_off={}\n", self.adapters_off.join(" "));
         text += &format!("time_of_day={}\nweather={}\nnever_random={}\n", self.hour.map_or(RANDOM, Hour::key), self.weather.map_or(RANDOM, Weather::key), self.pool.text());
         text += &format!("sequential_levels={}\nnext_level={}\ncoop_levels={}\n", self.sequential, self.next_level, self.coop_levels.key());
         let on = Experiment::ALL.into_iter().filter(|e| self.experiments.has(*e)).map(Experiment::key).collect::<Vec<_>>();
@@ -383,7 +397,11 @@ impl Settings {
                 "display" => s.display = Display::ALL.into_iter().find(|d| d.key() == value.trim()).unwrap_or_default(),
                 "join_address" => s.address = value.trim().into(),
                 "online_server" => s.server = value.trim().into(),
-                "list_online_games" => read(value, &mut s.is_public),
+                "relay_servers" => s.relays = value.split_whitespace().map(String::from).collect(),
+                "look_online" => read(value, &mut s.is_online_tab),
+                "host_with_password" => read(value, &mut s.is_locked),
+                "host_password" => s.password = value.trim().into(),
+                "network_adapters_off" => s.adapters_off = value.split_whitespace().map(String::from).collect(),
                 "window_width" => read(value, &mut s.window.0),
                 "window_height" => read(value, &mut s.window.1),
                 "player" => {
@@ -400,6 +418,11 @@ impl Settings {
                 _ => {}
             }
         }
+        if !s.server.is_empty() && !s.relays.contains(&s.server) {
+            // Earlier versions knew only one.
+            s.relays.insert(0, s.server.clone());
+        }
+        s.relays.truncate(MOST_RELAYS);
         s.level = usize::try_from(level).ok().filter(|l| *l < Level::ALL.len());
         s.next_level %= Level::ALL.len();
         s.quality = if high { Quality::High } else { Quality::Low };
@@ -451,8 +474,20 @@ impl Settings {
         if self.sequential { Some(self.next_in_sequence()) } else { self.chosen_level() }
     }
 
+    /// The address of the relay server that is used. Not for the screen, see [`Settings::relay_name`].
     pub fn relay(&self) -> &str {
         if self.server.is_empty() { SERVER } else { &self.server }
+    }
+    pub fn relay_name(&self) -> &str {
+        if self.server.is_empty() { DEFAULT_RELAY } else { &self.server }
+    }
+    /// The addresses of all that can be chosen, the usual one first.
+    pub fn all_relays(&self) -> impl Iterator<Item = &str> + Clone {
+        std::iter::once(SERVER).chain(self.relays.iter().map(String::as_str))
+    }
+    /// What others need to get into games hosted here.
+    pub fn host_password(&self) -> Option<String> {
+        Some(self.password.trim().to_string()).filter(|p| self.is_locked && !p.is_empty())
     }
 
     /// The size of the board, made wide enough for this many players.
@@ -502,8 +537,12 @@ mod tests {
             display: Display::Window,
             window: (1000, 700),
             address: "192.168.1.5:26261".into(),
+            relays: vec!["other.example.com".into(), "relay.example.com:7".into()],
             server: "relay.example.com:7".into(),
-            is_public: false,
+            is_online_tab: true,
+            is_locked: true,
+            password: "tiger482 = 5".into(),
+            adapters_off: vec!["{4D36E972-E325-11CE-BFC1-08002BE10318}".into()],
             names_by_slot: true,
             slot_names: ["Anna", "", "", "Дмитро", "", "", "", "Ben 2"].map(PlayerName::new),
         };
@@ -512,18 +551,33 @@ mod tests {
     }
 
     #[test]
+    fn a_server_from_an_earlier_version_is_kept() {
+        let s = Settings::parse("online_server=relay.example.com\nlist_online_games=false\n");
+        assert_eq!((s.relays.as_slice(), s.relay(), s.relay_name()), (&["relay.example.com".to_string()][..], "relay.example.com", "relay.example.com"));
+        assert_eq!(Settings::parse(&s.text()), s);
+        // Where the usual one is does not get into the file either.
+        let s = Settings::parse("online_server=\n");
+        assert_eq!((s.relays.len(), s.relay(), s.relay_name()), (0, SERVER, DEFAULT_RELAY));
+        assert!(!s.text().contains(SERVER) && !DEFAULT_RELAY.contains(SERVER));
+        assert_eq!(s.host_password(), None);
+        assert_eq!(Settings { is_locked: true, password: " ".into(), ..default() }.host_password(), None);
+        assert_eq!(Settings { is_locked: true, password: "tiger482 ".into(), ..default() }.host_password().as_deref(), Some("tiger482"));
+    }
+
+    #[test]
     fn coop_levels_can_be_left_out_or_be_everything() {
         let coop = Level::ALL.iter().position(|l| l.is_coop()).unwrap();
+        let after = Level::ALL.iter().position(|l| l.is_arena()).unwrap();
         let mut s = Settings { level: Some(coop), sequential: true, next_level: coop, ..default() };
-        assert_eq!((s.chosen_level(), s.next_in_sequence()), (Some(coop), 0));
+        assert_eq!((s.chosen_level(), s.next_in_sequence()), (Some(coop), after));
         s.coop_levels = CoopLevels::Hidden;
-        assert_eq!((s.chosen_level(), s.next_in_sequence()), (None, 0));
+        assert_eq!((s.chosen_level(), s.next_in_sequence()), (None, after));
         s.coop_levels = CoopLevels::Only;
         assert_eq!((s.chosen_level(), s.next_in_sequence()), (Some(coop), coop));
         s.level = Some(2);
         assert_eq!(s.chosen_level(), None);
         // Through all of them, and then again.
-        for level in (coop..Level::ALL.len()).skip(1).chain([coop]) {
+        for level in (0..Level::ALL.len()).filter(|l| Level::ALL[*l].is_coop()).skip(1).chain([coop]) {
             s.advance_sequence();
             assert_eq!(s.next_in_sequence(), level);
         }
@@ -574,7 +628,9 @@ mod tests {
         let play = |s: &mut Settings, count: usize| -> Vec<usize> {
             (0..count).map(|_| (s.level_to_play().unwrap(), s.advance_sequence()).0).collect()
         };
-        assert_eq!(play(&mut s, 11), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]);
+        let versus: Vec<usize> = (0..Level::ALL.len()).filter(|l| !Level::ALL[*l].is_coop()).chain([0]).collect();
+        assert_eq!(play(&mut s, versus.len()), versus);
+        (0..Level::ALL.len()).filter(|l| Level::ALL[*l].is_arena()).for_each(|l| s.pool.toggle(Kind::Level, l));
         // Only those that "Random" may pick, and that can change at any time.
         for level in [0, 2, 3, 6] {
             s.pool.toggle(Kind::Level, level);

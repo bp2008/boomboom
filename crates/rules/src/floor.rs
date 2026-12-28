@@ -28,11 +28,15 @@ fn is_near_middle(offset: Offset) -> bool {
 impl World {
     /// A bomb goes through the floor.
     pub(crate) fn dig(&mut self, pos: Pos) {
+        if self.square(pos).is_some_and(|s| s.is_fixed) {
+            return;
+        }
         self.break_floor(pos);
         for dir in Dir::ALL {
             let at = pos + dir;
             let Some(sq) = self.square(at) else { continue };
             match (sq.tile, sq.floor) {
+                _ if sq.is_fixed => {}
                 (Tile::Barrier, _) | (_, Floor::Hole) => {}
                 (Tile::Empty, Floor::Cracked) => self.break_floor(at),
                 _ => self.square_mut(at).floor = Floor::Cracked,
@@ -81,6 +85,9 @@ impl World {
                 continue;
             }
             let hole = p.pos;
+            if self.waits_for(i) {
+                continue;
+            }
             self.sound(Sound::Fall);
             self.harm(i, FALL_DAMAGE);
             // If this is how they became a zombie, they have climbed out beside it already.

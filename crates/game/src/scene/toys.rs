@@ -2,15 +2,17 @@
 //! train on it, and what is at the bottom of the toy box. For whatever moves there see [`super::playthings`].
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{STILL, polar, v},
     pirates::CORNER,
     saurs::flow,
     shape::{Paint, Shape, lit, on_ball},
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Land, Placed, RawModel, Rubble, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Land, Placed, RawModel, Rubble, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
 };
 use bevy::prelude::*;
+use boomboom_rules::World as Rules;
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -294,46 +296,30 @@ fn matchbox() -> Shape {
     }
     s
 }
-/// Five by three: a book of fairy tales that lies open.
-fn open_book() -> Shape {
+/// Five by three: two large books with a globe on them. Nobody would think of walking over that.
+fn globe_on_books() -> Shape {
     let mut s = Shape::default();
-    s.brick(v(0.0, 0.05, 0.0), v(2.46, 0.05, 1.46), 0.02, STILL, Paint::ToyPurple, (0.1, 0.9));
-    let rise = |x: f32| 0.13 + 0.40 * ((x.abs() / 2.3 * PI * 0.92 + 0.12).sin()).max(0.0).powf(0.7);
-    for side in [-1.0f32, 1.0] {
-        s.sheet(18, 1, |u, t| {
-            let x = side * if side > 0.0 { u * 2.32 } else { (1.0 - u) * 2.32 };
-            v(x, rise(x), 1.36 - 2.72 * t)
-        }, |u, _, p, n| (Paint::Bone, (lit(0.35, 1.0, n) - 0.5 * (1.0 - p.x.abs() / 0.35).max(0.0) + 0.0 * u).clamp(0.0, 1.0)));
-        // The edges of all of its pages.
-        for z in [-1.0f32, 1.0] {
-            s.sheet(18, 5, |u, t| {
-                let u = if (side > 0.0) == (z > 0.0) { u } else { 1.0 - u };
-                let x = side * u * 2.32;
-                v(x, 0.10 + (rise(x) - 0.10) * t, z * 1.36)
-            }, |_, t, _, _| (Paint::Bone, 0.30 + 0.30 * ((t * 5.0) as i32 % 2) as f32));
-        }
-        s.brick(v(side * 2.31, 0.19, 0.0), v(0.012, 0.08, 1.35), 0.004, STILL, Paint::Bone, (0.2, 0.6));
+    let lying = |high: f32, turn: f32| Transform::from_xyz(0.0, high, 0.0).with_rotation(Quat::from_rotation_y(turn - PI / 2.0));
+    s.add(&book(v(1.26, 0.34, 2.44), Paint::ToyPurple), lying(0.34, 0.0));
+    s.add(&book(v(1.08, 0.26, 2.12), Paint::ToyBlue), lying(0.94, 0.05));
+    // A star on the cover, where one can see it.
+    star(&mut s, v(-1.35, 1.21, 0.15), Quat::from_rotation_x(-PI / 2.0), 0.42, Paint::ToyYellow);
+    s.turned(&[(0.0, 1.20), (0.46, 1.20), (0.42, 1.28), (0.12, 1.34), (0.07, 1.50), (0.0, 1.50)], 32, |_, _, _, n| (Paint::Walnut, lit(0.1, 1.0, n)));
+    let (at, r, lean) = (v(0.0, 2.10, 0.0), 0.58, Quat::from_rotation_z(-0.40));
+    // Land and sea, as in an old atlas, and snow at both ends.
+    s.sheet(48, 26, |u, t| {
+        let (a, b) = (if u >= 1.0 { 0.0 } else { u * TAU }, PI * (t - 0.5));
+        at + lean * (v(a.cos() * b.cos(), b.sin(), -a.sin() * b.cos()) * r)
+    }, |u, t, _, n| {
+        let a = u * TAU;
+        let land = (a * 2.0 + 0.6).sin() * (t * 7.0 + 0.4).cos() + 0.6 * (a * 3.0 - t * 9.0).sin() + 0.35 * (a * 7.0 + t * 13.0).cos();
+        (if !(0.09..0.91).contains(&t) { Paint::Petal } else if land > 0.28 { Paint::ToyGreen } else { Paint::ToyBlue }, lit(0.2, 1.0, n))
+    });
+    let bow: Vec<(Vec3, f32)> = (0..=24).map(|k| PI * (k as f32 / 24.0 - 0.5)).map(|a| (at + lean * (v(a.cos(), a.sin(), 0.0) * (r + 0.09)), 0.035)).collect();
+    s.tube(&bow, 8, |_, _| 1.0, |_, _, _, n| (Paint::Brass, lit(0.2, 1.0, n)));
+    for side in [-1.0, 1.0] {
+        s.ball(at + lean * (Vec3::Y * side * (r + 0.09)), Vec3::splat(0.06), STILL, 10, Paint::Brass, (0.3, 1.0));
     }
-    let flat = |x: f32| (Quat::from_rotation_x(-PI / 2.0), rise(x) + 0.02);
-    // Lines of text on one page, and on the other one a castle by moonlight.
-    for k in 0..8 {
-        let z = -0.95 + 0.27 * k as f32;
-        for (x, long) in [(-1.75, 0.38), (-1.05, 0.30 - 0.08 * (k % 3) as f32)] {
-            s.brick(v(x, rise(x) + 0.012, z), v(long, 0.008, 0.035), 0.002, STILL, Paint::Coal, (0.2, 0.6));
-        }
-    }
-    let (turn, high) = flat(1.2);
-    s.brick(v(1.2, high, 0.0), v(0.84, 0.012, 1.08), 0.004, STILL, Paint::Navy, (0.3, 0.9));
-    for (x, wide, tall) in [(-0.45, 0.15, 0.85), (0.0, 0.22, 1.15), (0.45, 0.15, 0.75)] {
-        s.brick(v(1.2 + x, high + 0.015, 0.95 - tall / 2.0), v(wide, 0.012, tall / 2.0), 0.003, STILL, Paint::ToyPurple, (0.4, 1.0));
-        let top = 0.95 - tall;
-        s.flat(&[v(1.2 + x - wide - 0.05, high + 0.03, top), v(1.2 + x + wide + 0.05, high + 0.03, top), v(1.2 + x, high + 0.03, top - 0.35)], Paint::ToyRed, 0.9);
-    }
-    for (x, z, size) in [(0.60, -0.80, 0.13), (-0.62, -0.35, 0.07), (0.70, -0.25, 0.06), (-0.35, -0.85, 0.06)] {
-        star(&mut s, v(1.2 + x, high + 0.03, z), turn, size, Paint::ToyYellow);
-    }
-    // A red ribbon to find the page again.
-    s.sheet(2, 12, |u, t| v(0.05 + 0.10 * u + 0.05 * (t * 6.0).sin(), rise(0.1) + 0.02 - 0.42 * ((t - 0.8) / 0.2).max(0.0), -1.0 + 2.55 * t), |_, _, _, n| (Paint::ToyRed, lit(0.5, 1.0, n.abs())));
     s
 }
 /// Two by two.
@@ -700,7 +686,7 @@ pub fn desk() -> Draft {
         gate: Some(gate),
         ..furniture(
             vec![deck(vec2(-4.6, -1.9), vec2(22.1, 21.0)), deck(vec2(24.0, -8.0), vec2(34.0, 26.0))],
-            vec![((3, 3), painted(cocoa())), ((3, 3), painted(piggy())), ((2, 3), painted(matchbox())), ((5, 3), painted(open_book()))],
+            vec![((3, 3), painted(cocoa())), ((3, 3), painted(piggy()).sized(v(1.36, 1.15, 1.08))), ((2, 3), painted(matchbox())), ((5, 3), painted(globe_on_books()))],
         )
     });
     around.drop = 6.0;
@@ -1106,6 +1092,52 @@ pub fn drafts() -> Vec<Draft> {
     vec![carpet(), toy_box()]
 }
 
+// --- Toy Room, for everybody against everybody ---------------------------------------------------
+
+fn on_the_carpet(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let behind = size.y + 2.7;
+    let mut spots = row(&[
+        thing(1, 2.4).scaled(0.92),
+        thing(2, 1.5),
+        thing(0, 1.9).scaled(0.92).turned(0.15),
+        thing(3, 1.6),
+        thing(4, 1.4),
+        thing(5, 1.7).turned(-0.2),
+        thing(6, 1.6).turned(0.1),
+    ], vec2(-1.5, behind), vec2(size.x + 1.5, behind));
+    spots.extend(row(&[thing(8, 1.6).scaled(0.95).turned(0.9), thing(9, 1.2).scaled(0.8).turned(-0.15), thing(11, 1.0).turned(0.4)], vec2(size.x + 2.4, 0.0), vec2(size.x + 2.4, size.y + 0.5)));
+    spots.extend(row(&[thing(7, 1.7).turned(0.25), thing(12, 1.0).turned(-0.4), thing(9, 1.2).scaled(0.8)], vec2(-2.5, 0.0), vec2(-2.5, size.y + 0.5)));
+    spots.extend(row(&[thing(13, 1.5).turned(-0.35), thing(14, 1.5).turned(0.2), thing(11, 0.8).turned(0.3), thing(15, 1.5).turned(0.5), thing(12, 0.8).turned(-0.3)], vec2(0.0, -1.9), vec2(size.x, -1.9)));
+    spots.extend(arenas::aside(size, 6.8, 4.9, &[thing(2, 2.4), thing(1, 2.6).turned(0.3), thing(0, 2.3).turned(-0.2), thing(11, 1.4).turned(0.5), thing(5, 2.4).turned(0.4), thing(9, 1.8), thing(3, 2.3), thing(8, 2.0).turned(2.2), thing(13, 1.6), thing(4, 2.0), thing(6, 2.1)]));
+    Fitted { spots, beyond: Some(Box::new(|_| 0.0)), ..default() }
+}
+
+/// The carpet, with a railway on it.
+pub fn arena() -> Draft {
+    let stock = vec![
+        painted(teddy()),
+        painted(dollhouse()).and(dollhouse_light().finish(), Skin::Lamp, HERE, None),
+        painted(beach_ball(1.25)).raised(1.25),
+        painted(castle()),
+        painted(pyramid()),
+        painted(xylophone()),
+        painted(robot()).and(robot_light().finish(), Skin::Lamp, HERE, None),
+        painted(sneaker()),
+        painted(race_car()),
+        painted(drum()),
+        painted(rocket()),
+        painted(letter_cube(0)),
+        painted(letter_cube(1)),
+        painted(crayon(Paint::ToyOrange)),
+        painted(crayon(Paint::ToyPurple)),
+        painted(crayon(Paint::ToyGreen)),
+    ];
+    let mut own = arenas::fitted(carpet(), stock, on_the_carpet);
+    own.ground = dry(14, rgb(0.42, 0.42, 0.44));
+    own
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,7 +1156,7 @@ mod tests {
             shape.check_faces(name, 16_000);
         }
         for (name, shape) in [
-            ("cocoa", cocoa()), ("piggy", piggy()), ("matches", matchbox()), ("book", open_book()), ("drum", drum()), ("pyramid", pyramid()), ("castle", castle()), ("xylophone", xylophone()), ("car", race_car()),
+            ("cocoa", cocoa()), ("piggy", piggy()), ("matches", matchbox()), ("globe", globe_on_books()), ("drum", drum()), ("pyramid", pyramid()), ("castle", castle()), ("xylophone", xylophone()), ("car", race_car()),
             ("slab", slab(Vec2::ZERO, vec2(20.0, 10.0), 0.5)), ("monitor", monitor()), ("lamp", desk_lamp()), ("bulb", bulb()), ("mug", pencil_mug()), ("pile", pile_of_books()), ("library", library(3131, 4.0)), ("clock", alarm_clock()),
             ("plane", paper_plane()), ("ruler", ruler(2.5, 3.0)), ("teddy", teddy()), ("house", dollhouse()), ("its light", dollhouse_light()), ("sneaker", sneaker()), ("ball", beach_ball(1.0)), ("glass", glass()),
             ("crayon", crayon(Paint::ToyRed)), ("side", side(20.0, 2.0, 1)), ("robot", robot()), ("its eyes", robot_light()), ("rocket", rocket()), ("wire", wire(20.0)),

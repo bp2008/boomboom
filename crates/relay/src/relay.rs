@@ -21,9 +21,6 @@ const MOST_GUESTS: usize = 12;
 const RATE: f32 = 180.0;
 /// Lists, new games and joins per second from one address.
 const REQUEST_RATE: f32 = 20.0;
-/// Wrong numbers per second from one address, so that nobody finds private games by trying.
-const MISS_RATE: f32 = 0.1;
-const MISS_BURST: f32 = 10.0;
 /// More addresses than this at once are not from players.
 const MOST_VISITORS: usize = 50_000;
 
@@ -47,12 +44,6 @@ impl Allowance {
         self.left -= is_enough as u8 as f32;
         is_enough
     }
-}
-
-/// Somebody who asks for things, by address without the port.
-struct Visitor {
-    requests: Allowance,
-    misses: Allowance,
 }
 
 struct Guest {
@@ -87,7 +78,8 @@ pub struct Relay {
     settings: Settings,
     games: HashMap<u32, Game>,
     places: HashMap<SocketAddr, Place>,
-    visitors: HashMap<IpAddr, Visitor>,
+    /// What everybody may still ask for, by address without the port.
+    visitors: HashMap<IpAddr, Allowance>,
     /// Makes cookies. Nobody outside can know it.
     secret: RandomState,
     swept: f64,
@@ -126,7 +118,7 @@ impl Relay {
             release: release(),
             uptime: now as u64,
             games: self.games.len() as u32,
-            public: count(|g| g.status.is_public),
+            locked: count(|g| g.status.is_locked),
             playing: count(|g| g.status.is_playing),
             guests: self.games.values().map(|g| g.guests.len() as u32).sum(),
             players: self.games.values().map(|g| g.status.players as u32).sum(),
@@ -251,8 +243,8 @@ impl Relay {
             self.stats.dropped += 1;
             return false;
         }
-        let new = || Visitor { requests: Allowance::full(REQUEST_RATE * 2.0, now), misses: Allowance::full(MISS_BURST, now) };
-        let is_fine = self.visitors.entry(from.ip()).or_insert_with(new).requests.take(now, REQUEST_RATE, REQUEST_RATE * 2.0);
+        let visitor = self.visitors.entry(from.ip()).or_insert_with(|| Allowance::full(REQUEST_RATE * 2.0, now));
+        let is_fine = visitor.take(now, REQUEST_RATE, REQUEST_RATE * 2.0);
         self.stats.dropped += !is_fine as u64;
         is_fine
     }
@@ -265,7 +257,7 @@ impl Relay {
     fn list(&self, version: u64) -> List {
         let mut list = List::default();
         let mut games = vec![];
-        for (id, game) in self.games.iter().filter(|(_, g)| g.status.is_public) {
+        for (id, game) in &self.games {
             if game.version == version {
                 games.push((!game.status.has_room, game.status.is_playing, -game.opened, *id));
             } else {
@@ -336,12 +328,7 @@ impl Relay {
             return Ok(());
         }
         self.leave(from);
-        let misses = &mut self.visitors.get_mut(&from.ip()).expect("was just admitted").misses;
-        let may_try = misses.refill(now, MISS_RATE, MISS_BURST) >= 1.0;
-        let Some(game) = self.games.get_mut(&id).filter(|_| may_try) else {
-            misses.take(now, MISS_RATE, MISS_BURST);
-            return Err(Denial::NoGame);
-        };
+        let Some(game) = self.games.get_mut(&id) else { return Err(Denial::NoGame) };
         if game.version != version {
             return Err(Denial::Version);
         }
@@ -397,9 +384,7 @@ impl Relay {
         for address in gone {
             self.leave(address);
         }
-        self.visitors.retain(|_, v| {
-            v.requests.refill(now, REQUEST_RATE, REQUEST_RATE * 2.0) < REQUEST_RATE * 2.0 || v.misses.refill(now, MISS_RATE, MISS_BURST) < MISS_BURST
-        });
+        self.visitors.retain(|_, v| v.refill(now, REQUEST_RATE, REQUEST_RATE * 2.0) < REQUEST_RATE * 2.0);
     }
 
     /// Everything that is kept has to fit together. For tests.

@@ -2,14 +2,16 @@
 //! stands still, and the country flies past it.
 
 use super::{
+    arenas::{self, thing},
     bulwarks,
     Chance,
     models::{STILL, boulder, cactus, polar, v},
     pirates::{CORNER, barrel, chest},
     shape::{Paint, Shape, lit},
-    theme::{Air, Draft, Drift, Facing, Ground, HERE, Land, Motion, Placed, RawModel, Scenery, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Ground, HERE, Land, Motion, Placed, RawModel, Scenery, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
 };
 use bevy::prelude::*;
+use boomboom_rules::World as Rules;
 use std::f32::consts::{PI, TAU};
 
 /// Only the engine is seen all at once. The rest of the train is too long.
@@ -704,6 +706,59 @@ fn engine() -> Draft {
 /// Those after the first one.
 pub fn drafts() -> Vec<Draft> {
     vec![roofs(), engine()]
+}
+
+// --- Midnight Express, for everybody against everybody -------------------------------------------
+
+/// A train for each part of the board between the gaps that go from left to right. It is longer than the board.
+fn trains(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    // Much of it can be seen beside a high and narrow board.
+    let more = (size.y - size.x / 2.0 + 4.0).max(14.0);
+    let mut fitted = Fitted::default();
+    let cars = arenas::strips(rules, true).into_iter().map(|(from, to)| (from as f32, to as f32));
+    let cars: Vec<(f32, f32)> = [(-1.0 - more, -1.0)].into_iter().chain(cars).chain([(size.x + 1.0, size.x + 1.0 + more)]).collect();
+    for (k, (front, back)) in arenas::strips(rules, false).into_iter().enumerate() {
+        let wide = (back - front) as f32;
+        for (i, (from, to)) in cars.iter().enumerate() {
+            let paint = if (i + k) % 2 == 0 { Paint::Navy } else { Paint::Wagon };
+            fitted.pieces.push(placed(car(*from, *to, wide, 2.25, paint, true), CORNER + vec2(0.0, front as f32), 0.0));
+            fitted.decks.push(vec![[vec2(from - 0.25, front as f32 - 0.25), vec2(from - 0.25, back as f32 + 0.25)], [vec2(to + 0.25, front as f32 - 0.25), vec2(to + 0.25, back as f32 + 0.25)]]);
+        }
+        let middle = (front + back) as f32 / 2.0;
+        fitted.spots.extend([thing(0, 0.0).at(0.0, middle), thing(1, 0.0).at(-49.0, middle)]);
+    }
+    // What sticks out of the roofs that nobody plays on, and the country.
+    for (k, (front, back)) in arenas::strips(rules, false).into_iter().enumerate() {
+        for (i, x) in [-3.0, -6.0, -9.0, -12.0, size.x + 3.0, size.x + 6.0, size.x + 9.0, size.x + 12.0].into_iter().enumerate() {
+            let y = (front + back) as f32 / 2.0 + if (i + k) % 2 == 0 { -1.0 } else { 0.9 };
+            fitted.spots.push(thing(8 + (i + k) % 2, 0.0).at(x, y));
+        }
+    }
+    let far = size.y + 4.9;
+    fitted.spots.extend([(2, -15.5, far + 2.1), (3, -17.5, far + 4.7), (4, -16.5, -4.0), (5, -19.5, far + 10.5), (6, -19.5, far + 18.5), (0, 0.0, far - 0.6), (1, -49.0, far - 0.6), (7, 260.0, far - 0.6)].map(|(model, x, y)| thing(model, 0.0).at(x, y)));
+    fitted
+}
+
+/// The roofs of a train at night, or of two or three beside each other.
+pub fn arena() -> Draft {
+    const DROP: f32 = 2.70;
+    let on_track = |shape: Shape| painted(shape).raised(-DROP);
+    let past = |shape: &dyn Fn() -> Shape, slower: f32| passing(shape, slower, Vec2::ZERO, DROP).model;
+    let other = painted(other_train()).and(other_windows().finish(), Skin::Lamp, HERE, None).shining(v(20.0, 1.6, 2.2), rgb(1.0, 0.70, 0.36), 60_000.0, 12.0);
+    let stock = vec![
+        on_track(rails(-60.0, 130.0, 1.5)),
+        on_track(sleepers(130, 1.5)).moving(Motion::Scroll { speed: SPEED, period: 1.4 }),
+        past(&|| wayside(2000, true), 1.0),
+        past(&|| wayside(2001, false), 1.0),
+        past(&|| wayside(2002, false), 1.0),
+        past(&|| mesas(2003, 4.6), 0.42),
+        past(&|| mesas(2004, 6.9), 0.24),
+        other.raised(-DROP + 0.18).moving(Motion::Scroll { speed: 38.0, period: 520.0 }),
+        painted(roof_thing(0)),
+        painted(roof_thing(1)),
+    ];
+    arenas::fitted(roofs(), stock, trains)
 }
 
 #[cfg(test)]

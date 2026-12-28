@@ -234,7 +234,7 @@ pub struct Lamp<M = Model> {
     pub flame: bool,
 }
 
-/// Something that stands in one place only.
+/// Something that stands in one place only. `M` may also be the number of a model in the `stock` of a [`Scenery`].
 pub struct Placed<M = Model> {
     pub model: M,
     /// In tiles, as the board counts them.
@@ -245,6 +245,29 @@ pub struct Placed<M = Model> {
     pub clear: f32,
     /// Where the edge of the board is left open for it, and nothing grows. From corner to corner, in tiles.
     pub opens: Option<Rect>,
+}
+
+impl<M> Placed<M> {
+    /// The same, made into something else.
+    pub fn with_own<N>(self, make: impl FnOnce(M) -> N) -> Placed<N> {
+        Placed { model: make(self.model), at: self.at, turn: self.turn, size: self.size, clear: self.clear, opens: self.opens }
+    }
+    /// Something else in the same place.
+    pub fn with<N>(&self, model: N) -> Placed<N> {
+        Placed { model, at: self.at, turn: self.turn, size: self.size, clear: self.clear, opens: self.opens }
+    }
+}
+
+/// Without those that have no room beside the ones before them. On a small board that may be most of them.
+pub fn apart(spots: &[Placed<usize>]) -> Vec<&Placed<usize>> {
+    let mut kept: Vec<&Placed<usize>> = vec![];
+    for spot in spots {
+        let is_free = |p: &&Placed<usize>| p.clear == 0.0 || spot.clear == 0.0 || p.at.distance(spot.at) > p.clear + spot.clear;
+        if kept.iter().all(is_free) {
+            kept.push(spot);
+        }
+    }
+    kept
 }
 
 /// What is around the board. The temple has its own.
@@ -269,6 +292,21 @@ pub struct Scenery<M = Model> {
     pub drop: f32,
     /// If the board is more than a floor.
     pub land: Option<Land<M>>,
+    /// Boards of any size can have this scenery: how it is made for one, and the models that are made beforehand for that.
+    pub fit: Option<fn(&boomboom_rules::World) -> Fitted>,
+    pub stock: Vec<M>,
+}
+
+/// What there is around one board, now that its size is known. See arenas.rs.
+#[derive(Default)]
+pub struct Fitted {
+    /// Those of them that would be too close to one before them are left out.
+    pub spots: Vec<Placed<usize>>,
+    /// Made to measure.
+    pub pieces: Vec<Placed<RawModel>>,
+    /// As in [`Land`].
+    pub decks: Vec<Vec<[Vec2; 2]>>,
+    pub beyond: Option<Box<dyn Fn(Vec2) -> f32>>,
 }
 
 /// What there is where nobody can walk, and what the country around looks like. All places are in tiles from the lower
@@ -371,6 +409,11 @@ impl RawModel {
         self.parts[0].motion = Some(motion);
         self
     }
+    /// Larger or smaller, with everything that hangs on it.
+    pub(super) fn sized(mut self, by: Vec3) -> Self {
+        self.parts[0].at.scale *= by;
+        self
+    }
     pub(super) fn raised(mut self, y: f32) -> Self {
         self.parts[0].at.translation.y = y;
         self
@@ -411,6 +454,8 @@ pub(super) fn scenery(border: Vec<Shape>) -> Scenery<RawModel> {
         back: vec![],
         drop: 0.012,
         land: None,
+        fit: None,
+        stock: vec![],
     }
 }
 
@@ -445,6 +490,16 @@ pub fn draft(level: Level) -> Draft {
         Level::TempleCoop => sunken::first(),
         Level::SkyCoop => skyport::first(),
         Level::CarnivalCoop => fairground::first(),
+        // Whatever these have around them depends on the size of the board.
+        Level::Cove => pirates::arena(),
+        Level::Keep => castle::arena(),
+        Level::Express => train::arena(),
+        Level::Valley => valley::arena(),
+        Level::Toys => toys::arena(),
+        Level::Works => factory::arena(),
+        Level::Sunken => sunken::arena(),
+        Level::Harbor => skyport::arena(),
+        Level::Carnival => fairground::arena(),
     }
 }
 

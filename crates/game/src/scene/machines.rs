@@ -673,10 +673,13 @@ fn along(from: Vec3, to: Vec3, thick: f32) -> Transform {
 
 pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, round: Res<Round>, kit: Res<Kit>, mut known: Local<Known>, places: Places) {
     let (Some(rules), Some(root)) = (&round.rules, stage.root) else { return };
-    let Some(coop) = rules.coop.as_ref().filter(|_| rules.level == Level::FactoryCoop) else { return };
-    let is_new = known.root != Some(root) || known.stage != Some(coop.stage);
+    let (level, stage_now) = rules.place();
+    if level != Level::FactoryCoop {
+        return;
+    }
+    let is_new = known.root != Some(root) || known.stage != Some(stage_now);
     if is_new {
-        *known = Known { root: Some(root), stage: Some(coop.stage), ..default() };
+        *known = Known { root: Some(root), stage: Some(stage_now), ..default() };
     }
     let known = &mut *known;
     let mut show = Show { commands, stage: &mut stage, fx: &mut fx, kit: &kit, root, places };
@@ -684,14 +687,16 @@ pub fn follow(commands: Commands, mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, 
         lay_belts(&mut show, rules, known);
     }
     run_belts(&mut show, rules, known);
-    push(&mut show, rules, coop, known);
-    charge(&mut show, coop, known);
+    if let Some(coop) = &rules.coop {
+        push(&mut show, rules, coop, known);
+        charge(&mut show, coop, known);
+    }
     carry(&mut show, rules, known);
-    if let Some(line) = &coop.line {
-        burn(&mut show, rules, coop, line, known);
+    if let Some(line) = &rules.hazards.line {
+        burn(&mut show, rules, line, known);
     }
     shoot(&mut show, rules, known);
-    if let Some(boss) = &coop.overseer {
+    if let Some(boss) = rules.coop.as_ref().and_then(|c| c.overseer.as_ref()) {
         watch(&mut show, rules, boss, known);
     }
     weld(&mut show, rules, known);
@@ -884,8 +889,9 @@ fn carry(show: &mut Show, rules: &Rules, known: &mut Known) {
     }
 }
 
-fn burn(show: &mut Show, rules: &Rules, coop: &Coop, line: &Line, known: &mut Known) {
-    if known.sockets.is_empty() {
+fn burn(show: &mut Show, rules: &Rules, line: &Line, known: &mut Known) {
+    // Not every line has sockets.
+    if known.gates.is_empty() {
         for (pos, since) in &line.sockets {
             let at = Transform::from_translation(show.stage.middle(*pos));
             show.put(|l| &l.socket[0], at);
@@ -932,7 +938,7 @@ fn burn(show: &mut Show, rules: &Rules, coop: &Coop, line: &Line, known: &mut Kn
     }
 
     // --- The gates ---
-    let time = rules.now - coop.since;
+    let time = rules.now - rules.hazards.since;
     for (k, (gate, rays)) in line.gates.iter().zip(&known.gates).enumerate() {
         let (from, to) = (show.stage.middle(gate.from) + Vec3::Z * 0.58, show.stage.middle(gate.to) - Vec3::Z * 0.58);
         let (burns, left) = (line.burns(k, time), line.burns_in(k, time));

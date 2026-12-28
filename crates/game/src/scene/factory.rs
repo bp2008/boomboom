@@ -2,16 +2,18 @@
 //! at its end, and the hall of the machine that runs it all. For whatever moves there see [`super::machines`].
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{STILL, polar, v},
     pirates::CORNER,
     saurs::flow,
     shape::{Paint, Shape, lit},
-    theme::{Air, Draft, Drift, Facing, Gate, Ground, HERE, Land, Motion, Placed, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Gate, Ground, HERE, Land, Motion, Placed, Skin, Theme, day, dry, painted, placed, rgb, rubble, scenery},
     toys::{deck, even, furniture, glossy, hoop, letter, on, spun},
 };
 use bevy::prelude::*;
+use boomboom_rules::World as Rules;
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -551,9 +553,8 @@ fn steel_bridge(long: f32, wide: f32) -> Shape {
 }
 /// How far apart those that hang there are.
 const APART: f32 = 2.4;
-const ROBOTS: usize = 12;
 /// A row of robots that hang from a rail, without legs and without anybody at home yet.
-fn unfinished() -> Shape {
+fn unfinished(count: usize) -> Shape {
     let mut one = Shape::default();
     one.rod(v(0.0, 2.75, 0.0), v(0.0, 2.05, 0.0), (0.035, 0.035), 7, Paint::Chrome, (0.1, 1.0));
     one.brick(v(0.0, 2.80, 0.0), v(0.20, 0.10, 0.13), 0.03, STILL, Paint::Safety, (0.1, 1.0));
@@ -571,8 +572,8 @@ fn unfinished() -> Shape {
         one.tube(&flow(&[(v(side * 0.15, 0.72, 0.0), 0.032), (v(side * 0.19, 0.52, 0.05), 0.030), (v(side * 0.12, 0.34, 0.0), 0.012)], 5), 7, even, glossy(if side > 0.0 { Paint::ToyRed } else { Paint::ToyBlue }));
     }
     let mut s = Shape::default();
-    for k in 0..ROBOTS {
-        s.add(&one, on((k as f32 - (ROBOTS - 1) as f32 / 2.0) * APART, 0.0, 0.0));
+    for k in 0..count {
+        s.add(&one, on((k as f32 - (count - 1) as f32 / 2.0) * APART, 0.0, 0.0));
     }
     s
 }
@@ -728,7 +729,7 @@ fn line() -> Draft {
     around.gap = 0.22;
     around.fullness = 0.0;
     let row = overhead_rail(26.6);
-    let robots = painted(row).and(unfinished().finish(), Skin::Painted, HERE, Some(Motion::Scroll { speed: 0.55, period: APART }));
+    let robots = painted(row).and(unfinished(12).finish(), Skin::Painted, HERE, Some(Motion::Scroll { speed: 0.55, period: APART }));
     let pour = painted(ladle()).and(stream().finish(), Skin::Ember, HERE, None).shining(v(0.0, 1.6, 2.4), rgb(1.0, 0.46, 0.12), 130_000.0, 10.0);
     let tower = painted(furnace()).and(furnace_light().finish(), Skin::Ember, HERE, None).shining(v(0.0, 0.9, 2.3), rgb(1.0, 0.42, 0.10), 40_000.0, 7.0);
     let mut desk = painted(control_desk()).shining(v(0.0, 1.7, 0.7), rgb(0.35, 0.85, 1.0), 9_000.0, 3.5);
@@ -988,6 +989,49 @@ pub fn drafts() -> Vec<Draft> {
     vec![line(), core()]
 }
 
+// --- Robot Works, for everybody against everybody ------------------------------------------------
+
+/// How far behind the board the steel flows, from where to where.
+const STEEL: [f32; 2] = [3.0, 4.7];
+
+fn beside_the_line(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let count = ((size.x + 3.0) / APART).ceil() as usize;
+    let rail = painted(overhead_rail(count as f32 * APART)).and(unfinished(count).finish(), Skin::Painted, HERE, Some(Motion::Scroll { speed: 0.55, period: APART }));
+    let pieces = vec![placed(rail, vec2(size.x / 2.0 - 0.5, size.y + 1.1), 0.0)];
+    let behind = size.y + STEEL[1] + 1.6;
+    let mut spots = row(&[thing(0, 2.6), thing(1, 2.0).scaled(0.95), thing(3, 2.2)], vec2(-3.0, behind), vec2(size.x + 3.0, behind));
+    let arm = |model: usize, turn: f32| thing(model, 1.4).scaled(0.95).turned(turn);
+    spots.extend(row(&[arm(4, PI / 2.0), thing(6, 1.2).scaled(0.9).turned(0.5), arm(5, 1.0)], vec2(-2.4, 0.0), vec2(-2.4, size.y + 0.4)));
+    spots.extend(row(&[arm(5, -PI / 2.0), thing(7, 1.2).scaled(0.9), arm(4, -1.0)], vec2(size.x + 2.4, 0.0), vec2(size.x + 2.4, size.y + 0.4)));
+    spots.extend(row(&[thing(2, 1.8).scaled(0.95).turned(0.2), thing(8, 1.8).scaled(0.95).turned(-0.1), thing(6, 1.2).scaled(0.8).turned(2.0), arm(5, 2.6).scaled(0.8)], vec2(-1.0, -1.9), vec2(size.x + 1.0, -1.9)));
+    spots.extend(arenas::aside(size, 6.4, 4.6, &[thing(3, 2.4), thing(8, 2.0), thing(7, 1.8), thing(2, 2.4).turned(0.3), thing(6, 1.6).turned(0.7), arm(5, 0.4)]));
+    let beyond = move |p: Vec2| if (STEEL[0]..STEEL[1]).contains(&(p.y - size.y)) { -1.05 } else { 0.0 };
+    Fitted { spots, pieces, beyond: Some(Box::new(beyond)), ..default() }
+}
+
+/// The assembly line.
+pub fn arena() -> Draft {
+    let mut desk = painted(control_desk()).shining(v(0.0, 1.7, 0.7), rgb(0.35, 0.85, 1.0), 9_000.0, 3.5);
+    for (k, neon) in [3, 1, 3].into_iter().enumerate() {
+        desk = desk.and(screens(k).finish(), Skin::Neon(neon), HERE, None);
+    }
+    let stock = vec![
+        painted(ladle()).and(stream().finish(), Skin::Ember, HERE, None).shining(v(0.0, 1.6, 2.4), rgb(1.0, 0.46, 0.12), 130_000.0, 10.0),
+        painted(furnace()).and(furnace_light().finish(), Skin::Ember, HERE, None).shining(v(0.0, 0.9, 2.3), rgb(1.0, 0.42, 0.10), 40_000.0, 7.0),
+        desk,
+        painted(stamping_press()).and(stamp().finish(), Skin::Painted, HERE, Some(Motion::Bob(0.16))),
+        painted(robot_arm(Paint::ToyOrange, 0.9)),
+        painted(robot_arm(Paint::Safety, 0.7)),
+        painted(motor()),
+        painted(transformer()),
+        painted(shelf_of_heads()),
+    ];
+    let mut own = arenas::fitted(line(), stock, beside_the_line);
+    own.scenery.as_mut().and_then(|s| s.land.as_mut()).expect("it has some").flows = Some(|_| true);
+    own
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,7 +1047,7 @@ mod tests {
         for (name, shape) in [
             ("container", container(Paint::ToyBlue)), ("large press", stamping_press()), ("stamp", stamp()), ("motor", motor()), ("transformer", transformer()), ("pedestal", pedestal()), ("door", bay_door('2', 0.6)), ("its lamps", bay_lamps()),
             ("truck", truck_nose()), ("headlights", truck_lights()), ("arm", robot_arm(Paint::ToyOrange, 0.5)), ("forklift", forklift()), ("stack", stack(0)), ("tanks", tanks()), ("housing", ram_housing()), ("bridge", steel_bridge(2.4, 3.0)),
-            ("robots", unfinished()), ("overhead", overhead_rail(26.0)), ("ladle", ladle()), ("stream", stream()), ("furnace", furnace()), ("fire", furnace_light()), ("desk", control_desk()), ("heads", shelf_of_heads()), ("rim", hall_rim()),
+            ("robots", unfinished(12)), ("overhead", overhead_rail(26.0)), ("ladle", ladle()), ("stream", stream()), ("furnace", furnace()), ("fire", furnace_light()), ("desk", control_desk()), ("heads", shelf_of_heads()), ("rim", hall_rim()),
             ("tower", tower_of_thought(1)), ("lights", tower_light(1)), ("reactor", reactor()), ("glow", reactor_glow()), ("turbine", turbine()), ("pod", pod()), ("pod light", pod_light()), ("trunk", trunk(Paint::ToyRed)),
         ] {
             shape.check_faces(name, 60_000);

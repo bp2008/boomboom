@@ -344,6 +344,7 @@ impl World {
         self.spells.iter_mut().for_each(|s| shift(&mut s.since));
         self.sprays.iter_mut().for_each(|s| shift(&mut s.since));
         self.coop.iter_mut().for_each(|c| c.shift_times(by));
+        self.hazards.shift_times(by);
     }
 
     /// The same, and the werewolf waits too.

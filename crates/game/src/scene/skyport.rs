@@ -2,16 +2,18 @@
 //! bird that brings the storm has its nest. For whatever moves see [`super::aloft`].
 
 use super::{
+    arenas::{self, row, thing},
     bulwarks,
     Chance,
     models::{self as m, STILL, polar, v},
     pirates::CORNER,
     saurs::flow,
     shape::{Paint, Shape, lit, on_ball},
-    theme::{Air, Draft, Drift, Facing, Ground, HERE, Land, Motion, Placed, RawModel, Scenery, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
+    theme::{Air, Draft, Drift, Facing, Fitted, Ground, HERE, Land, Motion, Placed, RawModel, Scenery, Skin, Theme, day, dry, painted, placed, prop, rgb, rubble, scenery},
     toys::{even, glossy, hoop, on, spun},
 };
 use bevy::prelude::*;
+use boomboom_rules::{Pos, Terrain, World as Rules};
 use std::f32::consts::{PI, TAU};
 
 pub fn overview(stage: u8) -> Option<Rect> {
@@ -100,12 +102,16 @@ fn below(lit: Vec3, gap: Vec3, light: f32, is_storm: bool) -> Ground<usize> {
 }
 /// A few of them all around, which go past slowly or quickly.
 fn clouds(around: &mut Scenery<RawModel>, middle: Vec2, speed: f32, paint: Paint) {
-    for (k, (y, below, long)) in [(23.0, 5.0, 5.6), (17.5, 8.5, 6.4), (12.0, 9.5, 5.4), (6.0, 9.0, 6.0), (0.5, 8.0, 5.2), (-4.0, 6.5, 4.6), (20.0, 7.5, 5.0), (9.0, 8.4, 4.4), (3.0, 9.4, 5.0), (26.0, 4.4, 6.0)].into_iter().enumerate() {
-        let shape = cloud(6000 + k as u32, long, 0.0, paint);
+    for (k, (y, below, _)) in CLOUDS.into_iter().enumerate() {
         let start = middle.x - 26.0 + (k as f32 * 17.3) % 52.0;
-        let one = if speed == 0.0 { painted(shape).raised(-below).moving(Motion::Bob(0.10)) } else { painted(shape).raised(-below).moving(Motion::Scroll { speed: speed * (0.7 + 0.1 * (k % 4) as f32), period: 66.0 }) };
-        around.pieces.push(placed(one, vec2(if speed == 0.0 { start } else { start + 40.0 }, y), 0.0));
+        around.pieces.push(placed(one_cloud(k, speed, paint).raised(-below), vec2(if speed == 0.0 { start } else { start + 40.0 }, y), 0.0));
     }
+}
+/// How far behind the front, how far below, and how long.
+const CLOUDS: [(f32, f32, f32); 10] = [(23.0, 5.0, 5.6), (17.5, 8.5, 6.4), (12.0, 9.5, 5.4), (6.0, 9.0, 6.0), (0.5, 8.0, 5.2), (-4.0, 6.5, 4.6), (20.0, 7.5, 5.0), (9.0, 8.4, 4.4), (3.0, 9.4, 5.0), (26.0, 4.4, 6.0)];
+fn one_cloud(k: usize, speed: f32, paint: Paint) -> RawModel {
+    let motion = if speed == 0.0 { Motion::Bob(0.10) } else { Motion::Scroll { speed: speed * (0.7 + 0.1 * (k % 4) as f32), period: 66.0 } };
+    painted(cloud(6000 + k as u32, CLOUDS[k].2, 0.0, paint)).moving(motion)
 }
 
 // --- Landmarks of the harbor ---------------------------------------------------------------------
@@ -302,6 +308,17 @@ const WEST: [[Vec2; 2]; 4] = [[Vec2::new(-1.8, 3.6), Vec2::new(-1.8, 11.4)], [Ve
 const EAST: [[Vec2; 2]; 3] = [[Vec2::new(11.88, -0.7), Vec2::new(11.88, 15.7)], [Vec2::new(16.0, -1.1), Vec2::new(16.0, 16.1)], [Vec2::new(21.12, -0.6), Vec2::new(21.12, 15.4)]];
 const JETTY: [[Vec2; 2]; 3] = [[Vec2::new(23.88, 4.2), Vec2::new(23.88, 10.8)], [Vec2::new(26.0, 3.8), Vec2::new(26.0, 11.2)], [Vec2::new(27.6, 5.4), Vec2::new(27.6, 9.6)]];
 
+/// Smaller islands, each with something on it.
+fn isles() -> [RawModel; 4] {
+    let isle = |seed: u32, wide: f32, y: f32| painted(islet(seed, wide, wide * 1.35)).raised(y).moving(Motion::Bob(0.07));
+    let up = |high: f32| on(0.0, high, 0.0);
+    let grove = isle(6203, 1.7, 0.35).and(m::tree(0).finish(), Skin::Painted, up(0.12), Some(Motion::Sway(0.02))).and(m::tree(1).finish(), Skin::Painted, on(-0.85, 0.08, 0.5).with_scale(Vec3::splat(0.75)), Some(Motion::Sway(0.02)));
+    let dome = isle(6201, 2.3, 0.5).and(observatory().finish(), Skin::Painted, up(0.14), None);
+    let home = isle(6202, 1.75, 0.0).and(cottage().finish(), Skin::Painted, on(-0.2, 0.12, -0.1).with_rotation(Quat::from_rotation_y(0.3)), None).and(m::bush(1).finish(), Skin::Painted, on(1.05, 0.05, 0.55), None).and(falls(0.8, 3.4).finish(), Skin::Painted, on(0.35, 0.02, 1.62), None);
+    let mill = isle(6204, 1.9, 0.6).and(self::mill().finish(), Skin::Painted, up(0.14), None).and(sails(1.45).finish(), Skin::Painted, on(0.0, 2.0, 0.92), Some(Motion::Roll(-0.12)));
+    [grove, dome, home, mill]
+}
+
 /// Early in the morning, with nothing below but clouds.
 fn harbor() -> Draft {
     let air = Air {
@@ -322,12 +339,7 @@ fn harbor() -> Draft {
     around.fullness = 0.0;
     around.carpet = [false, true].map(|light| (0..4).map(|k| painted(m::lawn(k, light))).collect());
     around.props = vec![prop(m::undergrowth(0), 0.25, 0.3, 1.0), prop(m::bush(1), 0.7, 0.45, 1.0)];
-    let isle = |seed: u32, wide: f32, y: f32| painted(islet(seed, wide, wide * 1.35)).raised(y).moving(Motion::Bob(0.07));
-    let up = |high: f32| on(0.0, high, 0.0);
-    let grove = isle(6203, 1.7, 0.35).and(m::tree(0).finish(), Skin::Painted, up(0.12), Some(Motion::Sway(0.02))).and(m::tree(1).finish(), Skin::Painted, on(-0.85, 0.08, 0.5).with_scale(Vec3::splat(0.75)), Some(Motion::Sway(0.02)));
-    let dome = isle(6201, 2.3, 0.5).and(observatory().finish(), Skin::Painted, up(0.14), None);
-    let home = isle(6202, 1.75, 0.0).and(cottage().finish(), Skin::Painted, on(-0.2, 0.12, -0.1).with_rotation(Quat::from_rotation_y(0.3)), None).and(m::bush(1).finish(), Skin::Painted, on(1.05, 0.05, 0.55), None).and(falls(0.8, 3.4).finish(), Skin::Painted, on(0.35, 0.02, 1.62), None);
-    let mill = isle(6204, 1.9, 0.6).and(self::mill().finish(), Skin::Painted, up(0.14), None).and(sails(1.45).finish(), Skin::Painted, on(0.0, 2.0, 0.92), Some(Motion::Roll(-0.12)));
+    let [grove, dome, home, mill] = isles();
     around.pieces = vec![
         placed(painted(underside(&WEST, 6.0, 0.4, EARTH)), CORNER, 0.0),
         placed(painted(underside(&EAST, 6.4, 2.1, EARTH)), CORNER, 0.0),
@@ -347,7 +359,7 @@ fn harbor() -> Draft {
         bank: 0.4,
         flows: None,
         decks: vec![WEST.to_vec(), EAST.to_vec(), JETTY.to_vec()],
-        rocks: vec![((3, 3), windmill()), ((3, 2), painted(glider())), ((2, 2), painted(cottage()))],
+        rocks: vec![((3, 3), windmill().sized(v(1.36, 1.15, 1.36))), ((3, 2), painted(glider()).sized(v(1.22, 1.1, 1.0))), ((2, 2), painted(cottage()))],
         bridge: Some(painted(rope_bridge())),
         gate: Some(super::theme::Gate { model: painted(gangway(3.0, 2.8)).raised(0.10), at: vec2(23.95, 7.5), turn: PI / 2.0, lifted: 1.25, covers: Rect::new(21.0, 6.0, 24.0, 9.0) }),
         speed: 0.0,
@@ -382,6 +394,18 @@ fn gangway(long: f32, wide: f32) -> Shape {
             s.rod(v(x, 0.0, -long * k as f32 / 3.0), v(x, 0.42, -long * k as f32 / 3.0), (0.024, 0.020), 7, Paint::Brass, (0.1, 1.0));
         }
         s.rod(v(x, 0.42, 0.0), v(x, 0.42, -long), (0.026, 0.026), 8, Paint::Crimson, (0.1, 1.0));
+    }
+    s
+}
+
+/// A rope between two posts.
+fn rope() -> Shape {
+    let mut s = Shape::default();
+    s.rod(v(-0.5, 0.0, 0.0), v(-0.5, 0.30, 0.0), (0.040, 0.034), 8, Paint::Walnut, (0.1, 1.0));
+    s.ball(v(-0.5, 0.31, 0.0), Vec3::splat(0.048), STILL, 8, Paint::Brass, (0.3, 1.0));
+    let sag = |t: f32| v(t - 0.5, 0.25 - 0.34 * t * (1.0 - t), 0.0);
+    for k in 0..6 {
+        s.rod(sag(k as f32 / 6.0), sag((k + 1) as f32 / 6.0), (0.021, 0.021), 6, Paint::Straw, (0.2, 1.0));
     }
     s
 }
@@ -548,8 +572,7 @@ fn airborne() -> Draft {
         saturation: 1.12,
         vignette: 0.60,
     };
-    let mut around = scenery(vec![m::sandstone_border(0).all_in(Paint::Walnut)]);
-    around.border = vec![];
+    let mut around = scenery(vec![rope()]);
     around.fullness = 0.0;
     let engine = |turn: f32, x: f32, y: f32| {
         let one = painted(outrigger()).raised(-0.25).and(propeller(1.25).finish(), Skin::Painted, Transform::from_xyz(-1.18, 0.0, 0.75).with_rotation(Quat::from_rotation_y(-PI / 2.0 + if turn == 0.0 { 0.45 } else { -0.45 })), Some(Motion::Roll(2.2)));
@@ -707,17 +730,24 @@ fn horn_of_rock(high: f32, bend: f32) -> Shape {
     s.sheet(36, 26, |u, t| {
         let a = if u >= 1.0 { 0.0 } else { u * TAU };
         let r = 0.95 * (1.0 - t).powf(0.72) * (1.0 + 0.10 * (a * 3.0 + t * 6.0).sin() + 0.06 * (a * 7.0).cos());
-        v(bend * t * t + a.cos() * r, high * t - 0.4, a.sin() * r)
+        // It grows out of the cliff, from below the edge.
+        v(bend * t * t + a.cos() * r, high * t - 2.6 * (1.0 - t).powi(4), a.sin() * r)
     }, |u, t, _, n| (if n.y > 0.10 + 0.25 * (u * 40.0).sin() && t > 0.35 { Paint::Snow } else { Paint::Slate }, lit(0.05, 1.0, n)));
     s
 }
-const PEAK: [[Vec2; 2]; 6] = [
+const PEAK: [[Vec2; 2]; 11] = [
     [Vec2::new(-2.0, 4.2), Vec2::new(-2.0, 12.8)],
-    [Vec2::new(-0.4, 1.6), Vec2::new(0.2, 16.2)],
-    [Vec2::new(4.8, -1.6), Vec2::new(5.4, 18.8)],
-    [Vec2::new(19.8, -1.6), Vec2::new(19.6, 18.8)],
-    [Vec2::new(25.2, 1.8), Vec2::new(24.8, 16.0)],
-    [Vec2::new(27.2, 4.4), Vec2::new(27.0, 12.6)],
+    [Vec2::new(-0.4, 1.6), Vec2::new(-0.4, 16.6)],
+    [Vec2::new(1.6, 0.3), Vec2::new(1.6, 19.6)],
+    [Vec2::new(5.0, -1.6), Vec2::new(5.0, 19.8)],
+    [Vec2::new(8.4, -1.6), Vec2::new(8.4, 18.9)],
+    // Where its nest is.
+    [Vec2::new(10.0, -1.6), Vec2::new(10.0, 20.8)],
+    [Vec2::new(15.0, -1.6), Vec2::new(15.0, 20.8)],
+    [Vec2::new(16.6, -1.6), Vec2::new(16.6, 18.9)],
+    [Vec2::new(19.8, -1.6), Vec2::new(19.8, 18.8)],
+    [Vec2::new(25.2, 1.8), Vec2::new(25.2, 16.6)],
+    [Vec2::new(27.2, 4.4), Vec2::new(27.2, 12.6)],
 ];
 
 /// Above everything, as the sun goes down.
@@ -741,7 +771,7 @@ fn peak() -> Draft {
     around.pieces = vec![
         placed(painted(underside(&PEAK, 9.0, 1.2, [Paint::Snow, Paint::Slate, Paint::Slate])), CORNER, 0.0),
         placed(painted(nest(3.2, 2.1, 0.07, 6440)), vec2(12.5, 8.5), 0.0),
-        Placed { size: 1.9, ..placed(painted(clutch()), vec2(12.5, 18.9), 0.0) },
+        Placed { size: 1.9, ..placed(painted(clutch()), vec2(12.5, 19.0), 0.0) },
         Placed { size: 0.95, turn: 0.30, ..placed(painted(wreckage()), vec2(3.4, 18.2), 0.0) },
         Placed { turn: 0.1, ..placed(painted(horn_of_rock(4.4, 1.6)), vec2(-1.2, 15.0), 0.0) },
         Placed { turn: PI, ..placed(painted(horn_of_rock(4.8, 1.9)), vec2(26.4, 15.6), 0.0) },
@@ -776,6 +806,95 @@ pub fn first() -> Draft {
 /// Those after the first one.
 pub fn drafts() -> Vec<Draft> {
     vec![airborne(), peak()]
+}
+
+// --- Sky Harbor, for everybody against everybody -------------------------------------------------
+
+/// The floor of an island: all tiles that belong together, and a little more. From left to right.
+fn island(tiles: &[Pos], size: Vec2) -> Vec<[Vec2; 2]> {
+    const LIP: f32 = 0.12;
+    let columns = || tiles.iter().map(|p| p.x);
+    let (left, right) = (columns().min().unwrap_or(0), columns().max().unwrap_or(0));
+    // Where the board ends, it goes on for some way, and is not as straight.
+    let bulge = |x: f32| 0.75 + 0.22 * (x * 1.9).sin() + 0.12 * (x * 4.3).cos();
+    let mut bands = vec![];
+    for x in left..=right {
+        let rows = || tiles.iter().filter(|p| p.x == x).map(|p| p.y);
+        let (low, high) = (rows().min().unwrap_or(0) as f32, rows().max().unwrap_or(0) as f32 + 1.0);
+        let at = |x: f32| [vec2(x, if low == 0.0 { -bulge(x) } else { low - LIP }), vec2(x, if high == size.y { high + bulge(x + 3.0) } else { high + LIP })];
+        let x = x as f32;
+        if x == 0.0 {
+            let [a, b] = at(0.0);
+            bands.extend([[a + vec2(-1.3, 1.3), b + vec2(-1.3, -1.3)], [a + vec2(-0.7, 0.4), b + vec2(-0.7, -0.4)]]);
+        }
+        let is_first = x == left as f32 && left > 0;
+        let is_last = x == right as f32 && (right as f32) < size.x - 1.0;
+        bands.extend([at(x + if is_first { -LIP } else { 0.04 }), at(x + if is_last { 1.0 + LIP } else { 0.96 })]);
+        if x + 1.0 == size.x {
+            let [a, b] = at(size.x);
+            bands.extend([[a + vec2(0.7, 0.4), b + vec2(0.7, -0.4)], [a + vec2(1.3, 1.3), b + vec2(1.3, -1.3)]]);
+        }
+    }
+    bands
+}
+
+/// The tiles of each island.
+fn islands(rules: &Rules) -> Vec<Vec<Pos>> {
+    let is_ground = |p: Pos| rules.square(p).is_some_and(|s| s.terrain == Terrain::Land);
+    let mut left: Vec<Pos> = rules.squares().map(|(p, _)| p).filter(|p| is_ground(*p)).collect();
+    let mut islands = vec![];
+    while let Some(first) = left.pop() {
+        let mut one = vec![first];
+        let mut k = 0;
+        while k < one.len() {
+            let p = one[k];
+            for near in [Pos::new(p.x + 1, p.y), Pos::new(p.x - 1, p.y), Pos::new(p.x, p.y + 1), Pos::new(p.x, p.y - 1)] {
+                if let Some(i) = left.iter().position(|l| *l == near) {
+                    one.push(left.swap_remove(i));
+                }
+            }
+            k += 1;
+        }
+        islands.push(one);
+    }
+    islands
+}
+
+fn among_the_clouds(rules: &Rules) -> Fitted {
+    let size = arenas::size(rules);
+    let mut fitted = Fitted::default();
+    for (k, tiles) in islands(rules).into_iter().enumerate() {
+        let bands = island(&tiles, size);
+        let deep = 1.4 + 0.55 * (tiles.len() as f32).sqrt();
+        fitted.pieces.push(placed(painted(underside(&bands, deep, 0.4 + 1.7 * k as f32, EARTH)), CORNER, 0.0));
+        fitted.decks.push(bands);
+    }
+    let behind = size.y + 3.6;
+    fitted.spots.extend(row(&[thing(1, 2.7), thing(4, 1.7), thing(3, 2.2), thing(0, 1.8).scaled(0.9), thing(5, 1.7).scaled(0.8), thing(2, 2.1)], vec2(-3.5, behind), vec2(size.x + 3.5, behind)));
+    for (x, first) in [(-4.4, 3), (size.x + 4.4, 2)] {
+        fitted.spots.extend(row(&[thing(first, 2.2), thing(0, 1.8).scaled(0.8), thing(5, 1.7).scaled(0.7)], vec2(x, -1.0), vec2(x, size.y + 0.5)));
+    }
+    fitted.spots.extend(arenas::aside(size, 9.6, 5.4, &[thing(0, 2.6), thing(4, 2.2), thing(2, 2.9), thing(5, 2.4), thing(3, 2.9), thing(1, 3.2)]));
+    for k in 0..CLOUDS.len() {
+        let (across, along) = ((k as f32 * 0.333).fract(), (CLOUDS[k].0 + 4.0) / 30.0);
+        fitted.spots.push(thing(6 + k, 0.0).at(across * (size.x + 26.0) - 13.0, along * (size.y + 16.0) - 5.0));
+    }
+    fitted
+}
+
+/// Islands high up, with bridges between them.
+pub fn arena() -> Draft {
+    let [grove, dome, home, mill] = isles();
+    let mut stock = vec![
+        grove,
+        dome,
+        home,
+        mill,
+        painted(balloon([Paint::ToyRed, Paint::Canvas])).raised(1.2).moving(Motion::Circle { radius: 0.5, speed: 0.03 }),
+        painted(balloon([Paint::ToyBlue, Paint::ToyYellow])).raised(0.8).moving(Motion::Circle { radius: 0.6, speed: -0.025 }),
+    ];
+    stock.extend((0..CLOUDS.len()).map(|k| one_cloud(k, 0.0, Paint::Petal).raised(-CLOUDS[k].1)));
+    arenas::fitted(harbor(), stock, among_the_clouds)
 }
 
 #[cfg(test)]

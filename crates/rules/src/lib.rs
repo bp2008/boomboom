@@ -8,6 +8,9 @@
 //! `y` points up: tile (0, 0) is the bottom left corner.
 #![forbid(unsafe_code)]
 
+mod arena;
+#[cfg(test)]
+mod arena_tests;
 mod beast;
 mod brain;
 mod captain;
@@ -23,10 +26,13 @@ mod coop_tests;
 mod level_tests;
 mod experiment;
 mod floor;
+mod guess;
 mod harbor;
 mod item;
 mod jack;
 mod maps;
+#[cfg(test)]
+mod guess_tests;
 #[cfg(test)]
 mod news_tests;
 mod npc;
@@ -50,6 +56,7 @@ mod ward;
 mod wolf;
 mod world;
 
+pub use arena::Hazards;
 pub use beast::{Beast, Mood};
 pub use brain::{Bots, Brain, Skill};
 pub use captain::{Captain, SWINGS_MS};
@@ -61,13 +68,14 @@ pub use coop::{Area, Coop, ENTER_MS, LEAVE_MS, LOADS_MS, Outcome};
 pub use dragon::{CLAW_RESTS_MS, Dragon};
 pub use experiment::{Experiment, Experiments};
 pub use floor::{FALL_MS, Floor};
+pub(crate) use guess::Guess;
 pub use harbor::{
     BURNS_MS, CHARGED_MS, ENGINE, FAR, Flight, GUST_MS, Gust, HIGH, HOOK_BACK_MS, HOOK_OUT_MS, HOOK_REACH, Hook, MENDS_MS, RISES_MS, ROD_REACH, Roc, SITS_MS,
-    SWOOPS_AFTER_MS, SWOOPS_FOR_MS, Soars,
+    SWOOPS_FOR_MS, Soars,
 };
 pub use item::{Item, ItemKind};
 pub use jack::{Act, DUCKS_MS, Jack};
-pub use npc::{AIMS_MS, BROOD_MS, CROUCHES_MS, FALLS_MS, HUG_MS, LEAPS_FOR_MS, LIES_AS_BONES_MS, Npc, NpcKind, WINDS_MS};
+pub use npc::{BROOD_MS, CROUCHES_MS, FALLS_MS, HUG_MS, LEAPS_FOR_MS, LIES_AS_BONES_MS, Npc, NpcKind, WINDS_MS};
 pub use overseer::{GLOWS_MS, Overseer, TURN, Task, ray};
 pub use robots::{BELT_MS, GATE_MS, GATE_WARNS_MS, Lift, Line, SLUG_LASTS_MS, Slug};
 pub use feast::{Feast, Morsel};
@@ -199,12 +207,22 @@ pub enum Level {
     /// High above the clouds.
     SkyCoop,
     CarnivalCoop,
+    /// These are the same places, but there everybody is against everybody, on a board of any size. See arena.rs.
+    Cove,
+    Keep,
+    Express,
+    Valley,
+    Toys,
+    Works,
+    Sunken,
+    Harbor,
+    Carnival,
 }
 
 impl Level {
-    pub const ALL: [Level; 20] = {
+    pub const ALL: [Level; 29] = {
         use Level::*;
-        [Forest, Desert, Wasteland, Temple, Retro, Snow, BoomBoom, Woods, Graveyard, Planet, PlanetCoop, PirateCoop, DragonCoop, TrainCoop, ValleyCoop, ToyCoop, FactoryCoop, TempleCoop, SkyCoop, CarnivalCoop]
+        [Forest, Desert, Wasteland, Temple, Retro, Snow, BoomBoom, Woods, Graveyard, Planet, PlanetCoop, PirateCoop, DragonCoop, TrainCoop, ValleyCoop, ToyCoop, FactoryCoop, TempleCoop, SkyCoop, CarnivalCoop, Cove, Keep, Express, Valley, Toys, Works, Sunken, Harbor, Carnival]
     };
 
     /// The players are not each other's enemies here, but have others. Such levels have a size and shape of their own.
@@ -213,11 +231,11 @@ impl Level {
     }
     /// Under water, where nobody can breathe for long. See temple.rs.
     pub const fn is_deep_down(self) -> bool {
-        matches!(self, Level::TempleCoop)
+        matches!(self, Level::TempleCoop | Level::Sunken)
     }
     /// Where the wind is so strong that it takes people along. See harbor.rs.
     pub const fn is_high_up(self) -> bool {
-        matches!(self, Level::SkyCoop)
+        matches!(self, Level::SkyCoop | Level::Harbor)
     }
     /// How large the board is at first, if that is not for the players to choose.
     pub const fn size(self) -> Option<(i32, i32)> {
@@ -246,6 +264,15 @@ impl Level {
             Level::TempleCoop => "Sunken Temple Coop",
             Level::SkyCoop => "Sky Harbor Coop",
             Level::CarnivalCoop => "Crooked Carnival Coop",
+            Level::Cove => "Skull Cove",
+            Level::Keep => "Dragon's Keep",
+            Level::Express => "Midnight Express",
+            Level::Valley => "Lost Valley",
+            Level::Toys => "Toy Room",
+            Level::Works => "Robot Works",
+            Level::Sunken => "Sunken Temple",
+            Level::Harbor => "Sky Harbor",
+            Level::Carnival => "Crooked Carnival",
         }
     }
 }

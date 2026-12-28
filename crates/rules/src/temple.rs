@@ -334,11 +334,12 @@ impl World {
         self.npcs = npcs;
     }
 
-    /// Where it wants to go next, for those who are played by a brain and might stand there.
+    /// Where it wants to go next, for those who are played by a brain and might stand there. They still
+    /// have time to get through, or they would not find a way out.
     pub(crate) fn turtle_ahead(&self, mut tell: impl FnMut(Pos, i64, i64)) {
         let Some(turtle) = self.turtle().filter(|t| !t.is_there()) else { return };
         let next = turtle.path.iter().skip(turtle.step + 1).take(3);
-        next.flat_map(|p| body(*p).tiles()).filter(|p| self.square(*p).is_some()).for_each(|p| tell(p, self.now, self.now + 900));
+        next.flat_map(|p| body(*p).tiles()).filter(|p| self.square(*p).is_some()).for_each(|p| tell(p, self.now + 1_000, self.now + 1_200));
     }
 }
 

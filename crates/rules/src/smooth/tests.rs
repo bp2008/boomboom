@@ -59,7 +59,7 @@ fn find(w: &World, id: u32) -> &Bomb {
 }
 
 const USE: PlayerInput =
-    PlayerInput { tapped: None, held: [false; 4], stick_x: 0, stick_y: 0, face: None, bomb: false, use_item: true, use_held: false };
+    PlayerInput { tapped: None, held: [false; 4], stick_x: 0, stick_y: 0, face: None, bomb: false, use_item: true, use_held: false, quits: false };
 
 /// Steps to cross a tile without rollerskates.
 const CROSS: i32 = 40;

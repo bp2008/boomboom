@@ -1,11 +1,13 @@
 //! The messages, and how they look as bytes. Whatever arrives may come from anybody, so reading
 //! checks everything and never trusts a length.
 
-use crate::{Inputs, PlayerName, version};
+use crate::{Inputs, Ping, PlayerName, password::Proof, relay::Name, to_micros, version};
 use boomboom_rules::{Bots, Config, Dir, Experiments, Level, Loot, MAX_PLAYERS, PlayerInput, Rates, most_players};
 
 /// Part of [`version`]. Goes up when messages change, or rules in a way that its rounds do not notice.
-pub const PROTOCOL: u64 = 11;
+pub const PROTOCOL: u64 = 15;
+/// Several copies of the game at one computer may have been in the same game before.
+const MOST_TOKENS: usize = 8;
 const MAGIC: [u8; 4] = *b"BOOM";
 /// Small enough to get everywhere in one piece.
 pub const LONGEST: usize = 1200;
@@ -52,8 +54,19 @@ pub struct Seat {
     /// Which of the players at that computer.
     pub index: u8,
     pub device: Device,
-    /// Milliseconds to the host and back.
-    pub ping: u16,
+    /// To the host and back.
+    pub ping: Ping,
+    /// Nothing has been heard from there for a while. The place is kept in case they come back.
+    pub is_lost: bool,
+}
+
+/// Somebody at a guest's computer would like to have another slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Want {
+    /// Goes up with every wish, so that each counts once. Zero if there has been none.
+    pub number: u8,
+    pub person: u8,
+    pub slot: u8,
 }
 
 /// By slot or by person.
@@ -71,11 +84,12 @@ pub struct Steps {
 pub struct FromGuest {
     pub token: u64,
     pub number: u32,
-    /// The guest's clock in milliseconds, which the host sends back.
+    /// The guest's clock in microseconds, which the host sends back.
     pub time: u32,
-    pub ping: u16,
-    /// How many people play at this computer.
+    pub ping: Ping,
+    /// Who plays at this computer, a bit for each person. They keep their number for as long as they are there.
     pub people: u8,
+    pub want: Want,
     /// Which of them have a gamepad, a bit each. The others have a keyboard.
     pub gamepads: u8,
     /// How they call themselves. Only now and then, as it hardly ever changes.
@@ -97,8 +111,8 @@ pub struct FromHost {
     pub token: u64,
     pub number: u32,
     pub echo: u32,
-    /// How long the host kept that, in milliseconds.
-    pub kept: u16,
+    /// How long the host kept that, in microseconds.
+    pub kept: u32,
     /// The guest's own number.
     pub you: u8,
     pub seats: [Seat; MAX_PLAYERS],
@@ -110,6 +124,9 @@ pub struct FromHost {
     pub pick: Option<Pick>,
     /// The only thing they can choose, if there is no more than that.
     pub only_choice: Option<u8>,
+    /// The password, for those who know the one that they got in with. See [`crate::password::seal`]. Empty if there
+    /// is none. Comes together with the names.
+    pub password: Vec<u8>,
     pub round: Option<RoundNews>,
 }
 
@@ -125,43 +142,73 @@ pub struct RoundNews {
     /// The player of each person at the guest's computer.
     pub yours: [Option<u8>; MAX_PLAYERS],
     pub paused: bool,
-    /// The last step played.
+    /// The last step that is decided.
     pub now: u32,
-    /// How many steps early the guest's inputs were lately, at the least. Negative if too late, and
-    /// `None` if there were none.
+    /// The one that the host shows, and how much of the next one has passed, in parts of 256.
+    pub shown: u32,
+    pub part: u8,
+    /// How many steps before they were needed the guest's inputs came lately, at the least. Negative if they were too
+    /// late, and `None` if there were none.
     pub margin: Option<i16>,
     /// The last step the guest's inputs have arrived for.
     pub got: u32,
     /// The state of the round after one of the steps.
     pub compare: (u32, u64),
+    /// How many of the steps after `now` are known already, for each player. They come after the others in `steps`.
+    pub early: [u8; MAX_PLAYERS],
     pub steps: Steps,
 }
 
 /// The answer to somebody looking for games.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Found {
+    /// Another number for every game, so that one that answers from several addresses is known to be the same.
+    pub host: u64,
+    pub name: Name,
     pub same_version: bool,
     pub players: u8,
+    pub has_room: bool,
     pub playing: bool,
+    /// Takes a password.
+    pub is_locked: bool,
+    /// How long the host kept the question, in seconds.
+    pub kept: f64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum ToHost {
     Ask { nonce: u64 },
-    Hello { nonce: u64, version: u64, people: u8 },
+    /// With a proof once the host has asked for one, see [`crate::password`]. `was` are tokens from before, for somebody
+    /// who comes back.
+    Hello { nonce: u64, version: u64, people: u8, was: Vec<u64>, proof: Option<Proof> },
     Update(FromGuest),
-    Bye { token: u64 },
+    /// `is_final` unless the program just ends, and may be started again soon.
+    Bye { token: u64, is_final: bool },
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum ToGuest {
-    Found { nonce: u64, version: u64, players: u8, playing: bool },
-    Welcome { nonce: u64, token: u64 },
+    Found { nonce: u64, version: u64, found: Found },
+    /// `host` is that of [`Found`], to know the game again wherever it is found.
+    Welcome { nonce: u64, token: u64, host: u64, name: Name },
+    /// It takes a password, and there was none or a wrong one.
+    Locked { nonce: u64, salt: u64, is_wrong: bool },
     /// Because of another version, or because there is no more room.
     Refused { nonce: u64, version: bool },
     Update(Box<FromHost>),
-    /// The host has gone, or does not want this guest.
-    Bye { token: u64, removed: bool },
+    /// What the people of another guest pressed, passed on before the host itself has looked at it. By person, with the player
+    /// of each.
+    Presses { token: u64, round: u32, players: [Option<u8>; MAX_PLAYERS], steps: Steps },
+    Bye { token: u64, why: Bye },
+}
+
+/// Why a guest is not in the game any more.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bye {
+    HostLeft,
+    Removed,
+    /// Has been away for too long.
+    TooLate,
 }
 
 /// The message that looks for games.
@@ -172,9 +219,7 @@ pub fn ask(nonce: u64) -> Vec<u8> {
 /// Reads an answer to [`ask`].
 pub fn found(bytes: &[u8], asked: u64) -> Option<Found> {
     match ToGuest::read(bytes)? {
-        ToGuest::Found { nonce, version: theirs, players, playing } if nonce == asked => {
-            Some(Found { same_version: theirs == version(), players, playing })
-        }
+        ToGuest::Found { nonce, version: theirs, found } if nonce == asked => Some(Found { same_version: theirs == version(), ..found }),
         _ => None,
     }
 }
@@ -212,7 +257,7 @@ fn pack(input: &PlayerInput) -> [u8; 4] {
     let bit = |on: bool, place: u32| (on as u8) << place;
     let dir = |d: Option<Dir>| d.map_or(0, |d| d as u8 + 1);
     let held = (0..4).fold(0, |bits, i| bits | bit(input.held[i], i as u32));
-    let buttons = held | bit(input.bomb, 4) | bit(input.use_item, 5) | bit(input.use_held, 6);
+    let buttons = held | bit(input.bomb, 4) | bit(input.use_item, 5) | bit(input.use_held, 6) | bit(input.quits, 7);
     [buttons, dir(input.tapped) | dir(input.face) << 4, input.stick_x as u8, input.stick_y as u8]
 }
 
@@ -234,6 +279,7 @@ fn unpack(bytes: [u8; 4]) -> Option<PlayerInput> {
         bomb: bit(4),
         use_item: bit(5),
         use_held: bit(6),
+        quits: bit(7),
     })
 }
 
@@ -295,9 +341,14 @@ impl Reader<'_> {
         }
         Some(Some(names))
     }
-    fn device(&mut self) -> Option<Device> {
-        [Device::Unknown, Device::Keyboard, Device::Gamepad, Device::Bot].get(self.u8()? as usize).copied()
+    fn want(&mut self) -> Option<Want> {
+        let [number, person, slot] = self.take()?;
+        ((person as usize) < MAX_PLAYERS && (slot as usize) < MAX_PLAYERS).then_some(Want { number, person, slot })
     }
+}
+
+fn device(number: u8) -> Option<Device> {
+    [Device::Unknown, Device::Keyboard, Device::Gamepad, Device::Bot].get(number as usize).copied()
 }
 
 impl Writer {
@@ -309,7 +360,7 @@ impl Writer {
 
     /// As many steps as fit. Each is one byte that says whose inputs changed, followed by those. If
     /// nobody's did, there comes the number of further steps like that instead.
-    fn steps<'a>(&mut self, first: u32, list: impl IntoIterator<Item = &'a Inputs>) {
+    fn steps(&mut self, first: u32, list: impl IntoIterator<Item = Inputs>) {
         self.u32(first);
         let count_at = self.0.len();
         self.u16(0);
@@ -375,11 +426,14 @@ impl ToHost {
                 w.u64(*nonce);
                 w.0
             }
-            ToHost::Hello { nonce, version, people } => {
+            ToHost::Hello { nonce, version, people, was, proof } => {
                 let mut w = Writer::new(1);
                 w.u64(*nonce);
                 w.u64(*version);
                 w.u8(*people);
+                w.u8(was.len().min(MOST_TOKENS) as u8);
+                was.iter().take(MOST_TOKENS).for_each(|t| w.u64(*t));
+                w.0.extend(proof.iter().flatten());
                 w.0
             }
             ToHost::Update(m) => {
@@ -389,6 +443,7 @@ impl ToHost {
                 w.u32(m.time);
                 w.u16(m.ping);
                 w.u8(m.people);
+                w.0.extend([m.want.number, m.want.person, m.want.slot]);
                 w.u8(m.gamepads);
                 w.names(&m.names);
                 w.u32(m.next_after);
@@ -396,12 +451,13 @@ impl ToHost {
                 w.pick(m.pick);
                 w.u32(m.round);
                 w.u32(m.have);
-                w.steps(m.steps.first, &m.steps.list);
+                w.steps(m.steps.first, m.steps.list.iter().copied());
                 w.0
             }
-            ToHost::Bye { token } => {
+            ToHost::Bye { token, is_final } => {
                 let mut w = Writer::new(3);
                 w.u64(*token);
+                w.u8(*is_final as u8);
                 w.0
             }
         }
@@ -409,16 +465,24 @@ impl ToHost {
 
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes.strip_prefix(&MAGIC)?);
-        let people = |r: &mut Reader| r.u8().filter(|n| *n as usize <= MAX_PLAYERS);
         let message = match r.u8()? {
             0 => ToHost::Ask { nonce: r.u64()? },
-            1 => ToHost::Hello { nonce: r.u64()?, version: r.u64()?, people: people(&mut r)? },
+            1 => {
+                let (nonce, version, people) = (r.u64()?, r.u64()?, r.u8()?);
+                let count = r.u8()? as usize;
+                if count > MOST_TOKENS {
+                    return None;
+                }
+                let was = (0..count).map(|_| r.u64()).collect::<Option<_>>()?;
+                ToHost::Hello { nonce, version, people, was, proof: if r.0.is_empty() { None } else { Some(r.take()?) } }
+            }
             2 => ToHost::Update(FromGuest {
                 token: r.u64()?,
                 number: r.u32()?,
                 time: r.u32()?,
                 ping: r.u16()?,
-                people: people(&mut r)?,
+                people: r.u8()?,
+                want: r.want()?,
                 gamepads: r.u8()?,
                 names: r.names()?,
                 next_after: r.u32()?,
@@ -428,7 +492,7 @@ impl ToHost {
                 have: r.u32()?,
                 steps: r.steps()?,
             }),
-            3 => ToHost::Bye { token: r.u64()? },
+            3 => ToHost::Bye { token: r.u64()?, is_final: r.bool()? },
             _ => return None,
         };
         r.0.is_empty().then_some(message)
@@ -438,18 +502,31 @@ impl ToHost {
 impl ToGuest {
     pub fn write(&self) -> Vec<u8> {
         match self {
-            ToGuest::Found { nonce, version, players, playing } => {
+            ToGuest::Found { nonce, version, found } => {
                 let mut w = Writer::new(16);
                 w.u64(*nonce);
                 w.u64(*version);
-                w.u8(*players);
-                w.u8(*playing as u8);
+                w.u8(found.players);
+                w.u8(found.playing as u8);
+                w.u64(found.host);
+                w.0.extend(found.name);
+                w.u8(found.has_room as u8 | (found.is_locked as u8) << 1);
+                w.u32(to_micros(found.kept));
                 w.0
             }
-            ToGuest::Welcome { nonce, token } => {
+            ToGuest::Welcome { nonce, token, host, name } => {
                 let mut w = Writer::new(17);
                 w.u64(*nonce);
                 w.u64(*token);
+                w.u64(*host);
+                w.0.extend(name);
+                w.0
+            }
+            ToGuest::Locked { nonce, salt, is_wrong } => {
+                let mut w = Writer::new(21);
+                w.u64(*nonce);
+                w.u64(*salt);
+                w.u8(*is_wrong as u8);
                 w.0
             }
             ToGuest::Refused { nonce, version } => {
@@ -460,12 +537,20 @@ impl ToGuest {
             }
             ToGuest::Update(m) => {
                 let steps = m.round.as_ref().map(|r| (r.steps.first, &r.steps.list[..]));
-                m.write_with(steps.unwrap_or_default().0, steps.unwrap_or_default().1)
+                m.write_with(steps.unwrap_or_default().0, steps.unwrap_or_default().1.iter().copied())
             }
-            ToGuest::Bye { token, removed } => {
+            ToGuest::Presses { token, round, players, steps } => {
+                let mut w = Writer::new(22);
+                w.u64(*token);
+                w.u32(*round);
+                w.0.extend(players.map(|p| p.unwrap_or(u8::MAX)));
+                w.steps(steps.first, steps.list.iter().copied());
+                w.0
+            }
+            ToGuest::Bye { token, why } => {
                 let mut w = Writer::new(20);
                 w.u64(*token);
-                w.u8(*removed as u8);
+                w.u8(*why as u8);
                 w.0
             }
         }
@@ -474,11 +559,28 @@ impl ToGuest {
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let mut r = Reader(bytes.strip_prefix(&MAGIC)?);
         let message = match r.u8()? {
-            16 => ToGuest::Found { nonce: r.u64()?, version: r.u64()?, players: r.u8()?, playing: r.bool()? },
-            17 => ToGuest::Welcome { nonce: r.u64()?, token: r.u64()? },
+            // Whatever other versions may add at its end, they should at least show up as such.
+            16 => {
+                let (nonce, version) = (r.u64()?, r.u64()?);
+                let mut found = Found { players: r.u8()?.min(MAX_PLAYERS as u8), playing: r.bool()?, ..Found::default() };
+                if !r.0.is_empty() {
+                    (found.host, found.name) = (r.u64()?, r.take()?);
+                    let bits = r.u8()?;
+                    (found.has_room, found.is_locked) = (bits & 1 == 1, bits >> 1 & 1 == 1);
+                    found.kept = r.u32()? as f64 / 1e6;
+                }
+                return Some(ToGuest::Found { nonce, version, found });
+            }
+            17 => ToGuest::Welcome { nonce: r.u64()?, token: r.u64()?, host: r.u64()?, name: r.take()? },
             18 => ToGuest::Refused { nonce: r.u64()?, version: r.bool()? },
             19 => ToGuest::Update(Box::new(FromHost::read(&mut r)?)),
-            20 => ToGuest::Bye { token: r.u64()?, removed: r.bool()? },
+            20 => ToGuest::Bye { token: r.u64()?, why: *[Bye::HostLeft, Bye::Removed, Bye::TooLate].get(r.u8()? as usize)? },
+            21 => ToGuest::Locked { nonce: r.u64()?, salt: r.u64()?, is_wrong: r.bool()? },
+            22 => {
+                let (token, round) = (r.u64()?, r.u32()?);
+                let players: [u8; MAX_PLAYERS] = r.take()?;
+                ToGuest::Presses { token, round, players: players.map(|p| Some(p).filter(|p| *p != u8::MAX)), steps: r.steps()? }
+            }
             _ => return None,
         };
         r.0.is_empty().then_some(message)
@@ -487,17 +589,17 @@ impl ToGuest {
 
 impl FromHost {
     /// With steps from elsewhere, so that the host need not copy them first.
-    pub fn write_with<'a>(&self, first: u32, steps: impl IntoIterator<Item = &'a Inputs>) -> Vec<u8> {
+    pub fn write_with(&self, first: u32, steps: impl IntoIterator<Item = Inputs>) -> Vec<u8> {
         let mut w = Writer::new(19);
         w.u64(self.token);
         w.u32(self.number);
         w.u32(self.echo);
-        w.u16(self.kept);
+        w.u32(self.kept);
         w.u8(self.you);
         for seat in &self.seats {
             w.u8(seat.owner);
             w.u8(seat.index);
-            w.u8(seat.device as u8);
+            w.u8(seat.device as u8 | (seat.is_lost as u8) << 7);
             w.u16(seat.ping);
         }
         w.names(&self.names);
@@ -507,6 +609,8 @@ impl FromHost {
         w.u32(self.ties);
         w.pick(self.pick);
         w.u8(self.only_choice.unwrap_or(u8::MAX));
+        w.u8(self.password.len() as u8);
+        w.0.extend(&self.password);
         w.u8(self.round.is_some() as u8);
         if let Some(r) = &self.round {
             w.u32(r.number);
@@ -527,10 +631,13 @@ impl FromHost {
             }
             w.u8(r.paused as u8);
             w.u32(r.now);
+            w.u32(r.shown);
+            w.u8(r.part);
             w.i16(r.margin.unwrap_or(i16::MIN));
             w.u32(r.got);
             w.u32(r.compare.0);
             w.u64(r.compare.1);
+            w.0.extend(r.early);
             w.steps(first, steps);
         }
         w.0
@@ -541,7 +648,7 @@ impl FromHost {
             token: r.u64()?,
             number: r.u32()?,
             echo: r.u32()?,
-            kept: r.u16()?,
+            kept: r.u32()?,
             you: r.u8()?,
             seats: Default::default(),
             names: None,
@@ -549,10 +656,12 @@ impl FromHost {
             ties: 0,
             pick: None,
             only_choice: None,
+            password: vec![],
             round: None,
         };
         for seat in &mut m.seats {
-            *seat = Seat { owner: r.u8()?, index: r.u8()?, device: r.device()?, ping: r.u16()? };
+            let (owner, index, bits) = (r.u8()?, r.u8()?, r.u8()?);
+            *seat = Seat { owner, index, device: device(bits & 127)?, ping: r.u16()?, is_lost: bits >> 7 == 1 };
         }
         m.names = r.names()?;
         for wins in &mut m.wins {
@@ -561,6 +670,9 @@ impl FromHost {
         m.ties = r.u32()?;
         m.pick = r.pick()?;
         m.only_choice = Some(r.u8()?).filter(|c| *c != u8::MAX);
+        let length = r.u8()? as usize;
+        let (password, rest) = r.0.split_at_checked(length)?;
+        (m.password, r.0) = (password.to_vec(), rest);
         if r.bool()? {
             let number = r.u32()?;
             let config = Config {
@@ -597,9 +709,12 @@ impl FromHost {
                 yours,
                 paused: r.bool()?,
                 now: r.u32()?,
+                shown: r.u32()?,
+                part: r.u8()?,
                 margin: Some(r.i16()?).filter(|m| *m != i16::MIN),
                 got: r.u32()?,
                 compare: (r.u32()?, r.u64()?),
+                early: r.take()?,
                 steps: r.steps()?,
             });
         }
@@ -624,6 +739,7 @@ pub mod tests {
             bomb: rng.below(2) == 0,
             use_item: rng.below(2) == 0,
             use_held: rng.below(2) == 0,
+            quits: rng.below(2) == 0,
         }
     }
 
@@ -645,7 +761,7 @@ pub mod tests {
     fn examples(rng: &mut Rng) -> (Vec<ToHost>, Vec<ToGuest>) {
         let token = (rng.next_u32() as u64) << 32 | rng.next_u32() as u64;
         let from_guest = FromGuest {
-            token, number: 5, time: 77, ping: 31, people: 2, gamepads: 0b10, names: Some(["Zoë", "Дмитро", "", "Nguyễn", "", "", "", "ỹỹỹỹỹỹỹỹỹỹỹỹ"].map(PlayerName::new)), next_after: 1, next_choice: 4,
+            token, number: 5, time: 77, ping: 31, people: 0b11, want: Want { number: 4, person: 7, slot: 0 }, gamepads: 0b10, names: Some(["Zoë", "Дмитро", "", "Nguyễn", "", "", "", "ỹỹỹỹỹỹỹỹỹỹỹỹ"].map(PlayerName::new)), next_after: 1, next_choice: 4,
             pick: Some(Pick { slot: 3, choice: 7, hold: 200 }), round: 2, have: 900, steps: any_steps(rng, 40),
         };
         let mut rates = Rates::default();
@@ -659,24 +775,29 @@ pub mod tests {
             yours: [Some(1), None, Some(2), None, None, None, None, None],
             paused: false,
             now: 1234,
+            shown: 1240,
+            part: 77,
             margin: Some(-7),
             got: 1240,
             compare: (1200, token),
+            early: [1, 2, 3, 4, 5, 6, 7, 255],
             steps: any_steps(rng, 150),
         };
         let from_host = |round: Option<RoundNews>| {
-            let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, device: Device::Gamepad, ping: 300 });
-            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, names: round.is_none().then(|| ["ỹỹỹỹỹỹỹỹỹỹỹỹ"; 8].map(PlayerName::new)), wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, only_choice: round.is_some().then_some(6), round }
+            let seats = std::array::from_fn(|i| Seat { owner: i as u8, index: 1, device: Device::Gamepad, ping: 300, is_lost: i == 2 });
+            FromHost { token, number: 9, echo: 5, kept: 6, you: 2, seats, names: round.is_none().then(|| ["ỹỹỹỹỹỹỹỹỹỹỹỹ"; 8].map(PlayerName::new)), wins: [1, 2, 3, 4, 5, 6, 7, 1 << 20], ties: 3, pick: None, only_choice: round.is_some().then_some(6), password: vec![7; 9], round }
         };
         (
-            vec![ToHost::Ask { nonce: token }, ToHost::Hello { nonce: token, version: 5, people: 8 }, ToHost::Update(from_guest), ToHost::Bye { token }],
+            vec![ToHost::Ask { nonce: token }, ToHost::Hello { nonce: token, version: 5, people: 255, was: vec![], proof: None }, ToHost::Hello { nonce: token, version: 5, people: 1, was: vec![token, 7], proof: Some([7; 32]) }, ToHost::Update(from_guest), ToHost::Bye { token, is_final: false }],
             vec![
-                ToGuest::Found { nonce: token, version: 6, players: 3, playing: true },
-                ToGuest::Welcome { nonce: 1, token },
+                ToGuest::Found { nonce: token, version: 6, found: Found { host: 9, name: [4, 5], players: 3, has_room: true, playing: true, is_locked: true, kept: 0.25, same_version: false } },
+                ToGuest::Welcome { nonce: 1, token, host: 9, name: [4, 5] },
+                ToGuest::Locked { nonce: 1, salt: token, is_wrong: true },
                 ToGuest::Refused { nonce: 1, version: true },
                 ToGuest::Update(Box::new(from_host(None))),
                 ToGuest::Update(Box::new(from_host(Some(round)))),
-                ToGuest::Bye { token, removed: true },
+                ToGuest::Presses { token, round: 3, players: [Some(0), None, Some(7), None, None, None, None, None], steps: any_steps(rng, 40) },
+                ToGuest::Bye { token, why: Bye::TooLate },
             ],
         )
     }
@@ -717,14 +838,14 @@ pub mod tests {
         let mut rng = Rng::new(2);
         let list: Vec<Inputs> = (0..500).map(|_| std::array::from_fn(|_| PlayerInput { stick_x: 0, ..any_input(&mut rng) })).collect();
         let mut w = Writer::new(0);
-        w.steps(7, &list);
+        w.steps(7, list.iter().copied());
         assert!(w.0.len() <= LONGEST && w.0.len() > LONGEST - 80, "{}", w.0.len());
         let read = Reader(&w.0[5..]).steps().unwrap();
         assert!((30..60).contains(&read.list.len()), "{}", read.list.len());
         assert_eq!(read.list, list[..read.list.len()]);
         // Standing still takes next to nothing.
         let mut w = Writer::new(0);
-        w.steps(7, &[Inputs::default(); 2000]);
+        w.steps(7, [Inputs::default(); 2000]);
         assert!(w.0.len() < 40, "{}", w.0.len());
         assert_eq!(Reader(&w.0[5..]).steps().unwrap().list.len(), 2000);
     }

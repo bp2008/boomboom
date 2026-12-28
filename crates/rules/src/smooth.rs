@@ -280,8 +280,15 @@ impl World {
             return true;
         }
         let mut helped = None;
-        if gone.0 == 0 && !wish.is_diagonal && self.help_around(i, first.dir, by) {
+        // What is left of this step gets them round the corner at once, or a belt could hold them there forever.
+        let left = by - gone.0;
+        let aside = if gone.0 < first.over(by) && !wish.is_diagonal { self.help_around(i, first.dir, left) } else { 0 };
+        if aside > 0 {
             helped = Some(first.dir);
+            let more = (left - aside).min(self.room(i, first.dir));
+            if more > 0 && self.go(i, first.dir, more) {
+                return true;
+            }
         } else if let Some(second) = second {
             if wish.is_diagonal {
                 self.kick_ahead(i, second.dir);
@@ -305,7 +312,7 @@ impl World {
                 }
             }
             if gone == (0, 0) && wish.is_diagonal {
-                helped = [first.dir, second.dir].into_iter().find(|d| self.help_around(i, *d, by));
+                helped = [first.dir, second.dir].into_iter().find(|d| self.help_around(i, *d, by) > 0);
             }
         }
 
@@ -352,25 +359,26 @@ impl World {
         slips
     }
 
-    /// Sideways towards an opening that they are not quite in front of. True if there is one. (3)
-    fn help_around(&mut self, i: usize, dir: Dir, by: i32) -> bool {
+    /// Sideways towards an opening that they are not quite in front of. Gives how far they went, which is 0 without one. (3)
+    fn help_around(&mut self, i: usize, dir: Dir, by: i32) -> i32 {
         let Player { pos, offset, .. } = self.players[i];
-        let Some(side) = Dir::ALL.into_iter().find(|d| d.is_vertical() != dir.is_vertical() && offset.along(*d) > 0) else { return false };
+        let Some(side) = Dir::ALL.into_iter().find(|d| d.is_vertical() != dir.is_vertical() && offset.along(*d) > 0) else { return 0 };
         let aside = offset.along(side);
         if self.is_walkable(pos + dir) {
             // Only its corner is in the way.
             if aside > ROOM && self.room(i, dir) == 0 {
-                self.go(i, side.opposite(), by.min(aside - ROOM));
-                return true;
+                let by = by.min(aside - ROOM);
+                self.go(i, side.opposite(), by);
+                return by;
             }
         } else if aside >= CORNER_HELP && self.is_walkable(pos + side) && self.is_walkable(pos + side + dir) {
             let by = by.min(self.room(i, side));
             if by > 0 {
                 self.go(i, side, by);
-                return true;
+                return by;
             }
         }
-        false
+        0
     }
 
     /// Kicks a bomb that they have walked against. (9)
@@ -390,7 +398,7 @@ impl World {
             let room = self.room(i, dir);
             if room > 0 {
                 self.go(i, dir, by.min(room));
-            } else if !self.is_walkable(self.players[i].pos + dir) || !self.help_around(i, dir, by) {
+            } else if !self.is_walkable(self.players[i].pos + dir) || self.help_around(i, dir, by) == 0 {
                 return;
             }
         }
@@ -468,6 +476,9 @@ impl World {
             }
         } else if offset.along(dir) >= 0 {
             return; // between two tiles it can only be sent back (11)
+        }
+        if self.guess.acts.is_some_and(|i| self.waits_for(i)) {
+            return;
         }
         let id = self.bombs[i].id;
         self.release_bomb(id, pos);

@@ -362,6 +362,26 @@ fn a_stage_ends_when_all_who_live_are_at_its_exit() {
 }
 
 #[test]
+fn a_disease_dies_with_whoever_had_it() {
+    let mut world = world(2, 5);
+    let sick = |w: &World| [0, 1].map(|i| w.players[i].is_sick());
+    world.players[1].infect(world.now);
+    world.harm(1, 1000);
+    let place = world.players[1].pos;
+    put(&mut world, 0, place);
+    run(&mut world, 100);
+    assert_eq!(sick(&world), [false, false]);
+    // Nor does the dead one catch it, and give it back later.
+    world.players[0].infect(world.now);
+    run(&mut world, 100);
+    assert_eq!(sick(&world), [true, false]);
+    world.players[0].sick_since = None;
+    world.resurrect();
+    assert!(world.players[1].is_alive());
+    assert_eq!(sick(&world), [false, false]);
+}
+
+#[test]
 fn it_is_lost_when_all_are_dead_and_won_when_the_boss_is() {
     let mut lost = world(2, 5);
     lost.harm(0, 1000);
@@ -523,4 +543,25 @@ fn courses() {
             println!("{players} players: {} of {rounds} won, lost on {:?}, stages took {:?} s, {} s in all, {} revived, lost {:?}, grown {}, {} slain, got to {}", courses.iter().filter(|c| c.is_won).count(), [lost_on(0), lost_on(1), lost_on(2)], [took(0), took(1), took(2)], mean(&|c| c.seconds), mean(&|c| c.revived as i64), [mean(&|c| c.lost[0]), mean(&|c| c.lost[1])], mean(&|c| c.grown), mean(&|c| c.slain), mean(&|c| c.furthest.into()));
         }
     });
+}
+
+/// Without any blocks there is nothing left that could have a resurrection in it.
+#[test]
+fn somebody_comes_back_even_if_there_are_no_blocks_left() {
+    for is_empty in [true, false] {
+        let mut world = World::new(Config { level: Level::PirateCoop, players: 2, ..Config::default() }, 8);
+        world.coop.as_mut().unwrap().next_wave = i64::MAX / 4;
+        if is_empty {
+            world.clear_blocks();
+        }
+        let has_one = |w: &World| w.squares().any(|(_, s)| s.item.kind == ItemKind::Resurrection);
+        world.die(0);
+        (0..14_000 / TICK_MS).for_each(|_| world.step(&[]));
+        assert!(!has_one(&world));
+        (0..3_000 / TICK_MS).for_each(|_| world.step(&[]));
+        assert_eq!(has_one(&world), is_empty);
+        // One is enough.
+        (0..5_000 / TICK_MS).for_each(|_| world.step(&[]));
+        assert_eq!(world.squares().filter(|(_, s)| s.item.kind == ItemKind::Resurrection).count(), usize::from(is_empty));
+    }
 }

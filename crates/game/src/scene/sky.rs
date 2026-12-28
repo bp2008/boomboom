@@ -121,9 +121,9 @@ fn sky_at(hour: Hour) -> Air {
 /// The time of day that a level's own light comes closest to.
 fn usual(level: Level) -> Hour {
     match level {
-        Level::Forest | Level::Desert | Level::Retro | Level::PirateCoop | Level::ValleyCoop | Level::ToyCoop | Level::SkyCoop => Hour::Day,
-        Level::Wasteland | Level::Snow | Level::Planet | Level::PlanetCoop | Level::DragonCoop | Level::TrainCoop | Level::TempleCoop => Hour::Evening,
-        Level::Temple | Level::BoomBoom | Level::Graveyard | Level::FactoryCoop | Level::CarnivalCoop => Hour::Night,
+        Level::Forest | Level::Desert | Level::Retro | Level::PirateCoop | Level::ValleyCoop | Level::ToyCoop | Level::SkyCoop | Level::Toys | Level::Harbor => Hour::Day,
+        Level::Wasteland | Level::Snow | Level::Planet | Level::PlanetCoop | Level::DragonCoop | Level::TrainCoop | Level::TempleCoop | Level::Cove | Level::Keep | Level::Valley | Level::Works | Level::Sunken => Hour::Evening,
+        Level::Temple | Level::BoomBoom | Level::Graveyard | Level::FactoryCoop | Level::CarnivalCoop | Level::Express | Level::Carnival => Hour::Night,
         Level::Woods => Hour::Midnight,
     }
 }
@@ -166,6 +166,10 @@ impl Mood {
 pub fn mood_of(theme: &Theme, rules: &Rules, conditions: Conditions) -> Mood {
     let stage = rules.coop.as_ref().map_or(0, |c| c.stage);
     let own = |conditions| mood(&theme.air, theme.drift, rules.level, conditions);
+    // Neither the sun nor the rain gets into these.
+    if matches!(rules.level, Level::Keep | Level::Works | Level::Sunken) {
+        return Mood { wind: if rules.level == Level::Keep { 0.2 } else { 1.0 }, ..own(default()) };
+    }
     // Every other place has its own time of day, which belongs to it.
     match (rules.level, stage) {
         (_, 0) => return own(conditions),

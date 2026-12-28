@@ -68,7 +68,7 @@ pub(crate) fn ahead(middle: Pos, dir: Dir, from: i32, to: i32) -> Area {
 
 impl Beast {
     pub(crate) fn new(pos: Pos, people: i32, now: i64) -> Self {
-        let health = 160 + 75 * people;
+        let health = 240 + 140 * people;
         Beast { pos, offset: Offset::default(), facing: Dir::Down, health, max_health: health, hurt_at: -10_000, mood: Mood::Wakes, since: now, until: now + WAKES_MS, from: pos, run: 0 }
     }
     pub fn body(&self) -> Area {

@@ -49,7 +49,7 @@ A round takes 200 steps per second, but people change what they press only a few
 
 ## The format
 
-A file starts with `BMBPLAY` and the version of the format, 1.  Parts follow, up to the end:
+A file starts with `BMBPLAY` and the version of the format, 2.  Version 1 is the same, except that nobody could leave a round.  Parts follow, up to the end:
 
 | Bytes | |
 |---|---|

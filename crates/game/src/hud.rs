@@ -4,8 +4,10 @@
 use crate::{
     canvas::{Atlas, Canvas, Fonts, Rgba, WHITE, rgb},
     classic::{BAR, item_frame},
+    online::{Latency, Party},
     round::Round,
     settings::{Scores, Settings},
+    ui::{WARN, quality, write},
     weapons::{Gauge, draw_chambers},
 };
 use bevy::prelude::*;
@@ -29,6 +31,9 @@ const CARD: Rgba = [0.02, 0.02, 0.05, 0.60];
 /// Places on a card where something can be.
 const HOLLOW: Rgba = [1.0, 1.0, 1.0, 0.13];
 const PALE: Rgba = [0.93, 0.94, 0.97, 1.0];
+const DIM: Rgba = [0.66, 0.68, 0.76, 1.0];
+/// How large latencies are.
+const FAR: f32 = 0.34;
 /// The number of uses that are left.
 const USES: Rgba = rgb(255, 225, 120);
 
@@ -71,14 +76,43 @@ impl Places {
     }
 }
 
-/// `light` is how bright everything is, as the dark has to stay dark.
-pub fn draw(canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, round: &Round, rules: &Rules, settings: &Settings, session: &Scores, light: f32) {
+/// `party` is empty without other computers. `light` is how bright everything is, as the dark
+/// has to stay dark.
+#[allow(clippy::too_many_arguments)]
+pub fn draw(canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, round: &Round, rules: &Rules, settings: &Settings, session: &Scores, party: &Party, light: f32) {
     let font = &fonts.plain;
-    let places = Places::new(canvas.size, rules.people(), settings.show_scores);
+    // Those who only wait are there as well. If somebody has left, the next one may have their slot already.
+    let is_waiting = |slot: usize| party.waiting.iter().any(|w| w.0 == slot);
+    let mut cards: Vec<(usize, Option<(usize, &Player)>)> = vec![];
+    for (i, player) in rules.players.iter().enumerate().take(rules.people()) {
+        cards.extend(round.slot(i).filter(|slot| !(player.is_gone && is_waiting(*slot))).map(|slot| (slot, Some((i, player)))));
+    }
+    cards.extend(party.waiting.iter().map(|w| (w.0, None)));
+    cards.sort_by_key(|c| c.0);
+    let places = Places::new(canvas.size, cards.len(), settings.show_scores);
     let lit = |[r, g, b, a]: Rgba, part: f32| [r * light, g * light, b * light, a * part];
-    for (i, (player, card)) in rules.players.iter().zip(&places.cards).enumerate() {
-        let Some(slot) = round.slot(i) else { continue };
+    for ((slot, player), card) in cards.into_iter().zip(&places.cards) {
         let colour = COLOURS[slot];
+        // Without anything that only somebody has who plays.
+        let is_lost = party.latencies[slot] == Latency::Lost && !round.is_settled;
+        let message = match player {
+            None => Some("Waiting for the next round"),
+            Some((_, player)) if player.is_gone => Some("Has left the game"),
+            Some(_) if is_lost => Some("Connection lost, waiting ..."),
+            Some(_) => None,
+        };
+        let (i, player) = match player.filter(|(_, p)| !p.is_gone) {
+            Some(there) => there,
+            None => {
+                canvas.fill_round(*card, ROUND, CARD);
+                let name = party.waiting.iter().find(|w| w.0 == slot && player.is_none()).map_or_else(|| round.name(slot), |w| w.1.clone());
+                let (left, wide) = (card.min.x + INSIDE + 5.0, card.width() - 2.0 * INSIDE - 10.0);
+                let part = if player.is_none() { 0.8 } else { 0.45 };
+                write(canvas, font, &name, left, wide, card.max.y - 17.0, 0.0, 0.42, lit(colour, part));
+                write(canvas, font, message.unwrap_or_default(), left, wide, card.min.y + 17.0, 0.0, 0.36, lit(PALE, part));
+                continue;
+            }
+        };
         // Those who are out step back.
         let part: f32 = if player.is_alive() { 1.0 } else { 0.45 };
         canvas.fill_round(*card, ROUND, CARD);
@@ -115,10 +149,27 @@ pub fn draw(canvas: &mut Canvas, atlas: &Atlas, fonts: &Fonts, round: &Round, ru
 
         // --- Name and health ---
         let wide = (right - left).floor();
+        let row = card.max.y - 17.0;
+        // How far away they are, at the end of the same line.
+        let latency = if round.is_settled || is_lost { Latency::None } else { party.latencies[slot] };
+        let far = latency.text();
+        let far_wide = font.width(&far) * FAR;
+        if !far.is_empty() {
+            let ink = match latency {
+                Latency::Known(ping) => quality(ping as f64 / 10_000.0),
+                _ => DIM,
+            };
+            font.draw_scaled(canvas, &far, right - far_wide, row + font.cap * FAR / 2.0, FAR, lit(ink, part));
+        }
         let name = round.name(slot);
-        let scale = font.fit(&name, wide, 0.42);
-        font.draw_scaled(canvas, &name, left, card.max.y - 17.0 + font.cap * scale / 2.0, scale, lit(PALE, part));
+        let scale = font.fit(&name, if far.is_empty() { wide } else { wide - far_wide - 10.0 }, 0.42);
+        font.draw_scaled(canvas, &name, left, row + font.cap * scale / 2.0, scale, lit(PALE, part));
         let low = card.min.y + 10.0;
+        if let Some(message) = message {
+            // Instead of how they are, as nobody plays them at the moment.
+            write(canvas, font, message, left, wide, low + METER / 2.0, 0.0, 0.36, lit(WARN, 1.0));
+            continue;
+        }
         let meter = Rect::new(left, low, left + wide, low + METER);
         canvas.fill_round(meter, METER / 2.0, lit(HOLLOW, 1.0));
         if player.health > 0 {

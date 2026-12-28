@@ -692,9 +692,13 @@ impl World {
         is_near
     }
 
-    /// Whether a clown has somebody right where he wants them, and only waits for the next pie.
+    /// Whether a clown has somebody right where he wants them, and only waits for the next pie. Whoever is right beside
+    /// him gets his hand instead.
     pub(crate) fn clown_waits(&self, n: &mut Npc) -> bool {
-        let seen = self.sees_someone(n.pos, PIE_REACH).filter(|_| n.kind == NpcKind::Clown && n.offset == Offset::default());
+        if n.kind != NpcKind::Clown || n.offset != Offset::default() || self.players.iter().any(|p| p.is_alive() && p.pos.distance(n.pos) <= 1) {
+            return false;
+        }
+        let seen = self.sees_someone(n.pos, PIE_REACH);
         n.facing = seen.unwrap_or(n.facing);
         seen.is_some()
     }
@@ -705,7 +709,7 @@ impl World {
         if is_done && n.offset == Offset::default() {
             n.health = 0;
             self.sound(Sound::RabbitGone);
-            if self.rng.below(2) == 0 && self.square(n.pos).is_some_and(|s| s.tile == Tile::Empty && s.item.kind == ItemKind::None && s.belt.is_none()) {
+            if self.square(n.pos).is_some_and(|s| s.tile == Tile::Empty && s.item.kind == ItemKind::None && s.belt.is_none()) {
                 let item = self.random_item();
                 self.square_mut(n.pos).item = item;
             }
@@ -731,9 +735,14 @@ impl World {
 // --- The magic wand --------------------------------------------------------------------------------
 
 /// How far its magic gets, what it does to those who are too large for it, and how long one can see it.
-const WAND_REACH: i32 = 8;
-const WAND: i32 = 18;
-pub const SPELL_LASTS_MS: i64 = 600;
+pub const WAND_REACH: i32 = 8;
+const WAND: i32 = 24;
+/// It hurts somebody a little to become a rabbit.
+const SHOCK: i32 = 10;
+/// How long another player is a rabbit, and how long nobody can do that to them again.
+pub(crate) const RABBIT_MS: i64 = 3_500;
+const SPARES_MS: i64 = 3_500;
+pub const SPELL_LASTS_MS: i64 = 900;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Spell {
@@ -743,15 +752,37 @@ pub struct Spell {
 }
 
 impl World {
-    /// Whatever it gets to first: an enemy becomes a rabbit, and a block opens.
+    /// The enemy it goes for by itself, wherever that is and whatever is in between: the nearest one, but rather one that
+    /// is ahead.
+    pub(crate) fn prey_of_wand(&self, i: usize, from: Pos, dir: Dir) -> Option<Pos> {
+        let (dx, dy) = dir.delta();
+        let gap = |p: Pos| from.distance(p) + if (p.x - from.x) * dx + (p.y - from.y) * dy > 0 { 0 } else { 3 };
+        let is_prey = |n: &&Npc| n.kind.is_foe() && !n.is_entering(self.now) && from.distance(n.pos) <= WAND_REACH;
+        let players = (0..self.players.len()).filter(|j| self.can_be_rabbit(i, *j) && from.distance(self.players[*j].pos) <= WAND_REACH);
+        self.npcs.iter().filter(is_prey).map(|n| n.pos).chain(players.map(|j| self.players[j].pos)).min_by_key(|p| gap(*p))
+    }
+
+    fn can_be_rabbit(&self, by: usize, i: usize) -> bool {
+        let p = &self.players[i];
+        by != i && !self.are_friends(by, i) && !p.is_boss() && p.is_human() && !p.is_werewolf() && self.now >= p.spared_until && !self.is_safe(i)
+    }
+
+    /// An enemy that is close becomes a rabbit. If there is none, the magic flies ahead to whatever it gets to first.
     pub(crate) fn cast(&mut self, i: usize, from: Pos, dir: Dir) {
         let now = self.now;
+        // Whoever stands in front of a boss means that one.
+        let is_open = |at: &Pos| self.square(*at).is_some_and(|s| !s.is_outside && (s.tile == Tile::Empty || s.terrain == Terrain::Deep));
+        let mut ahead = std::iter::successors(Some(from + dir), |at| Some(*at + dir)).take(WAND_REACH as usize).take_while(is_open);
+        let has_boss_ahead = ahead.any(|at| self.touches_other(spot(at, Offset::default())));
+        if let Some(to) = self.prey_of_wand(i, from, dir).filter(|p| !has_boss_ahead && self.enchant(i, *p)) {
+            return self.spells.push(Spell { from, to, since: now });
+        }
         let mut at = from;
         for _ in 0..WAND_REACH {
             let next = at + dir;
             let Some((tile, is_solid)) = self.square(next).filter(|s| !s.is_outside).map(|s| (s.tile, s.tile != Tile::Empty && s.terrain != Terrain::Deep)) else { break };
             at = next;
-            if self.enchant(at) {
+            if self.enchant(i, at) {
                 break;
             }
             if let Some(j) = (0..self.players.len()).find(|j| *j != i && self.players[*j].pos == at && self.players[*j].is_alive() && !self.are_friends(i, *j)) {
@@ -773,8 +804,19 @@ impl World {
     }
 
     /// False if nobody is there whom it could turn into a rabbit.
-    fn enchant(&mut self, at: Pos) -> bool {
+    fn enchant(&mut self, by: usize, at: Pos) -> bool {
         let now = self.now;
+        if let Some(j) = (0..self.players.len()).find(|j| self.players[*j].pos == at && self.can_be_rabbit(by, *j)) {
+            self.harm(j, SHOCK);
+            let p = &mut self.players[j];
+            if !p.is_alive() {
+                return true;
+            }
+            (p.rabbit_until, p.spared_until) = (now + RABBIT_MS, now + RABBIT_MS + SPARES_MS);
+            p.drop_wishes();
+            self.sound(Sound::RabbitMade);
+            return true;
+        }
         let Some(n) = self.npcs.iter_mut().find(|n| n.pos == at && n.kind.is_foe() && !n.is_entering(now)) else { return false };
         (n.kind, n.health, n.max_health) = (NpcKind::Rabbit, NpcKind::Rabbit.health(), NpcKind::Rabbit.health());
         (n.since, n.until, n.goal, n.aims_until, n.fallen, n.bubbled) = (now, now + HOPS_MS, None, None, None, None);
@@ -856,7 +898,5 @@ impl World {
             }
             s.hats.iter().for_each(|h| out(i64::from(h.to.x * 1_000 + h.to.y) + h.until * 100_000));
         }
-        self.spells.iter().for_each(|s| out(s.since));
-        self.players.iter().for_each(|p| out(p.creamed_until));
     }
 }

@@ -218,24 +218,24 @@ mod tests {
         let mut dice = Dice(Rng::new(5));
         for kind in Kind::ALL {
             let mut pool = Pool::default();
-            // Without the co-op levels, which are the last ones.
-            let count = (0..kind.count()).filter(|i| kind.is_usual(*i)).count();
-            let last = count - 1;
-            let mut seen = vec![0; count];
+            // Without the co-op levels.
+            let usual: Vec<usize> = (0..kind.count()).filter(|i| kind.is_usual(*i)).collect();
+            let [.., before_last, last] = usual[..] else { panic!("too few") };
+            let mut seen = vec![0; kind.count()];
             let mut before = None;
             for _ in 0..500 {
                 let i = pool.pick(kind, before, &mut dice);
                 assert_ne!(before.replace(i), Some(i));
                 seen[i] += 1;
             }
-            assert!(seen.iter().all(|n| *n > 30), "{seen:?}");
+            assert!((0..seen.len()).all(|i| if usual.contains(&i) { seen[i] > 9 } else { seen[i] == 0 }), "{seen:?}");
             // All but the last two go.
-            (0..last - 1).for_each(|i| pool.toggle(kind, i));
+            usual.iter().filter(|i| **i < before_last).for_each(|i| pool.toggle(kind, *i));
             for _ in 0..50 {
-                assert!(pool.pick(kind, None, &mut dice) >= last - 1);
+                assert!([before_last, last].contains(&pool.pick(kind, None, &mut dice)));
             }
             // Of these one has to stay, and is picked every time.
-            pool.toggle(kind, last - 1);
+            pool.toggle(kind, before_last);
             assert!(pool.is_last(kind, last));
             pool.toggle(kind, last);
             assert_eq!((pool.has(kind, last), pool.pick(kind, Some(last), &mut dice)), (true, last));
@@ -258,7 +258,7 @@ mod tests {
         assert_eq!(Pool::parse(&pool.text()), pool);
         assert!(!pool.of_levels(|l| !l.is_coop()).has(Kind::Level, coop));
         // Nothing else is left.
-        (0..coop).for_each(|i| pool.toggle(Kind::Level, i));
+        (0..Level::ALL.len()).filter(|i| !of_coop.contains(i)).for_each(|i| pool.toggle(Kind::Level, i));
         assert!(pool.is_last(Kind::Level, coop));
         assert_eq!(Pool::parse(&pool.text()), pool);
         assert_eq!(pool.of_levels(|l| !l.is_coop()), Pool::default());

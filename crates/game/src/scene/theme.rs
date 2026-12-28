@@ -2,6 +2,7 @@
 //! same with everything handed over to Bevy.
 
 use super::{
+    banquet,
     bulwarks,
     castle,
     critters::Critters,
@@ -751,9 +752,9 @@ fn planet() -> Draft {
     }
 }
 
-/// Looks that no level has at its beginning, after those of [`Level::ALL`].
+/// Looks that no level has at its beginning, after those of [`Level::ALL`]. The last one is that of a feast.
 pub fn further() -> Vec<Draft> {
-    [cave(), lair()].into_iter().chain(pirates::drafts()).chain(castle::drafts()).chain(train::drafts()).chain(valley::drafts()).chain(toys::drafts()).chain(factory::drafts()).chain(sunken::drafts()).chain(skyport::drafts()).chain(fairground::drafts()).collect()
+    [cave(), lair()].into_iter().chain(pirates::drafts()).chain(castle::drafts()).chain(train::drafts()).chain(valley::drafts()).chain(toys::drafts()).chain(factory::drafts()).chain(sunken::drafts()).chain(skyport::drafts()).chain(fairground::drafts()).chain([banquet::draft()]).collect()
 }
 /// How many looks there are of the stages after the first one, before those of a level.
 fn looks_before(level: Level) -> usize {
@@ -761,6 +762,9 @@ fn looks_before(level: Level) -> usize {
 }
 /// Which of all looks a round has now.
 pub fn look_of(rules: &boomboom_rules::World) -> usize {
+    if rules.feast.is_some() {
+        return Level::ALL.len() + Level::ALL.into_iter().map(|l| usize::from(l.stages().max(1)) - 1).sum::<usize>();
+    }
     match rules.coop.as_ref().map_or(0, |c| usize::from(c.stage)) {
         0 => rules.level as usize,
         stage => Level::ALL.len() + looks_before(rules.level) + stage - 1,

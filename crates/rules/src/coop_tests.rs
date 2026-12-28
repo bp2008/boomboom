@@ -216,10 +216,30 @@ fn only_what_helps_everybody_turns_up() {
     for kind in [Heatseeker, Popsicle, TwinPop, Laser, Banana, Stopwatch, TurtleShell, BombShell] {
         assert!(rates.share(Loot::Item(kind), Level::PlanetCoop, Experiments::ALL) > 0.0, "{kind:?}");
     }
-    assert_eq!(rates.share(Loot::Egg, Level::PlanetCoop, Experiments::ALL), 0.0);
+    // Not those either, but on their own planet they are always there.
+    assert_eq!(rates.share(Loot::Egg, Level::PirateCoop, Experiments::ALL), 0.0);
+    assert!(rates.share(Loot::Egg, Level::PlanetCoop, Experiments::NONE) > 0.0);
     // Everywhere else all is as before.
     assert_eq!(rates.share(Loot::Item(Resurrection), Level::Forest, Experiments::ALL), 0.0);
     assert!(rates.share(Loot::Item(Earthquake), Level::Planet, Experiments::NONE) > 0.0);
+}
+
+#[test]
+fn an_egg_never_takes_the_place_of_a_resurrection() {
+    let mut rates = Rates::default();
+    rates.set(Loot::Egg, crate::MOST_TICKETS);
+    let mut world = World::new(Config { rates, ..config(2) }, 5);
+    let tile = world.squares.iter().position(|s| s.tile == Tile::Block).unwrap();
+    for (kind, is_kept) in [(ItemKind::Resurrection, true), (ItemKind::Bomb, false)] {
+        world.things.clear();
+        // Almost every block has an egg now.
+        for _ in 0..20 {
+            world.squares[tile].item = crate::Item::new(kind, 0);
+            world.maybe_lay_egg(tile);
+        }
+        assert_eq!(world.things.is_empty(), is_kept, "{kind:?}");
+        assert!(!is_kept || world.squares[tile].item.kind == kind);
+    }
 }
 
 #[test]

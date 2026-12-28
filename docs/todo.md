@@ -170,3 +170,6 @@ New levels, and another look at the old ones:
   - *Decided:* Nobody gets stuck at the corner of a belt any more, buzzards don't sit down beside the ground, bots keep away from what a turtle is about to do, and somebody comes back on a stage without blocks as well.
 - [x] **79. Nine more levels for everybody against everybody,** at places of the co-op levels and with their weapons.  See [new-arenas.md](new-arenas.md).
   - *Decided:* They are drawn for the size that is set, instead of having maps.
+- [x] **80. Eggs** on the co-op level of the Alien Planet as well, whatever the experiments say.
+- [x] **81. A feast looks the same everywhere,** dark and tidy, so that candy can be seen.
+- [x] **82. The version** in a corner of the main menu.

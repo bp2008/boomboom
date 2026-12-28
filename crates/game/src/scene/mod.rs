@@ -21,6 +21,7 @@ mod bulwarks;
 mod creatures;
 mod critters;
 mod expedition;
+mod banquet;
 mod feast;
 mod flames;
 mod flood;
@@ -163,12 +164,20 @@ fn make_room_for_lights(settings: Option<ResMut<GlobalClusterSettings>>) {
     }
 }
 
+/// What there is at the places of the co-op levels, and what goes on there. During a feast there is nothing of it.
+fn places() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (land::open, perils::follow, saurs::follow, valley::breathe, playthings::follow, machines::follow, depths::follow, aloft::follow, showfolk::follow).chain().into_configs()
+}
+fn is_feast(round: Res<Round>) -> bool {
+    round.rules.as_ref().is_some_and(|r| r.feast.is_some())
+}
+
 /// Everything that happens every frame, after the round has moved on.
 pub fn systems() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
     (
         warm::warm_up,
         (stage::leave, moon::set).run_if(not(is_shown)),
-        (stage::keep_time, stage::follow, stage::move_blocks, (land::open, perils::follow, saurs::follow, valley::breathe, (playthings::follow, machines::follow, depths::follow, aloft::follow, showfolk::follow).chain(), stage::stare, stage::haunt, scenery::animate, scenery::weather, critters::fly, stage::tumble, outline::follow, beacons::follow).chain(), people::follow, people::pose, beast::follow, beast::pose, things::follow, creatures::follow, feast::follow, invaders::follow, flood::glow, stage::light)
+        (stage::keep_time, stage::follow, stage::move_blocks, (places().run_if(not(is_feast)), stage::stare, stage::haunt, scenery::animate, scenery::weather, critters::fly, stage::tumble, outline::follow, beacons::follow).chain(), people::follow, people::pose, beast::follow, beast::pose, things::follow, creatures::follow, feast::follow, invaders::follow, flood::glow, stage::light)
             .chain()
             .run_if(is_shown),
         view::switch,
@@ -229,7 +238,7 @@ mod tests {
         let count = |app: &mut App| app.world_mut().query::<()>().iter(app.world()).count();
         let before = count(&mut app);
         let mut dice = Dice(Rng::new(3));
-        let (mut fires, mut most_debris) = (0, 0);
+        let (mut fires, mut feasts, mut most_debris) = (0, 0, 0);
         for (i, smooth) in (0..Level::ALL.len()).flat_map(|i| [(i, true), (i, false)]) {
             let players = 2 + i % (MAX_PLAYERS - 1);
             // Once with everything there is.
@@ -253,6 +262,12 @@ mod tests {
                         rules.skip_to_stage(stage + 1);
                     }
                 }
+                if frame == 760 && smooth && !Level::ALL[i].is_coop() {
+                    let rules = app.world_mut().resource_mut::<Round>().into_inner().rules.as_mut().unwrap();
+                    if let Some(at) = rules.players.iter().find(|p| p.is_alive()).map(|p| p.pos) {
+                        rules.place_item(at, boomboom_rules::ItemKind::Glutton);
+                    }
+                }
                 if frame == 600 {
                     // Classic for a moment.
                     app.world_mut().resource_mut::<Settings>().scene = false;
@@ -266,13 +281,14 @@ mod tests {
                 let (stage, round) = (world.resource::<Stage>(), world.resource::<Round>());
                 let rules = round.rules.as_ref().unwrap();
                 fires += rules.explosions.len();
+                feasts += usize::from(rules.feast.is_some());
                 most_debris = most_debris.max(debris);
                 assert!(stage.matches(rules), "level {i}, frame {frame}");
                 assert!(super::flames::has_all(rules), "level {i}, frame {frame}: {:?}", rules.explosions);
                 assert_eq!((people, debris), (rules.people(), stage.debris()), "level {i}, frame {frame}");
             }
         }
-        assert!(fires > 1000 && most_debris > 20, "{fires} fires, {most_debris} pieces");
+        assert!(fires > 1000 && feasts > 500 && most_debris > 20, "{fires} fires, {feasts} pictures of feasts, {most_debris} pieces");
         app.world_mut().resource_mut::<Round>().rules = None;
         app.update();
         assert_eq!(count(&mut app), before, "something was left behind");

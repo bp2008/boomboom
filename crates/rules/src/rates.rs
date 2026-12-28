@@ -141,7 +141,7 @@ impl Rates {
     fn eggs(&self, level: Level, on: Experiments) -> u32 {
         let rate = self.of(Loot::Egg) as u32;
         match level {
-            Level::Planet => rate * PLANET_EGGS,
+            Level::Planet | Level::PlanetCoop => rate * PLANET_EGGS,
             _ if level.is_coop() => 0,
             _ if on.has(Experiment::Facehugger) => rate,
             _ => 0,
@@ -238,6 +238,9 @@ mod tests {
         assert!((usual / angels - 2.0).abs() < 0.02, "{usual} {angels}");
         for on in [Experiments::NONE, Experiments::NONE.with(Experiment::Facehugger)] {
             assert!((share(Level::Planet, on) / usual - 6.0).abs() < 0.12);
+            // Fewer other items turn up there, so it is a little more.
+            assert!(share(Level::PlanetCoop, on) >= share(Level::Planet, on));
+            assert_eq!(share(Level::PirateCoop, on), 0.0);
         }
     }
 

@@ -1,7 +1,7 @@
 //! Follows the round: what stands on the tiles, what burns, and what is around the board.
 
 use super::{
-    Belongs, Chance,
+    Belongs, Chance, banquet,
     critters::{self, Critters},
     feast,
     expedition,
@@ -167,6 +167,8 @@ pub struct Stage {
     lamps: usize,
     claims: Vec<Claim>,
     size: (i32, i32),
+    /// Whether it shows a feast, which looks the same on every level.
+    is_feast: bool,
     spots: Vec<Spot>,
     /// Which tiles are no part of the board, on those that are no rectangle.
     outside: Vec<bool>,
@@ -212,7 +214,7 @@ impl Stage {
         self.spots.len() == rules.squares().count()
             && rules.squares().zip(&self.spots).all(|((pos, square), spot)| {
                 let burns = rules.explosions.iter().filter(|e| e.pos == pos).map(|e| e.strength).max().unwrap_or(0);
-                spot.ground == ground_of(square)
+                spot.ground == ground_of(square, rules.feast.is_some())
                     && spot.built.is_some() == (spot.ground != Ground::Floor)
                     && spot.eyes.is_some() == looks_out(square)
                     && spot.item.as_ref().map(|i| i.kind) == Some(square.item.kind).filter(|k| has_card(*k))
@@ -439,11 +441,13 @@ pub struct Lamp(bool);
 
 /// Whether there are eyes in this block, and it still stands.
 fn looks_out(square: &boomboom_rules::Square) -> bool {
-    square.has_eyes && matches!(ground_of(square), Ground::Block(_))
+    square.has_eyes && matches!(ground_of(square, false), Ground::Block(_))
 }
 
-fn ground_of(square: &boomboom_rules::Square) -> Ground {
+fn ground_of(square: &boomboom_rules::Square, is_feast: bool) -> Ground {
     match square.tile {
+        // There is no water then, nor anything else that has to be told apart.
+        Tile::Barrier if is_feast && !square.is_outside => Ground::Barrier(0),
         // What stands there belongs to the surroundings.
         _ if square.is_outside || matches!(square.terrain, Terrain::Deep | Terrain::Rock) => Ground::Floor,
         Tile::Barrier => Ground::Barrier(square.barrier_look),
@@ -474,13 +478,18 @@ pub fn follow(
             commands.entity(root).despawn();
         }
         fx.clear();
-        let level = rules.level as usize;
+        // The round itself goes on afterwards, so the snow has not melted.
+        let is_feast = rules.feast.is_some();
+        let is_swapped = stage.round == Some(round.number) && stage.size == size && is_feast != stage.is_feast;
+        let began = if is_swapped { stage.began } else { stage.clock };
+        // Whatever is only there on some levels is not there now.
+        let level = if is_feast { banquet::PLACE } else { rules.level } as usize;
         let mood = sky::mood_of(&kit.themes[look], rules, round.conditions);
         let shadows = mood.shadows(settings.quality, rules.people());
         let lamps = mood.lamps_with_shadows(shadows, rules.people());
         let outside = rules.squares().map(|(_, s)| s.is_outside).collect();
-        let terrain = rules.squares().map(|(_, s)| s.terrain).collect();
-        *stage = Stage { round: Some(round.number), seed: round.seed(), level, look, outside, terrain, mood, shadows, lamps, size, clock: stage.clock, began: stage.clock, dt: stage.dt, ..default() };
+        let terrain = rules.squares().map(|(_, s)| if is_feast { Terrain::Land } else { s.terrain }).collect();
+        *stage = Stage { round: Some(round.number), seed: round.seed(), level, look, outside, terrain, mood, shadows, lamps, size, is_feast, clock: stage.clock, began, dt: stage.dt, foes_clock: stage.foes_clock, ride: stage.ride, ..default() };
         surround(&mut commands, stage, &kit, rules, settings.quality, &mut meshes);
         let kit = &*kit;
         let empty = |_| Spot { ground: Ground::Floor, built: None, eyes: None, item: None, peel: None, floor: None, morsel: None, fire: 0, beam: None };
@@ -488,6 +497,16 @@ pub fn follow(
         stage.shuffled = rules.quake.as_ref().is_some_and(|q| q.shuffled);
         follow_tiles(&mut commands, stage, &mut fx, rules, kit, Arrival::Standing);
         follow_fire(&mut commands, stage, &mut fx, rules, kit, &round.spots(), plenty);
+        if is_swapped {
+            // Everybody becomes somebody else at that moment.
+            for (_, spot) in rules.players.iter().zip(&round.spots().players).filter(|(p, _)| p.is_alive()) {
+                let at = stage.place(*spot);
+                for _ in 0..12 {
+                    let away = fx.chance.direction();
+                    fx.puff(at + Vec3::Y * 0.4 + away * 0.2, away * 1.2, 0.15, 0.6, 0.5);
+                }
+            }
+        }
         return;
     }
 
@@ -525,7 +544,7 @@ fn follow_tiles(commands: &mut Commands, stage: &mut Stage, fx: &mut Fx, rules: 
     let moves = stage.spots.len() <= LARGE;
     for (i, (pos, square)) in rules.squares().enumerate() {
         let at = stage.middle(pos);
-        let ground = ground_of(square);
+        let ground = ground_of(square, rules.feast.is_some());
         if ground != stage.spots[i].ground {
             let old = stage.spots[i].ground;
             if let Some(built) = stage.spots[i].built.take() {
@@ -803,7 +822,7 @@ pub fn haunt(mut stage: ResMut<Stage>, mut fx: ResMut<Fx>, mut signs: Query<&mut
     }
     for (food, mut place) in &mut food {
         if food.0 == Morsel::Candy {
-            place.scale = Vec3::splat(1.0 + 0.06 * (t * 3.0 + place.translation.x + place.translation.z).sin());
+            place.scale = Vec3::splat(feast::CANDY + 0.08 * (t * 3.0 + place.translation.x + place.translation.z).sin());
             continue;
         }
         place.rotation = Quat::from_rotation_x(-0.35) * Quat::from_rotation_y(t * 2.2);

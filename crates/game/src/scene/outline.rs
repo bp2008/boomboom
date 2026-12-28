@@ -4,7 +4,7 @@
 use super::stage::Stage;
 use crate::{round::Round, settings::Settings};
 use bevy::{asset::RenderAssetUsages, light::{NotShadowCaster, NotShadowReceiver}, mesh::{Indices, PrimitiveTopology}, prelude::*};
-use boomboom_rules::{Pos, World as Rules};
+use boomboom_rules::{Pos, Tile, World as Rules};
 use std::collections::HashSet;
 
 /// How high the boxes are, how far they stay away from the edge of their tiles, and how wide the lines are, in tiles.
@@ -16,9 +16,9 @@ pub const COLOUR: [f32; 3] = [0.36, 0.86, 1.0];
 pub const FAINT: f32 = 0.17;
 pub const CLEAR: f32 = 0.85;
 
-/// All tiles with something permanent on them.
+/// All tiles with something permanent on them. During a feast that is also so where there is water otherwise.
 pub fn permanent(rules: &Rules) -> HashSet<Pos> {
-    (0..rules.width).flat_map(|x| (0..rules.height).map(move |y| Pos::new(x, y))).filter(|p| rules.is_permanent(*p)).collect()
+    (0..rules.width).flat_map(|x| (0..rules.height).map(move |y| Pos::new(x, y))).filter(|p| rules.is_permanent(*p) || rules.feast.is_some() && rules.square(*p).is_some_and(|s| s.tile == Tile::Barrier)).collect()
 }
 
 /// A mesh of boxes with flat sides that nothing shines on.

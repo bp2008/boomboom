@@ -164,6 +164,10 @@ impl Mood {
 
 /// That of the stage that a round is at.
 pub fn mood_of(theme: &Theme, rules: &Rules, conditions: Conditions) -> Mood {
+    if rules.feast.is_some() {
+        // The same everywhere, and neither night nor rain makes it hard to see.
+        return mood(&theme.air, theme.drift, super::banquet::PLACE, default());
+    }
     let stage = rules.coop.as_ref().map_or(0, |c| c.stage);
     let own = |conditions| mood(&theme.air, theme.drift, rules.level, conditions);
     // Neither the sun nor the rain gets into these.

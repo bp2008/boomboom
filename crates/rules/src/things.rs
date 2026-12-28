@@ -115,7 +115,9 @@ impl World {
 
     /// A block on this tile is gone. Once in a while there is an egg in it, and nothing else.
     pub(crate) fn maybe_lay_egg(&mut self, tile: usize) {
-        if self.squares[tile].item.kind.is_precious() || !self.rates.has_egg(self.level, self.experiments, &mut self.rng) {
+        let inside = self.squares[tile].item.kind;
+        // Whoever is dead waits for that one.
+        if inside.is_precious() || inside == ItemKind::Resurrection || !self.rates.has_egg(self.level, self.experiments, &mut self.rng) {
             return;
         }
         let pos = Pos::new(tile as i32 / self.height, tile as i32 % self.height);

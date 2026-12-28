@@ -441,7 +441,7 @@ fn explain(experiment: Experiment) -> &'static str {
         Experiment::Holes => "Bunker busters blow holes into the floor.  Whoever falls in is hurt a little, and comes out where they started.  Cracks around a hole break when they burn or soon after a step.  A hammer mends them.",
         Experiment::Stopwatch => "An item that stops time for everybody but whoever uses it.",
         Experiment::Glutton => "A rare item that turns whoever finds it into a glutton with sharp fangs for a while, and everybody else into imps.  Whoever is caught or eaten is dead at once.",
-        Experiment::Facehugger => "Rarely there is an egg in a block.  Destroy it before it hatches.  A hit from the front gets a facehugger off your face, and a full healing potion cures what it leaves behind.  The Alien Planet always has eggs, even if this is off.",
+        Experiment::Facehugger => "Rarely there is an egg in a block.  Destroy it before it hatches.  A hit from the front gets a facehugger off your face, and a full healing potion cures what it leaves behind.  Both levels of the Alien Planet always have eggs, even if this is off.",
         Experiment::TurtleShell => "An item that keeps off everything that comes from behind.",
         Experiment::BombShells => "An item that plates the bombs you lay in metal, so that nobody else can set them off.",
         Experiment::Mommet => "A doll to put down.  Some of what hurts it hurts the nearest other player.",
@@ -1881,7 +1881,7 @@ pub fn draw(
         }
     };
     if let Some(rules) = &round.rules {
-        if rules.level == Level::BoomBoom && !settings.scene {
+        if rules.level == Level::BoomBoom && !settings.scene && rules.feast.is_none() {
             draw_lights(&mut canvas, &lights);
         }
         if menu.is_paused() {
@@ -1915,6 +1915,8 @@ pub fn draw(
         let size = 0.8 * (1.0 - (beat - 0.5).abs() * 0.1);
         let at = canvas.corner() + Vec2::new(530.0, 634.0) - Vec2::new(1265.0, 571.0) * size / 2.0;
         canvas.whole(Picture::Logo, at.x, at.y, 1265.0 * size, 571.0 * size, rainbow(menu.logo_hue));
+        // In the corner of the window, whatever its shape is.
+        ui::write(&mut canvas, &fonts.plain, concat!("Version ", env!("CARGO_PKG_VERSION")), 24.0, 400.0, 30.0, 0.0, ui::TINY, ui::PALE);
     }
     if menu.screen.is_lounge() {
         let menu = &mut *menu;

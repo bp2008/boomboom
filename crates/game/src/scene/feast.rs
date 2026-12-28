@@ -667,6 +667,9 @@ pub fn follow(
     }
 }
 
+/// How much larger candy is than it was made, so that it can be seen from far away too.
+pub const CANDY: f32 = 1.4;
+
 /// How something to eat floats over its tile: its place, and what it looks like.
 pub fn serve(looks: &Looks, is_chili: bool, at: Vec3) -> (Handle<Mesh>, Metal, Transform) {
     let dishes = &looks.dishes;

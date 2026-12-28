@@ -157,7 +157,7 @@ impl Board<'_> {
         self.canvas.draw_turned(self.atlas.frame(name, frame), at.x, at.y, self.tile.x, self.tile.y, turn, colour);
     }
 
-    fn squares(&mut self, rules: &Rules, columns: Range<i32>) {
+    fn squares(&mut self, rules: &Rules, columns: Range<i32>, rows: Range<i32>) {
         // There are no pictures of the woods, the graveyard, the alien planet and what is further away. The planet is snow in other colours, and so is the bottom of the sea.
         const LEVELS: [&str; Level::ALL.len()] =
             ["World0", "World1", "World2", "World3", "World4", "World5", "World6", "World0", "World2", "World5", "World5", "World1", "World3", "World2", "World0", "World4", "World3", "World5", "World0", "World1",
@@ -166,7 +166,7 @@ impl Board<'_> {
         let tint = tint(rules);
         // 0, 1, 2, 1 and round again.
         let sway = |ms: i64| [0, 1, 2, 1][(rules.now / ms % 4) as usize];
-        for (pos, square) in rules.squares().filter(|(pos, square)| columns.contains(&pos.x) && !square.is_outside) {
+        for (pos, square) in rules.squares().filter(|(pos, square)| columns.contains(&pos.x) && rows.contains(&pos.y) && !square.is_outside) {
             let (x, y) = (pos.x as f32, pos.y as f32);
             if matches!(square.terrain, Terrain::Deep | Terrain::Bridge) {
                 self.crossing(rules, pos, square.terrain == Terrain::Bridge);
@@ -220,6 +220,24 @@ impl Board<'_> {
             }
             if square.item.kind != ItemKind::None {
                 self.draw("Items", item_frame(square.item.kind), x, y, WHITE);
+            }
+        }
+    }
+
+    /// The board of a feast, which looks the same on every level: so dark that nobody can miss anything to eat.
+    fn feast_squares(&mut self, rules: &Rules) {
+        for (pos, square) in rules.squares().filter(|(_, square)| !square.is_outside) {
+            let middle = Vec2::new(pos.x as f32, pos.y as f32) + 0.5;
+            let mut layer = |half: f32, round: f32, colour: Rgba| self.slab(Rect::from_center_half_size(middle, Vec2::splat(half)), round, colour);
+            layer(0.5, 0.0, if (pos.x + pos.y) % 2 == 0 { rgb(13, 14, 28) } else { rgb(17, 18, 36) });
+            if square.tile == Tile::Barrier {
+                layer(0.46, 0.16, rgb(52, 104, 255));
+                layer(0.40, 0.11, rgb(20, 24, 62));
+            }
+            match square.morsel {
+                Some(Morsel::Candy) => layer(0.10, 0.10, rgb(255, 224, 170)),
+                Some(Morsel::Chili) => layer(0.23, 0.23, rgb(255, 224, 170)),
+                None => {}
             }
         }
     }
@@ -1196,12 +1214,12 @@ pub fn draw_person(canvas: &mut Canvas, atlas: &Atlas, look: Look, at: Vec2, siz
     }
 }
 
-/// These columns of a round that nobody plays, from `corner` on.
-pub fn draw_sample(canvas: &mut Canvas, atlas: &Atlas, rules: &Rules, columns: Range<i32>, corner: Vec2, tile: Vec2) {
-    let corner = corner - Vec2::X * columns.start as f32 * tile;
+/// These columns and rows of a round that nobody plays, from `corner` on.
+pub fn draw_sample(canvas: &mut Canvas, atlas: &Atlas, rules: &Rules, columns: Range<i32>, rows: Range<i32>, corner: Vec2, tile: Vec2) {
+    let corner = corner - Vec2::new(columns.start as f32, rows.start as f32) * tile;
     let mut board = Board { canvas, atlas, corner, tile };
-    board.squares(rules, columns.clone());
-    for (slot, player) in rules.players.iter().enumerate().filter(|(_, p)| columns.contains(&p.pos.x)) {
+    board.squares(rules, columns.clone(), rows.clone());
+    for (slot, player) in rules.players.iter().enumerate().filter(|(_, p)| columns.contains(&p.pos.x) && rows.contains(&p.pos.y)) {
         board.player(rules, slot, player, Vec2::new(player.pos.x as f32, player.pos.y as f32));
     }
 }
@@ -1278,7 +1296,7 @@ pub fn draw(
     }
     let mut board = Board { canvas: &mut canvas, atlas: &atlas, corner, tile };
     board.around(rules, space);
-    board.squares(rules, 0..rules.width);
+    if rules.feast.is_some() { board.feast_squares(rules) } else { board.squares(rules, 0..rules.width, 0..rules.height) }
     let spots = round.spots();
     for (i, player) in rules.players.iter().enumerate() {
         match round.slot(i) {
@@ -1288,14 +1306,16 @@ pub fn draw(
         }
     }
     board.others(rules, &spots.walkers(rules));
-    board.giants(rules);
-    board.toys(rules, &fonts);
-    board.works(rules);
-    board.sea(rules);
-    board.sky(rules);
-    board.fair(rules);
-    board.beacons(rules);
-    board.perils(rules);
+    if rules.feast.is_none() {
+        board.giants(rules);
+        board.toys(rules, &fonts);
+        board.works(rules);
+        board.sea(rules);
+        board.sky(rules);
+        board.fair(rules);
+        board.beacons(rules);
+        board.perils(rules);
+    }
     for (rocket, (_, spot)) in rules.rockets.iter().zip(&spots.rockets) {
         board.draw("Rocket", rocket.heading as usize, spot.x, spot.y, WHITE);
     }

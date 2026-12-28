@@ -6,7 +6,7 @@ Levels where all players are on the same side, against others who walk by themse
 
 **1. Everybody wins or loses together.**  A round is won when the last stage is, which for most means that a boss is dead.  It is lost when all players are dead at the same moment, or when time is up where there is a limit.  Neither counts as a win, loss or tie for anybody, as scores are about who beats whom.
 
-**2. Items against other players** never turn up: Angel of Death, Holy Chalice, Portal, Earthquake, Werewolf Head, Glutton, Mommet, Firefighters, Fire Extinguisher, Ghost and Bunker Busters.  That is also so if experiments or drop rates say otherwise.
+**2. Items against other players** never turn up: Angel of Death, Holy Chalice, Portal, Earthquake, Werewolf Head, Glutton, Mommet, Firefighters, Fire Extinguisher, Ghost and Bunker Busters.  That is also so if experiments or drop rates say otherwise.  Alien eggs only turn up on their own planet, where they always do, and never instead of a Resurrection.
 
 **3. Heat-Seeking Missiles, Popsicle and Twin Pop** leave friends alone, and go for aliens and the boss.  Bombs, laser, hairspray and bananas still hurt or trip everybody.
 

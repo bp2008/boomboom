@@ -105,7 +105,7 @@ fn special(choice: usize) -> &'static str {
         Some(Level::Woods) => "Something is watching you.",
         Some(Level::Graveyard) => "Some of the stones are cursed.",
         Some(Level::Planet) => "Some of the blocks have eggs in them.",
-        Some(Level::PlanetCoop) => "All of you against the aliens.  Get through the cave to the one that leads them.",
+        Some(Level::PlanetCoop) => "All of you against the aliens.  Get through the cave to the one that leads them, and look out for eggs.",
         Some(Level::PirateCoop) => "All of you against the pirates.  From the beach to the captain's flagship.",
         Some(Level::DragonCoop) => "All of you against the dragon.  Through its castle and the fire below to its hoard.",
         Some(Level::TrainCoop) => "All of you against the outlaws.  Stop their train before the bridge.",
@@ -463,7 +463,9 @@ fn sample(canvas: &mut Canvas, atlas: &Atlas, rules: &Rules, is_3d: bool, column
         canvas.fill(area.min.x, area.min.y, area.width(), area.height(), [0.05, 0.02, 0.12, 1.0]);
     }
     let tile = area.size() / Vec2::new((columns.end - columns.start) as f32, SAMPLE.1 as f32);
-    draw_sample(canvas, atlas, rules, columns, area.min, tile);
+    // The boards of co-op levels have a size of their own. Only the middle of them fits.
+    let (left, top) = ((rules.width - SAMPLE.0) / 2, (rules.height - SAMPLE.1) / 2);
+    draw_sample(canvas, atlas, rules, columns.start + left..columns.end + left, top..top + SAMPLE.1, area.min, tile);
 }
 
 /// The size of each picture in levels.jpg, which has two next to each other.
